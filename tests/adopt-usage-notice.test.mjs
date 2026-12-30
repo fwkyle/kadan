@@ -6,10 +6,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {ADOPT_USAGE, runAdopt} from '../src/adopt.mjs';
 import {readMailLedger} from '../src/ledger.mjs';
 
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 
 function adopt(...args) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-adopt-usage-'));

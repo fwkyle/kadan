@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
 import {once} from 'node:events';
+import {fileURLToPath} from 'node:url';
 import {runTestFile} from './helpers/run-file.mjs';
 import {stopChild} from './helpers/child-cleanup.mjs';
 
@@ -112,7 +113,7 @@ test('실제 실행기 파일 상한은 단언 실패 뒤 남은 유한 타이�
   // 실행기의 시계만 단축한다. Node 시험 자식의 실행 인자·환경은 바꾸지 않는다.
   fs.writeFileSync(inject, `const original = globalThis.setTimeout;
 globalThis.setTimeout = (fn, ms, ...args) => original(fn, ms === 300_000 ? 1000 : ms, ...args);`);
-  const runner = process.env.KADAN_BOUND_RUNNER ?? new URL('./run.mjs', import.meta.url).pathname;
+  const runner = process.env.KADAN_BOUND_RUNNER ?? fileURLToPath(new URL('./run.mjs', import.meta.url));
   const env = {...process.env}; delete env.NODE_TEST_CONTEXT;
   const started = Date.now();
   const result = spawnSync(process.execPath, ['--import', inject, runner, f.file],

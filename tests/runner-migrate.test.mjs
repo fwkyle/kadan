@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {configPath, dashboardRequestPort} from '../src/quickstart.mjs';
 import {initSettings, readSettings} from '../src/runner-settings.mjs';
@@ -41,7 +42,7 @@ const homeWith = (settings, prefix) => {
   return home;
 };
 
-const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
+const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const FIVE = ['super', 'watch', 'senior', 'explain', 'secretary'], FOUR = ['conductor', 'worker', 'worker-hard', 'reviewer'];
 const REVISION = 121, SUPER = 'x-슈퍼감독', QUOTE = '기계 공통 자리로 나눠 줘';
 const NOW = Date.now(), at = minutesAgo => new Date(NOW - minutesAgo * 60_000).toISOString();

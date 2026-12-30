@@ -9,13 +9,14 @@ import os from 'node:os';
 import path from 'node:path';
 import {PassThrough} from 'node:stream';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {SOLO_USAGE, cmdSolo, soloMenu} from '../src/commands/solo.mjs';
 import {readSoloLast, soloLastPath, writeSoloLast} from '../src/solo-last.mjs';
 import {settingsPath} from '../src/runner-settings.mjs';
 import {appendLedger, ledgerHome, readLedger} from '../src/ledger.mjs';
 import {tmux} from '../src/floor-tmux.mjs';
 
-const cliPath = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cliPath = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const tmp = name => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `ksjson-${name}-`)));
 const folder = (name, parent = tmp('dir')) => {
   const dir = path.join(parent, name);

@@ -5,12 +5,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {SUPER_USAGE, cmdSuper, gitRootOf, planSuper} from '../src/commands/super.mjs';
 import {DEFAULT_FAMILIES} from '../src/runner-settings.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 
 // 시험의 레포 이름은 고정된 가짜 이름(sample-repo)이다. 운영 이름(kadan-슈퍼감독)이 나오면 안 된다.
-const cliPath = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cliPath = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const tmpBase = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ksuper-')));
 const git = (cwd, ...args) => spawnSync('git', ['-C', cwd, ...args], {encoding: 'utf8'});
 function makeRepo(parent, name = 'sample-repo') {

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {CardStore} from '../src/card-store.mjs';
 import {BriefStore, buildHumanBrief} from '../src/human-brief.mjs';
 import {buildCardCenter} from '../src/card-center.mjs';
@@ -22,7 +23,7 @@ import {runnersCommand} from '../src/runners-command.mjs';
 import {runWatch} from '../src/watch-runner.mjs';
 import {buildDiag, shapeOf, wordIds, errnoOf, pick, ATTEMPT_RESULTS, WORD_IDS, KEY_NAMES, SIGNAL_NAMES, ERRNO_CODES, VALUE_KINDS, ENVELOPE_STATES, UNKNOWN_KEY, MAX_KEYS} from '../src/explain-diag.mjs';
 
-const fake = new URL('./helpers/fake-explain.mjs', import.meta.url).pathname;
+const fake = fileURLToPath(new URL('./helpers/fake-explain.mjs', import.meta.url));
 const EXEC = `node '${fake}' {model}`;
 
 // 가짜 실행기와 설정이 든 격리 홈. 시계는 시험이 직접 움직인다(켜는 시점 이후 사건만 보는 규칙을 시각으로 시험한다).

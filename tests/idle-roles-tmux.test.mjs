@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {ledgerHome, appendLedger, readLedger, readMailBody} from '../src/ledger.mjs';
 import {tmuxFloor, tmux} from '../src/floor-tmux.mjs';
 import {settingsWith} from './helpers/runner-table.mjs';
@@ -15,7 +16,7 @@ import {idleStatePath} from '../src/idle-screen-clock.mjs';
 // 왕복을 확인한다. 실행기는 가짜 Node 스크립트이고 격리 홈·격리 tmux 서버만 쓴다(stop-reopen-tmux.test.mjs와 같은 틀).
 const A = '0197aaaa-1111-4222-8333-444455556666';
 const HOUR = 60 * 60 * 1000;
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const WATCH_PARENT = "const pp=process.ppid;setInterval(()=>{try{process.kill(pp,0)}catch{process.exit(0)}},200);";
 const wait = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 // detail(): 끝내 안 됐을 때 실패 문구에 덧붙일 관찰값(왜 안 됐는지 로그만으로 알 수 있게).

@@ -5,11 +5,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {assertSeniorCallable, blockModel, checkFamilies, findBlocked, initSettings, launchFor, lockedSettings, modelFamily, readSettings, setRole,
   setRunner, setRunnerModel, SETTINGS_ROLES, unblockModel} from '../src/runner-settings.mjs';
 import {readLedger} from '../src/ledger.mjs';
 
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const codexModels = [
   {slug:'xai/grok-4.7-build-fast', supported_reasoning_levels:['low','medium','high','xhigh'].map(effort=>({effort}))},
   {slug:'gpt-6-sol', supported_reasoning_levels:['low','medium','high'].map(effort=>({effort}))},
@@ -45,7 +46,7 @@ test('처음 만들기는 실행기 틀만 옮기고 역할 값은 비워 두며
 
 test('저장소 예시 agent-runners.example.json으로 처음 만들면 성공하고 역할 값은 비어 있다', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-runner-example-'));
-  const example = new URL('../skills/kadan-conductor/references/agent-runners.example.json', import.meta.url).pathname;
+  const example = fileURLToPath(new URL('../skills/kadan-conductor/references/agent-runners.example.json', import.meta.url));
   fs.copyFileSync(example, path.join(home, 'agent-runners.json'));
   const value = initSettings(home, {by:'kyle', reason:'예시 시험', record: () => {}});
   assert.equal(value.version, 1);

@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {appendLedger, readLedger, readSendLedgerNarrow} from '../src/ledger.mjs';
 import {guardedSend} from '../src/cli-guarded-send.mjs';
 import {CardStore} from '../src/card-store.mjs';
@@ -16,7 +17,7 @@ import {inspectCardSendIdentity} from '../src/ai-identity.mjs';
 import {inspectDispatchRunnerGuard} from '../src/dispatch-runner-guard.mjs';
 import {CMD, asHome, asSettings} from './helpers/start-as-fixture.mjs';
 
-const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
+const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const hasTmux = spawnSync('tmux', ['-V']).status === 0;
 
 function rig(name, settings = asSettings()) {

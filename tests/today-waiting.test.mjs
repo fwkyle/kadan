@@ -6,6 +6,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {DecisionStore} from '../src/decisions.mjs';
@@ -16,7 +17,7 @@ import {parseWaiting, writtenWaiting, WAITING_KINDS} from '../src/work-waiting.m
 
 // Why: 오늘 패널이 열린 업무가 기다리는 것(waiting)을 값으로 받는다(약속: docs/today-panel-api.md "기다리는 것").
 // 이 파일은 기대값 표 W1~W14를 시험 이름 앞머리로 단언한다. 쓰기는 실제 CLI(자식 프로세스)와 업무 저장소로, 읽기는 판독기로 한다.
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const tmp = name => fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), `kadan-waiting-${name}-`)));
 const SUP = 'w-감독';
 const urlWith = (name, param, value) => {

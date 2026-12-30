@@ -5,6 +5,7 @@ import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawn,spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {attachHuman,PTY_ATTACH} from './helpers/human-client.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {appendLedger,readLedger,readTaskLedger} from '../src/ledger.mjs';
@@ -12,7 +13,7 @@ import {createDatabase,writeStorageMarker} from '../src/storage.mjs';
 import {inspectCardSendIdentity} from '../src/ai-identity.mjs';
 import {guardedSend} from '../src/cli.mjs';
 const evidence=fs.mkdtempSync(path.join(os.tmpdir(),'kadan-send-boundaries-'));
-const cli=new URL('../src/cli.mjs',import.meta.url).pathname;
+const cli=fileURLToPath(new URL('../src/cli.mjs',import.meta.url));
 const realTmux=spawnSync('which',['tmux'],{encoding:'utf8'}).stdout.trim();
 
 const pause=ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms);

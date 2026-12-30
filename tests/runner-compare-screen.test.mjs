@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {createWallServer} from '../src/wall.mjs';
 import {DEFAULT_FAMILIES, readSettings} from '../src/runner-settings.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
@@ -57,7 +58,7 @@ test('비교 화면: CLI와 같은 검사·사건·보고서, 출처·토큰·�
     // 기본 기간(최근 14일)의 시작은 조회 시각에서 나오므로 함께 뺀다.
     const stripTime = ({asOf, since, ...rest}) => rest;
     assert.deepEqual(stripTime(report), stripTime(compareReport(home)));
-    const cli = spawnSync(process.execPath, [new URL('../src/cli.mjs', import.meta.url).pathname,
+    const cli = spawnSync(process.execPath, [fileURLToPath(new URL('../src/cli.mjs', import.meta.url)),
       'runners', 'report', '--json'], {env: {...process.env, KADAN_HOME: home}, encoding: 'utf8'});
     assert.equal(cli.status, 0, cli.stderr);
     assert.deepEqual(stripTime(report), stripTime(JSON.parse(cli.stdout)));

@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { CardStore } from "../src/card-store.mjs";
 import { WorkStore } from "../src/work-store.mjs";
 import { buildCardCenter } from "../src/card-center.mjs";
@@ -123,7 +124,7 @@ function fakeTmux(dir, listScript) {
   return bin;
 }
 function collect(f, bin, askTo) {
-  const child = new URL("./helpers/session-list-failure-child.mjs", import.meta.url).pathname;
+  const child = fileURLToPath(new URL("./helpers/session-list-failure-child.mjs", import.meta.url));
   const r = spawnSync(process.execPath, [child, askTo], { encoding: "utf8",
     env: { ...process.env, KADAN_HOME: f.home, KADAN_FLOOR: "tmux", KADAN_WINDOW: "none", KADAN_NOTIFY: "off", KADAN_ROLE: "", PATH: `${bin}:${process.env.PATH}` } });
   assert.equal(r.status, 0, r.stderr);

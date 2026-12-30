@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {withInlineScreen, withoutInlineScreen, inlineScreenEnv, CLAUDE_INLINE_ENV} from '../src/inline-screen.mjs';
 import {buildTmuxCreateArgv} from '../src/floor-tmux.mjs';
 import {launchFor, launchForFallback} from '../src/runner-settings.mjs';
@@ -142,7 +143,7 @@ test('claude는 명령을 바꾸지 않고 tmux 환경(-e)으로 대체 화면�
 test('CLI: start가 tmux alternate_on을 읽어 원장 alternateOn(0/1)에 적고, 1이면 경고한다', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-inline-'));
   const socket = `inline-screen-test-${process.pid}-${Date.now()}`;
-  const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
   const env = {...process.env, KADAN_HOME: home, KADAN_SOCKET: socket, KADAN_FLOOR: 'tmux', KADAN_WINDOW: 'none',
     KADAN_ROLE: '시험-슈퍼', KADAN_ALT_CHECK_MS: '3000'};
   delete env.KADAN_LITE_HOME;

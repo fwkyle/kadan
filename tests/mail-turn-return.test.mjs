@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {DecisionStore} from '../src/decisions.mjs';
@@ -12,7 +13,7 @@ import {planTurnReturn, claimTurnReturn, revertTurnReturn, undoCommand} from '..
 import {createDatabase} from '../src/storage.mjs';
 
 process.env.KADAN_NOTIFY = 'off';
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const hasTmux = spawnSync('tmux', ['-V']).status === 0;
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 const pause = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);

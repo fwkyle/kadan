@@ -7,11 +7,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {describeCommand} from '../src/command-summary.mjs';
 import {readLedger} from '../src/ledger.mjs';
 import {DEFAULT_FAMILIES, launchFor, readSettings} from '../src/runner-settings.mjs';
 
-const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
+const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const hasTmux = spawnSync('tmux', ['-V']).status === 0;
 
 function makeRig(name, {runner = 'codex', spawn, model = 'gpt-6-sol', effort = 'high'}) {

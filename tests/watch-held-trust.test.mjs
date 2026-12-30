@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {resetDiscordBlock, NOTIFY_LOG_FILE} from '../src/user-notify.mjs';
 import {makeHerdrFloor} from '../src/floor-herdr.mjs';
 import {runWatch} from '../src/watch-runner.mjs';
@@ -16,7 +17,7 @@ import {sendTmux, notificationHold} from '../src/floor-tmux.mjs';
 
 // PR #192 검수 F1 재현: 신뢰 승인 화면에 막힌 알림 밀림은 5번 뒤 force로도 안 풀리는 사용자 조치 장애다.
 // 사용자 알림이 정확히 1건(새 글)이어야 하고, 반복 주기에도 중복이 없어야 한다. 가짜 값·가짜 서버·모의 RPC만 쓴다.
-const helper = new URL('./helpers/fake-webhook.mjs', import.meta.url).pathname;
+const helper = fileURLToPath(new URL('./helpers/fake-webhook.mjs', import.meta.url));
 const live = [];
 // world() 준비 중 실패해도 시험 종료 훅이 서버 종료를 기다리고 SIGKILL로 대체한다.
 afterEach(async () => {

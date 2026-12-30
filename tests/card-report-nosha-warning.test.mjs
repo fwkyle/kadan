@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {WorkStore} from '../src/work-store.mjs';
@@ -16,7 +17,7 @@ import {mergeCheck} from '../src/merge-check.mjs';
 const WARNING = "경고: 커밋 SHA 없이 changes를 등록했다 — 이 업무의 PR 머지 판정이 '검수 SHA 없음'으로 막힐 수 있다. "
   + '이 등록에는 SHA를 덧붙일 수 없다: 같은 검수자가 새 검수 실행에서 --sha <40자리 커밋>을 붙인 pass를 등록해야 풀린다\n';
 const badSha = text => `경고: --sha는 7~40자리 16진 커밋이어야 해서 기록하지 않았습니다 (${text})\n`;
-const SHA = 'a'.repeat(40), CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
+const SHA = 'a'.repeat(40), CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 
 function fixture() {
   const temp = name => fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), name)));

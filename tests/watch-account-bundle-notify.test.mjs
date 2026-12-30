@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {stopChild} from './helpers/child-cleanup.mjs';
 import {runWatch, alertSendKey, processPostKey} from '../src/watch-runner.mjs';
 import {ACCOUNT_USER_ALERT_ID} from '../src/watch-choice-dialog.mjs';
@@ -13,7 +14,7 @@ import * as S from './fixtures/choice-dialog-screens.mjs';
 
 // 계정 창 사용자 묶음은 id가 늘 같다. 공통 notifyUser(정책·중복 막기)까지 지나게 하고 루프백 가짜 웹훅이 받은 새 글을 센다.
 // 알림 중복 막기는 진짜 시계라 한 시험의 전송은 모두 10분 창 안이다. 역할 이름은 가짜다.
-const helper = new URL('./helpers/fake-webhook.mjs', import.meta.url).pathname;
+const helper = fileURLToPath(new URL('./helpers/fake-webhook.mjs', import.meta.url));
 const live = [];
 const saved = {};
 const ENV = ['KADAN_NOTIFY', 'KADAN_NOTIFY_ENV_FILE', 'KADAN_HOME'];

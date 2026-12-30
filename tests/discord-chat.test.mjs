@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {getEventListeners} from 'node:events';
+import {fileURLToPath} from 'node:url';
 import {stopChild} from './helpers/child-cleanup.mjs';
 import {startFakeDiscord, FAKE} from './helpers/fake-discord-api.mjs';
 import {splitDiscord, apiBase, discordRequest, DiscordError} from '../src/discord-bot.mjs';
@@ -14,7 +15,7 @@ import {
 } from '../src/discord-chat.mjs';
 
 // 가짜 값만 쓴다. 어떤 값도 실제 주소·토큰·ID가 아니다.
-const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
+const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const tmp = prefix => fs.mkdtempSync(path.join(os.tmpdir(), `kadan-dchat-${prefix}-`));
 const noSleep = async () => {};
 

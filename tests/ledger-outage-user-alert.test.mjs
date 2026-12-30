@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {stopChild} from './helpers/child-cleanup.mjs';
 import {runWatch} from '../src/watch-runner.mjs';
 import {failureEscalation} from '../src/watch.mjs';
@@ -19,7 +20,7 @@ import {resetDiscordBlock} from '../src/user-notify.mjs';
 
 // KDN-TODO-017: 원장(kadan.sqlite)을 못 읽는 동안 지정 감독에게 가던 경보가 사람에게 실제로 닿는가.
 // 격리 홈의 DB 파일을 실제로 못 쓰게 만들고, 읽기·기록·전송·알림은 운영과 같은 함수를 쓴다(창 붙여넣기만 가짜).
-const helper = new URL('./helpers/fake-webhook.mjs', import.meta.url).pathname;
+const helper = fileURLToPath(new URL('./helpers/fake-webhook.mjs', import.meta.url));
 const MINUTE = 60_000;
 const SUPER = 'outage-슈퍼감독';
 const ENV = ['KADAN_NOTIFY', 'KADAN_NOTIFY_ENV_FILE', 'KADAN_HOME', 'KADAN_TEST_NOTIFY_SINK'];

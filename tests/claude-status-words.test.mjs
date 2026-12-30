@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {ledgerHome, appendLedger, readLedger} from '../src/ledger.mjs';
 import {tmuxFloor, tmux} from '../src/floor-tmux.mjs';
 import {settingsWith} from './helpers/runner-table.mjs';
@@ -164,7 +165,7 @@ test('도구 줄 timeout: 여러 낱말 진행 줄 위의 도구 줄을 읽고, 
 });
 
 // ---- 실제 CLI + 격리 tmux + 가짜 claude ----
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const ID = '0197aaaa-1111-4222-8333-444455556666';
 const skip = spawnSync('tmux', ['-V']).status !== 0;
 const wait = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);

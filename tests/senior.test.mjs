@@ -4,13 +4,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {seniorCommand, composeAdvicePrompt, SENIOR_TIMEOUT_MS} from '../src/senior.mjs';
 import {blockModel, initSettings, readSettings, setFallback, setRole} from '../src/runner-settings.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {readLedger} from '../src/ledger.mjs';
 
 // 시니어(2026-10-05 [kyle] 승인): 감독이 카드 하나를 두고 고급 모델에게 한 번 묻는다. 결정이 아니라 기록이다.
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const codexModels = [{slug:'gpt-6-sol', supported_reasoning_levels:['low','high'].map(effort=>({effort}))}];
 const readCodexModels = () => ({models:codexModels});
 
@@ -192,7 +193,7 @@ test('senior.sh: 카드 저장소에서 읽기 전용 샌드박스로 codex exec
   fs.mkdirSync(bin); fs.mkdirSync(dir); fs.mkdirSync(repo);
   // 가짜 codex: 인자와 작업 폴더를 기록하고 -o 파일에 답을 쓴다.
   fs.writeFileSync(path.join(bin, 'codex'), `#!/bin/bash\nprintf '%s\\n' "$@" > "${home}/args.txt"\npwd -P >> "${home}/args.txt"\ncat > "${home}/stdin.txt"\nwhile [[ $# -gt 0 ]]; do if [[ $1 == -o ]]; then printf '결론: 괜찮다\\n' > "$2"; fi; shift; done\n`, {mode:0o755});
-  const script = new URL('../scripts/senior.sh', import.meta.url).pathname;
+  const script = fileURLToPath(new URL('../scripts/senior.sh', import.meta.url));
   const r = spawnSync('bash', [script], {input:'자문 입력', encoding:'utf8',
     env:{PATH:`${bin}:${process.env.PATH}`, KADAN_HOME:home, KADAN_SENIOR_DIR:dir, KADAN_SENIOR_REPO:repo, KADAN_SENIOR_MODEL:'gpt-6-sol', KADAN_SENIOR_EFFORT:'high'}});
   assert.equal(r.status, 0, r.stderr);

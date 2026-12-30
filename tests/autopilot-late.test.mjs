@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {appendLedger, readLedger, readMailBody} from '../src/ledger.mjs';
 import {autopilotCommand} from '../src/commands/autopilot.mjs';
 import {lateAutopilotFor} from '../src/commands/start.mjs';
@@ -16,7 +17,7 @@ import {lateMessage, finishDelivery, failedResult, DELIVERY_KIND} from '../src/a
 
 // 가짜 우편·가짜 시계만 쓴다. 운영 홈·우편·tmux에 닿지 않는다(격리 tmux 시험은 자기 소켓 하나만 쓰고 끝에 그 소켓만 끈다).
 const T0 = Date.parse('2026-11-23T01:00:00.000Z');
-const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
+const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 
 function fixture() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-ap-late-'));

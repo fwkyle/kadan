@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {notifyUser, resetDiscordBlock, NOTIFY_LOG_FILE} from '../src/user-notify.mjs';
 import {postPolicy, KNOWN_KINDS} from '../src/notify-policy.mjs';
 import {setDecision, readDecisions} from '../src/notify-threads.mjs';
@@ -13,7 +14,7 @@ import {seedAlertState} from '../src/watch-alert-body.mjs';
 import {dedupAlerts} from '../src/watch.mjs';
 
 // 가짜 값만 쓴다. 이 시험 파일의 어떤 값도 실제 주소·ID가 아니다.
-const helper = new URL('./helpers/fake-webhook.mjs', import.meta.url).pathname;
+const helper = fileURLToPath(new URL('./helpers/fake-webhook.mjs', import.meta.url));
 const live = [];
 // world() 준비 중 실패해도 시험 종료 훅이 서버 종료를 기다리고 SIGKILL로 대체한다.
 afterEach(async () => {
@@ -210,7 +211,7 @@ test('Autopilot 아침 요약(autopilot-summary)은 새 글 대상이다', () =>
 
 // 새 알림 종류를 코드에 쓰면 정책(KNOWN_KINDS)과 문서 표에 올리게 한다. 필수 조치 알림이 조용히 빠지는 것을 막는다.
 test('소스의 notifyUser 종류는 모두 정책 목록과 docs/user-notify.md 표에 있다', () => {
-  const root = new URL('../', import.meta.url).pathname;
+  const root = fileURLToPath(new URL('../', import.meta.url));
   const files = [];
   const walk = dir => { for (const e of fs.readdirSync(dir, {withFileTypes: true})) { const p = path.join(dir, e.name); if (e.isDirectory()) walk(p); else if (p.endsWith('.mjs')) files.push(p); } };
   walk(path.join(root, 'src'));

@@ -2,10 +2,10 @@
 // 해소 글 고치기 분기를 지나는지 본다. 마지막 줄에 JSON 한 줄을 낸다.
 import './isolated-home.mjs';
 import {mock} from 'node:test';
-import {pathToFileURL} from 'node:url';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 import path from 'node:path';
 
-const here = path.dirname(new URL(import.meta.url).pathname);
+const here = path.dirname(fileURLToPath(new URL(import.meta.url)));
 const notifications = [];
 mock.module(pathToFileURL(path.join(here, '../../src/watch-system.mjs')).href, {namedExports: {
   assertSingleWatch: () => {},

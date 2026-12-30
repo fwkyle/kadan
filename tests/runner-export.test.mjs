@@ -5,13 +5,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {
   addPreset, initSettings, readSettings, renamePreset, setFallback, setRole, setRunnerModel, setFavorites,
 } from '../src/runner-settings.mjs';
 import {exportPreset, findPrivate, importPreset} from '../src/runner-export.mjs';
 import {runnersCommand} from '../src/runners-command.mjs';
 
-const example = new URL('../skills/kadan-conductor/references/agent-runners.example.json', import.meta.url).pathname;
+const example = fileURLToPath(new URL('../skills/kadan-conductor/references/agent-runners.example.json', import.meta.url));
 const levels = names => names.map(effort => ({effort}));
 // 시험용 이름은 지어낸 것이다.
 const fakeModels = [

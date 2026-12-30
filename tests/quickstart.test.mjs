@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import {readSystemLedger,readMailLedger} from '../src/ledger.mjs';
 import { linkSkills, runInit, runUp, ensureWatch, waitForSettled, readConfig, SECRETARY_ROLE, DASHBOARD_ROLE } from '../src/quickstart.mjs';
 
@@ -157,7 +158,7 @@ test('격리 tmux: kadan up이 비서·대시보드 세션을 만들고 대시�
  const home = tmp('kadan-qs-e2e-'); const socket = `kadan-qs-${process.pid}`;
  const port = await new Promise((res) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); }); });
  const env = { ...process.env, KADAN_HOME: home, KADAN_SOCKET: socket, KADAN_FLOOR: 'tmux', KADAN_WINDOW: 'none' };
- const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+ const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
  try {
   const built = fs.existsSync(new URL('../gui/dist/index.html', import.meta.url));
   const up = spawnSync(process.execPath, [cli, 'up', '--cmd', 'sh', '--port', String(port), '--hidden'], { env, encoding: 'utf8', timeout: 60000 });
@@ -187,7 +188,7 @@ test('격리 tmux: LANG 없는 환경에서도 한글 역할 세션을 그대로
  const home = tmp('kadan-qs-locale-'); const socket = `kadan-qs-locale-${process.pid}`;
  const env = { ...process.env, KADAN_HOME: home, KADAN_SOCKET: socket, KADAN_FLOOR: 'tmux', KADAN_WINDOW: 'none' };
  for (const k of Object.keys(env)) if (k === 'LANG' || k.startsWith('LC_')) delete env[k];
- const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+ const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
  try {
   const started = spawnSync(process.execPath, [cli, 'start', '작업자', '--cmd', 'sh', '--hidden'], { env, encoding: 'utf8', timeout: 30000 });
   assert.equal(started.status, 0, started.stdout + started.stderr);

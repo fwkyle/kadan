@@ -8,11 +8,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {readLedger, appendLedger} from '../src/ledger.mjs';
 
 delete process.env.TMUX;
 delete process.env.TMUX_PANE;
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 // 옛 순서는 탭 뒤 기록이 늘 이 값 이상이다. 새 순서는 클라이언트 접속 확인(0.5초 간격)만 남아 부하가 있어도 넉넉히 아래다.
 const ALT_MS = 3000;
 const skip = process.platform !== 'darwin' || spawnSync('tmux', ['-V']).status !== 0

@@ -7,10 +7,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {readLedger} from '../src/ledger.mjs';
 import {c, homeWith, machineShaped, opsShaped} from './helpers/runner-slots-fixture.mjs';
 
-const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
+const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const hasTmux = spawnSync('tmux', ['-V']).status === 0;
 
 // 프리셋 X: 슈퍼감독 값이 없는 프리셋(감독·작업자·검수자만).

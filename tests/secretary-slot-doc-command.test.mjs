@@ -7,13 +7,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {commandWords} from '../src/ai-identity.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {readSettings, DEFAULT_FAMILIES} from '../src/runner-settings.mjs';
 import {secretaryCommandFromSettings} from '../src/secretary-settings.mjs';
 import {TABLE} from './helpers/runner-table.mjs';
 
-const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
+const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const DOC = fs.readFileSync(new URL('../docs/runner-settings.md', import.meta.url), 'utf8');
 const ID = '0197aaaa-1111-4222-8333-444455556666';
 const QUOTE = '비서 자리를 지금 비서에 맞춰 줘';

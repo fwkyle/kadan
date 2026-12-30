@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawn as rawSpawn, spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {stopChild} from './helpers/child-cleanup.mjs';
 
 const children = new Set();
@@ -25,7 +26,7 @@ import {readLedger} from '../src/ledger.mjs';
 
 // 시니어 따라 보기 탭(2026-10-16 [kyle]): 호출 동안만 읽기 전용 로티 탭을 띄운다. 탭은 꾸밈이라 실패해도 자문은 그대로다.
 // 이 파일은 실제 로티를 열지 않는다 — 가짜 로티 함수 또는 가짜 로티 실행 파일만 쓴다.
-const followScript = new URL('../scripts/senior-follow.sh', import.meta.url).pathname;
+const followScript = fileURLToPath(new URL('../scripts/senior-follow.sh', import.meta.url));
 const codexModels = [{slug: 'gpt-6-sol', supported_reasoning_levels: ['low', 'high'].map(effort => ({effort}))}];
 const readCodexModels = () => ({models: codexModels});
 const FAKE_BIN = '/fake/rottie';

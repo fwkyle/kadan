@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {CardStore} from '../src/card-store.mjs';
@@ -656,7 +657,7 @@ test('명령줄: --help는 사용법을 보이고, 책임이 없는 역할의 �
   f.review('rv-a', 'pass', H);
   f.review('rv-b', 'changes', H);
   const last = f.review('rv-b', 'changes', H);
-  const cli = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', 'src', 'cli.mjs');
+  const cli = path.resolve(path.dirname(fileURLToPath(new URL(import.meta.url))), '..', 'src', 'cli.mjs');
   const env = {...process.env, KADAN_HOME: f.home, KADAN_NOTIFY: 'off', KADAN_WINDOW: 'none'};
   const run = (args, role) => spawnSync(process.execPath, [cli, 'review-dismiss', ...args],
     {env: {...env, KADAN_ROLE: role}, encoding: 'utf8'});
