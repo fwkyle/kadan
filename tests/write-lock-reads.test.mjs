@@ -152,6 +152,27 @@ test('결정 등록: 다른 업무의 현재값만 이력과 어긋난 때는 �
   assert.throws(() => ask(f), /업무 연결 필요: .*r\/w/);
 });
 
+// 새 줄은 이력(events)에 남았는데 현재값(heads)만 옛 순번에 머문 손상. 현재값만 보고 이어 읽으면 그 줄을 놓친다.
+function staleHead(f, stream, fn) {
+  const db = sql => { const d = new DatabaseSync(path.join(f.home, 'kadan.sqlite')); try { d.exec(sql); } finally { d.close(); } };
+  db(`CREATE TRIGGER stale_head BEFORE INSERT ON heads WHEN NEW.stream='${stream}' BEGIN SELECT RAISE(IGNORE); END`);
+  try { fn(); } finally { db('DROP TRIGGER stale_head'); }
+}
+for (const [name, early] of [['읽어 둔 뒤', false], ['처음부터', true]]) {
+  test(`결정 등록: ${name} 업무의 현재값이 이력보다 뒤처져도 이력으로 판정한다`, t => {
+    const f = fixture(), hold = () => staleHead(f, 'works/r/w/events.jsonl',
+      () => f.change('r/w', 'update', {status: 'hold'}));
+    if (early) hold();
+    const out = watchLock(t, () => ask(f), early ? null : hold);
+    ok(out); assert.equal(out.value.status, 'open');
+  });
+  test(`결정 등록: ${name} 원장의 현재값이 뒤처져도 보류 기록을 놓치지 않는다`, t => {
+    const f = fixture(), hold = () => staleHead(f, 'system/events.jsonl', () => f.note('hold', {holdKind: '정책'}));
+    if (early) hold();
+    refused(/풀리지 않은 보류·관문 거절 기록이 1건/)(watchLock(t, () => reversible.run(f), early ? null : hold));
+  });
+}
+
 const deps = {now: () => Date.now() - 1000, sendMail: () => ({ok: true, mailId: 'm'}), notify: () => {}};
 const autopilot = (f, args, flags = {}) => autopilotCommand(args, flags, {home: f.home, by: '사람', deps});
 const proceed = {
@@ -176,6 +197,13 @@ for (const [name, gap, check, extra] of [
 ]) test(`추천대로 진행 사이에 끼어든 기록: ${name}`, t =>
   sameAsBefore(t, {...proceed, prepare: f => ({...proceed.prepare(f), ...extra})}, gap, check));
 
+test('추천대로 진행: 끈 기록이 이력에만 남고 현재값이 뒤처져도 거절하고 저장하지 않는다', t => {
+  const f = fixture();
+  Object.assign(f, proceed.prepare(f));
+  const out = watchLock(t, () => proceed.run(f), () => staleHead(f, 'system/events.jsonl', () => autopilot(f, ['off'])));
+  refused(/Autopilot이 꺼져 있습니다/)(out);
+  assert.deepEqual(f.store.list().map(d => [d.revision, 'proceeded' in d]), [[1, false]]);
+});
 test('추천대로 진행: 명령을 받은 뒤 Autopilot이 꺼졌다 다시 켜지면 거절한다', t => {
   const f = fixture();
   Object.assign(f, proceed.prepare(f));
