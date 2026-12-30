@@ -153,7 +153,8 @@ export function readRecoveryLedger(home = ledgerHome(), kinds = RECOVERY_KINDS) 
 }
 // 압축 뒤 재안내(stop-hook-context.mjs)용: names(역할 이름들)가 적힌 발령·완료·우편 줄과 모든 start·stop·인계 줄만
 // readLedger와 같은 순서·같은 모양으로 낸다. 질문을 닫는 줄(mail-cancel·mail-resolve)은 묻는 역할이 안 적힐 수 있어 모두 읽는다.
-// 원장 전체를 검증하지 않는다(순번·발령 짝·완료 우편 연결). 원장에 쓰는 판정에는 쓰지 않는다.
+// 원장 전체를 검증하지 않는다(순번·발령 짝·완료 우편 연결). 남의 done 줄이 빠지므로 완료 통지로만 닫힌 질문은 답 대기로 남는다.
+// 원장에 쓰는 판정에는 쓰지 않는다.
 // 원장이 10배면: JSON으로 푸는 줄은 그 역할의 줄 수에 비례하고, 글자 찾기만 우편·작업 영역 크기에 비례한다.
 export function readRoleLedger(home, names) {
   if (storageMode(home) === 'none') return [];

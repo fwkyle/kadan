@@ -73,15 +73,16 @@ export function lastCompactBoundary(transcriptPath) {
 // 이 역할이 지금 맡은 미완료 실행 키 목록과 그 역할 pane의 PID(없으면 {keys: []}). 닫힌 업무·이전 세대·`waiting` 활동은 buildWatchScope가 이미 뺀다.
 // 열린 질문(우편 답 대기)이 붙은 실행도 뺀다. 우편 상태를 못 읽으면 hasOpenQuestion이 true라 빠진다(재안내하지 않는 쪽).
 // 열린 사용자 결정(감시기와 같은 DecisionStore 자료·같은 연결: 카드 또는 소속 업무)이 하나라도 있으면 통째로 비운다. 결정 저장소를 못 읽어도 비운다.
-// 원장·업무 전체를 읽지 않는다(원장 890MB 가짜 홈에서 전체 읽기는 4.3~5.5초로 제한 3초를 넘었다, 2026-12-31 실측): 배정 카드로 이 역할의
+// 원장·업무 전체를 읽지 않는다(원장 890MB 가짜 홈에서 전체 읽기는 4.8~5.7초로 제한 3초를 넘었고 이 방식은 1.3~1.6초다, 2026-12-31 실측): 배정 카드로 이 역할의
 // 실행 후보를 먼저 고르고, 후보가 있을 때만 이 역할(과 일을 넘겨준 앞 역할) 이름이 적힌 줄과 그 실행이 든 업무를 읽는다.
 export async function currentExecutionsOf(home, role) {
   const [{readRoleLedger, readRecoveryLedger}, {CardStore}, {WorkStore}, scope, identity, handover, status, {DecisionStore}] = await Promise.all([
     import('./ledger.mjs'), import('./card-store.mjs'), import('./work-store.mjs'), import('./watch-scope.mjs'),
     import('./task-identity.mjs'), import('./handover-state.mjs'), import('./watch-status-line.mjs'), import('./decisions.mjs')]);
   const cards = new CardStore(home).listSummaries(), moves = readRecoveryLedger(home, ['handover']);
+  const addresses = identity.taskIdentity(cards);
   const mine = new Set(cards.filter(card => card.status === 'assigned'
-    && handover.effectiveCardRole(card, moves, cards) === role).map(card => card.key));
+    && handover.effectiveCardRole(card, moves, addresses) === role).map(card => card.key));
   if (!mine.size) return {keys: [], why: 'no-execution'};
   const names = new Set([role]);
   for (const name of names) for (const move of moves) if (move.to === name && move.from) names.add(move.from); // Set은 도는 중에 더한 이름도 돈다
@@ -91,7 +92,7 @@ export async function currentExecutionsOf(home, role) {
   const panePid = launch?.kind === 'start' && launch.floor === 'tmux' && Number.isInteger(Number(launch.panePid)) ? String(launch.panePid) : null;
   const workList = new WorkStore(home).listMatching(work => work.executions.some(x => mine.has(x.key)));
   const works = workList.map(work => handover.withEffectiveOwner(work, entries));
-  entries = identity.taskIdentity(cards).project(entries).filter(entry => !identity.taskConnectionError(entry));
+  entries = addresses.project(entries).filter(entry => !identity.taskConnectionError(entry));
   const keys = scope.buildWatchScope(cards, entries, new Map(), works).entries
     .filter(entry => entry.role === role && entry.executionKey && !status.hasOpenQuestion(entries, role, entry.t))
     .map(entry => entry.executionKey);
