@@ -122,7 +122,7 @@ test('성질 1: 같은 멈춤을 다른 너비로 접어도 지문이 같다(같
 });
 
 test('성질 1: 사용 한도 화면도 머리표·따옴표·빈칸·줄바꿈이 달라도 같은 한도로 읽는다', t => {
-  const r = random(SEED + 2), seen = {상세줄접힘: 0, 배너짝: 0, 배너짝_상세접힘: 0, 배너짝_새머리표상세: 0, 배너짝_다른구분점: 0, 제외_목록점접힘: 0};
+  const r = random(SEED + 2), seen = {상세줄접힘: 0, 배너짝: 0, 배너짝_상세접힘: 0, 배너짝_새머리표상세: 0, 배너짝_다른구분점: 0, 배너짝_안내줄: 0, 배너짝_안내줄_상세접힘: 0, 제외_목록점접힘: 0};
   const failed = [];
   for (let n = 0; n < RUNS; n++) {
     const head = r.chance(0.7) ? r.pick(NEW_HEADS) : r.pick([...RESPONSE_HEADS, '✗']);
@@ -132,11 +132,15 @@ test('성질 1: 사용 한도 화면도 머리표·따옴표·빈칸·줄바꿈�
     const underTool = width => wrap(`⎿__${detail}`, width, '     ').map(row => row.replace('⎿__', '  ⎿  '));
     const width = r.pick([200, 80, 50, 40, 30]);
     let lines;
-    if (r.chance(0.35)) { // 상세 줄 → 배너 → 입력창
+    if (r.chance(0.35)) { // 상세 줄 → (`/` 안내 줄) → 배너 → 입력창
       const banner = wrap(`${head} Usage limit reached · set to continue automatically at ${time}`, width);
       const fresh = r.chance(0.4), rows = fresh ? wrap(`${r.pick(NEW_HEADS)} ${detail}`, width) : underTool(width);
       if (bulletRow(rows)) { seen.제외_목록점접힘++; continue; }
-      lines = [...rows, '', ...banner, ''];
+      const hint = r.pick([[], ['     /usage-credits to finish what you’re working on.'], ['  /upgrade to increase your usage limit.'],
+        ['     /upgrade to increase your usage limit.', '     /usage-credits to finish what you’re working on.']]);
+      lines = [...rows, ...hint, '', ...banner, ''];
+      if (hint.length) seen.배너짝_안내줄++;
+      if (hint.length && rows.length > 1) seen.배너짝_안내줄_상세접힘++;
       seen.배너짝++;
       if (rows.length > 1) seen.배너짝_상세접힘++;
       if (fresh) seen.배너짝_새머리표상세++;

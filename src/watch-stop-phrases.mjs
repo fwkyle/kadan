@@ -134,7 +134,7 @@ const SLASH_HINT = /^\s+\/[\w-]+\b/u;
 
 // 또는 바로 위(빈 줄·가로선 건너뜀)가 턴 끝 줄(`✻ Baked for 10s · done …`)이라 턴이 끝난 뒤 처음 나온 시스템 줄일 때.
 // 요약 배너(`⏺ Usage limit reached · continuing automatically at …`)는 한도 줄이 아니라 안내다. claudeLimitLine이 입력창 바로 위의 이 배너를 고르면
-// (배너가 상세 줄보다 아래인 순서 — 2026-11-18 실제 화면), 배너 바로 위(빈 줄·가로선만 건너뜀)의 실측 꼴 상세 줄(`⎿ You've hit your Fable limit · resets …`)을
+// (배너가 상세 줄보다 아래인 순서 — 2026-11-18 실제 화면), 배너 바로 위(빈 줄·가로선과 상세 줄에 붙은 `/` 안내 줄만 건너뜀)의 실측 꼴 상세 줄(`⎿ You've hit your Fable limit · resets …`)을
 // 한도 줄로 쓴다(복귀 시각이 같을 때만 — 아래). 상세 줄이 없거나 실측 꼴이 아니거나 시각이 다르면 배너 그대로 돌려줘 예전과 같이 한도로 올리지 않는다(배너만 있는 화면은 정체 경로).
 const CLAUDE_BANNER = new RegExp(`${LEAD}Usage\\s+limit\\s+reached\\b`, "u");
 const LEAD_SYMBOL = new RegExp(LEAD, "u");
@@ -164,6 +164,10 @@ function claudeLimitDetail(screen, found) {
     if (above < 0 || !CLAUDE_BANNER.test(detail.line)) break;
     above = detail.at - 1;
   }
+  // 상세 줄 바로 아래에 붙은 `/` 안내 줄(`     /usage-credits to …`, 여러 줄 가능)만 건너뛴다. 안내 줄 위가 빈 줄·배너·다른 글이면 읽지 않는다.
+  const hint = above;
+  while (above >= 0 && SLASH_HINT.test(lines[above])) above--;
+  if (above < hint) detail = noticeEndingAt(lines, above);
   const { line } = detail;
   if (!CLAUDE_LIMIT_SHAPE.test(line)) return found;
   // 짝짓기 조건: 상세 줄의 복귀 시각(`resets 11pm`)이 배너 줄과 그 아래 화면(자동 계속 안내 포함)의 `continuing|set to continue automatically at 11pm`과 같을 때만.
