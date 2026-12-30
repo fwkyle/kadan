@@ -9,6 +9,7 @@ import { assessSupervisorIdle } from "../src/watch-supervisor.mjs";
 import { effectiveWorkOwnership, withEffectiveOwner } from "../src/handover-state.mjs";
 import { previousGenerationWorks, previousGenerationExecutions, buildWatchScope, buildSupervisorScope } from "../src/watch-scope.mjs";
 import { ownerGenerations, isPreviousOwner } from "../src/owner-generation.mjs";
+import { rememberMailboxQueries } from "../src/mailbox-queries.mjs";
 
 const parents = new Map(Object.entries({ "r-슈퍼": "@user", "r-감독": "r-슈퍼", "r-작업자": "r-감독" }));
 const at = (min) => new Date(Date.parse("2026-10-14T00:00:00Z") + min * 60_000).toISOString();
@@ -142,4 +143,44 @@ test("감시 범위: owner가 이전 세대여도 현재 차례 역할은 범위
   const card = { id: "t1", key: "t1", role: "r-작업자", board: "r", status: "done", workType: "execution" };
   const sessions = (w) => [...buildSupervisorScope([card], entries, parents, [w]).sessions];
   assert.deepEqual(sessions(work("r-슈퍼", at(30))), ["kadan-r-슈퍼"], "owner(감독)는 이전 세대라 빠지고 차례(슈퍼)만");
+});
+
+test("같은 원장 배열이면 시작 명령을 한 번만 읽고, 사건이 늘면 다시 계산한다", () => {
+  let reads = 0;
+  const counted = (role, min) => {
+    const entry = start(role, min);
+    delete entry.cmd;
+    const get = () => { reads++; return "claude --model sonnet"; };
+    return Object.defineProperty(entry, "cmd", { enumerable: true, get });
+  };
+  const list = () => {
+    const rows = [counted("r-작업자", 0), send("r-작업자", 5), counted("r-감독", 1), counted("r-감독", 20)];
+    rememberMailboxQueries(rows, { waiting: [], recent: new Map() }); // 대시보드처럼 답 대기 우편은 미리 읽어 둔다.
+    return rows;
+  };
+  const entries = list();
+  const generations = ownerGenerations(entries), once = reads;
+  assert.ok(once > 0, "처음에는 시작 명령을 읽는다");
+  // 대시보드 수집 한 번이 부르는 것들: 감시 범위, 감독 범위, 이전 세대의 발령과 업무.
+  const card = { id: "task-1", key: "r/task-1", role: "r-작업자", board: "r", status: "assigned",
+    workType: "execution", at: at(0) };
+  const work = withEffectiveOwner({ key: "r/w1", status: "open", owner: "r-감독", at: at(2), executions: [] }, entries);
+  const results = (rows) => [
+    buildWatchScope([card], rows, parents, [work]),
+    buildSupervisorScope([card], rows, parents, [work]),
+    previousGenerationExecutions([card], rows, parents, [work]),
+    previousGenerationWorks([work], rows, parents, [card]),
+  ];
+  const same = results(entries);
+  assert.equal(reads, once, "같은 배열을 다시 물으면 시작 명령을 다시 읽지 않는다");
+  assert.deepEqual(same, results(list()), "처음부터 계산한 답과 같다");
+  assert.deepEqual(same[3], [{ kind: "work", key: "r/w1", role: "r-감독" }]);
+  assert.equal(generations.apply, undefined, "기억한 답에 사건을 더 얹을 수 없다");
+  // 제자리에서 덧붙인 배열: 길이가 달라져 다시 계산한다.
+  assert.equal(isPreviousOwner(ownerGenerations(entries), "r-작업자", at(5)), false);
+  entries.push(counted("r-작업자", 30));
+  assert.equal(isPreviousOwner(ownerGenerations(entries), "r-작업자", at(5)), true, "덧붙인 새 세대가 바로 보인다");
+  assert.equal(isPreviousOwner(generations, "r-작업자", at(5)), false, "앞서 받은 답은 그대로다");
+  // 원장을 모르면(null) 세대가 없는 것으로 본다.
+  assert.equal(isPreviousOwner(ownerGenerations(null), "r-감독", at(2)), false);
 });

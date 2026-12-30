@@ -10,10 +10,12 @@ import {createWorkLettersReader} from './work-mail.mjs';
 import {lastChildAt,isTurnCurrent,withEffectiveOwner} from './handover-state.mjs';
 import {hydrateHistory} from './dashboard-card-history.mjs';
 
-const shortFormat=new Intl.DateTimeFormat('ko-KR',{
+// 처음 쓸 때 한 번 만든다. 맨 위에서 만들면 업무 화면을 쓰지 않는 명령의 시작도 약 3ms 늦어진다.
+let madeShortFormat;
+const shortFormat=()=>madeShortFormat??=new Intl.DateTimeFormat('ko-KR',{
  timeZone:'Asia/Seoul',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false,
 });
-const short=at=>at?(Number.isNaN(new Date(at).getTime())?'Invalid Date':shortFormat.format(new Date(at))):'모름';
+const short=at=>at?(Number.isNaN(new Date(at).getTime())?'Invalid Date':shortFormat().format(new Date(at))):'모름';
 const workState={open:'진행 중',hold:'일시정지',done:'업무 완료',cancelled:'취소'};
 const anchor=(key,title)=>`<a data-card-key="${e(key)}" href="?card=${encodeURIComponent(key)}#detail">${e(title)}</a>`;
 const option=(value,title,selected)=>`<option value="${e(value)}"${value===selected?' selected':''}>${e(title)}</option>`;

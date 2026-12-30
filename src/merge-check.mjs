@@ -76,21 +76,22 @@ const badAddress = value => value != null && typeof value !== 'string';
 // - 주소: 짧은 ID가 다른 저장소와 겹치는지는 모든 카드 주소로 가린다. 연결 카드만 주면 모호한 기록이 풀린 것으로 바뀐다.
 // - 원장: 손상 검사는 전체 읽기와 같다. 과거 원문은 통째로 넘겨 깨진 줄의 거절도 buildCardCenter가 똑같이 한다.
 //   주소가 문자열이 아닌 줄은 종류와 상관없이 넘겨 buildCardCenter의 주소 해석이 전체 읽기와 똑같이 거절하게 한다.
-function loadLinkedCenter(home, work) {
+// readLinked: 연결된 줄을 읽는 방법. work show가 후속 상태와 원장을 한 번에 읽으려고 넘긴다(work-command.mjs).
+function loadLinkedCenter(home, work, readLinked = readLinkedLedger) {
   const store = new CardStore(home), addresses = store.listAddresses();
   const known = new Set(addresses.map(card => card.key));
   const linked = [...new Set((work?.executions ?? []).map(link => link.key))].filter(key => known.has(key));
   const cards = linked.map(key => store.get(key, {body: false}));
   const names = new Set(cards.flatMap(card => [card.key, card.id]));
-  const {legacy, kept} = readLinkedLedger(home, entry => entry.kind === 'handover'
+  const {legacy, kept} = readLinked(home, entry => entry.kind === 'handover'
     || badAddress(entry.taskId) || badAddress(entry.executionKey)
     || (LINKED_KINDS.has(entry.kind) && (names.has(entry.executionKey) || names.has(entry.taskId))));
   const entries = [...legacy, ...kept.map(({entry}) => entry)];
   return buildCardCenter({cards, identityCards: addresses, entries, tree: [], runtimeKnown: false});
 }
 
-function currentReviews(home, work) {
-  return storageSnapshot(home, () => reviewsFromCenter(loadLinkedCenter(home, work), work));
+function currentReviews(home, work, readLinked) {
+  return storageSnapshot(home, () => reviewsFromCenter(loadLinkedCenter(home, work, readLinked), work));
 }
 
 const ENDED = new Set(['cancelled', 'superseded']);
@@ -210,9 +211,9 @@ export function judgeReviews(reviews, headSha) {
   return {...base, result: '같음', review: byRole[0], reviewSha: byRole[0].sha};
 }
 
-// 업무에 연결된 review 단계 실행 중 낡지 않은 pass 가운데 가장 최근 것. 없으면 null.
-export function latestPassReview(home, work) {
-  return currentReviews(home, work).find(r => r.outcome === 'pass') ?? null;
+// 업무에 연결된 review 단계 실행 중 낡지 않은 pass 가운데 가장 최근 것. 없으면 null. readLinked는 loadLinkedCenter와 같다.
+export function latestPassReview(home, work, readLinked) {
+  return currentReviews(home, work, readLinked).find(r => r.outcome === 'pass') ?? null;
 }
 
 // PR head와 같은 커밋(SHA)을 본 검수를 골라 판정한다. 다른 PR의 검수가 나중에 있어도 덮이지 않는다.

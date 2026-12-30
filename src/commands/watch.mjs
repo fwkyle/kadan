@@ -34,6 +34,7 @@ import path from "node:path";
 import { floor } from "../floor.mjs";
 import { appendLedger, ledgerHome, readLedger } from "../ledger.mjs";
 import { runWatch } from "../watch-runner.mjs";
+import { createStoppedWatch } from "../watch-stopped.mjs";
 import {createMachineMemoryWatch} from '../watch-machine-memory.mjs';
 import { die, sessionName, lastStartFor, recordedPid } from "../cli-basics.mjs";
 import { guardedSend } from "../cli-guarded-send.mjs";
@@ -501,8 +502,9 @@ export function cmdWatch(argv, flags) {
   const metrics = createWatchReplayMetrics({top: createWatchProcessTop()});
   const stores = createWatchStoreReaders(ledgerHome(), metrics);
   let mailRoles = [];
+  // 수집도 아래 reads를 거쳐 카드·업무를 읽는다. 그래야 같은 주기의 범위 계산이 수집이 방금 읽은 목록을 다시 쓴다.
   const mailReader = createWatchMailReader(ledgerHome(), null, {
-    readCards:stores.cards.read, readWorks:stores.works.read, readRoles:() => mailRoles, metrics,
+    readCards:() => reads.readCards(), readWorks:() => reads.readWorks(), readRoles:() => mailRoles, metrics,
   });
   const reads=cycleReads({readEntries:mailReader.readEntries,readCards:stores.cards.read,
     readWorks:stores.works.read,version:()=>storageVersion(ledgerHome())});
@@ -540,6 +542,8 @@ export function cmdWatch(argv, flags) {
     sweepTick: () => sweepRunner.tick(),
     // 잠든 역할 앞 질문은 맥 알림으로 직접 낸다. spawnSync를 그대로 넘긴다(시험 관문 KADAN_NOTIFY=off가 그 함수로 알아본다).
     sleepingNotify: message => systemNotify(message, spawnSync),
+    stoppedWatch: createStoppedWatch({home: ledgerHome(), intervalMs: intervalSeconds * 1000,
+      notify: message => systemNotify(message, spawnSync)}),
     ...senders,
     // 감시AI는 수집 손잡이를 받는다. 책임 판정에는 판독기의 주소 해석(손잡이 그대로)을 쓴다.
     ai: flags['judge-cmd']

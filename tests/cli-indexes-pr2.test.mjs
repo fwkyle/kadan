@@ -14,7 +14,7 @@ import {DatabaseSync, StatementSync} from 'node:sqlite';
 import {appendRow, appendStream, createDatabase, storagePath, storageSnapshot, storageVersion, transaction,
   writeStorageMarker} from '../src/storage.mjs';
 import {appendLedger, readLedger, readRecoveryLedger, readSendLedgerNarrow, readSessionLatestLifecycle,
-  readSystemLedger} from '../src/ledger.mjs';
+  readSystemLedger, readWatchRequest} from '../src/ledger.mjs';
 import {rowsAffect} from '../src/ledger-delta.mjs';
 import {mailIdExists} from '../src/ledger-domains.mjs';
 import {verifyStorage} from '../src/storage-migration.mjs';
@@ -152,6 +152,27 @@ test('우편 ID 중복 조회(저장·잠금 안 새 줄 확인)는 우편 색�
     new RegExp(`^SEARCH events USING INDEX ${KIND_INDEX} \\(stream=\\? AND <expr>=\\?\\)$`));
 });
 
+// 감시 보고 한 번이 이 조회를 두 번 한다. 색인이 없던 때는 시스템 영역을 처음부터 훑었다(KDN-TODO-1125).
+test('감시 호출 한 건은 종류 색인을 최신 쪽부터 타서 찾고, 색인이 없는 홈에서도 답이 같다', t => {
+  const {home} = filledHome();
+  const ids = ['req-1', 'req-10', 'req-2'];
+  for (const requestId of ids) appendLedger({kind: 'watch-ai-request', by: 'watch', requestId, role: WORKER,
+    parents: [[WORKER, OWNER]], routes: [['p', OWNER]]}, home);
+  // 요청 번호가 적혀 있어도 호출 기록이 아닌 줄은 고르지 않는다.
+  appendLedger({kind: 'watch-ai-report', by: 'watch', requestId: 'req-2', role: WORKER, verdict: '정상'}, home);
+  const answers = () => [...ids, 'req', '없음'].map(id => readWatchRequest(home, id));
+  const before = answers();
+  assert.deepEqual(before.map(row => row?.requestId ?? null), [...ids, null, null]);
+  assert.deepEqual(before[0].parents, [[WORKER, OWNER]]);
+  const lookup = eventReads(t, () => readWatchRequest(home, 'req-2')).reads.filter(({args}) => args.includes('req-2'));
+  assert.equal(lookup.length, 1);
+  assert.match(lookup[0].sql, /ORDER BY seq DESC LIMIT 1$/);
+  // 정렬용 임시 표가 없다: 색인 순서 그대로 최신부터 읽다가 첫 일치에서 멈춘다.
+  assert.deepEqual(planOf(home, lookup[0]), [`SEARCH events USING INDEX ${KIND_INDEX} (stream=? AND <expr>=?)`]);
+  dropIndexes(home);
+  assert.deepEqual(answers(), before);
+});
+
 test('좁은 조회의 줄과 순서는 색인이 있든 없든 전체 읽기에서 고른 것과 같다', () => {
   const {home} = filledHome();
   const pick = kinds => readSystemLedger(home).filter(entry => kinds.includes(entry.kind));
@@ -252,6 +273,14 @@ for (const stream of [LEGACY, SYSTEM]) {
     assert.equal(readSessionLatestLifecycle(after, SESSION), null, '호출한 쪽이 전체 검증으로 넘어간다');
     assert.throws(() => readSystemLedger(after), /JSON/, '그 전체 검증도 거절한다');
     assert.equal(readSessionLatestLifecycle(before, SESSION).length, 1, '마지막 시작보다 앞은 읽지 않는다');
+    // 감시 호출 한 건은 시스템 영역만 최신부터 본다.
+    const request = JSON.stringify({t: start.t, kind: 'watch-ai-request', by: 'watch', requestId: 'req-1'});
+    const early = homeWith([broken, request]), late = homeWith([request, broken]);
+    if (stream === SYSTEM) {
+      assert.equal(readWatchRequest(early, 'req-1').requestId, 'req-1', '찾는 기록보다 앞은 읽지 않는다');
+      assert.throws(() => readWatchRequest(late, 'req-1'), /malformed JSON/);
+      assert.throws(() => readWatchRequest(early, '없음'), /malformed JSON/);
+    } else assert.equal(readWatchRequest(late, 'req-1'), null, '과거 원문에서는 찾지 않는다');
   });
 }
 

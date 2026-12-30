@@ -18,13 +18,13 @@ const storageFailure=error=>error?.code==='ERR_SQLITE_ERROR'&&!/malformed JSON/.
 //  우편 ID·순번·작업 줄의 짧은 칸은 원장에 비례한다(그래도 전체를 객체로 만드는 것보다 훨씬 작다).
 //  검사용 본문 읽기도 원장에 비례한다: 무관한 업무의 자동 완료 우편(systemGenerated)과 null 글자가 든 발령 짝은
 //  본문까지 읽어 대조한 뒤 돌려주지 않는다(ledger.mjs readLinkedLedger·readNarrow).
-export function readLinkedLedgerRows(home,works,cards){
+export function readLinkedLedgerRows(home,works,cards,readLinked=readLinkedLedger){
  const keys=new Set(works.flatMap(work=>work.executions.map(link=>link.key)));
  const addresses=new Set([...keys,...cards.filter(card=>keys.has(card.key)).map(card=>card.id)]);
  const wanted=entry=>entry.kind==='handover'
   ||LINKED.has(entry.kind)&&(addresses.has(entry.executionKey)||addresses.has(entry.taskId));
  let read;
- try{read=readLinkedLedger(home,wanted);}catch(error){throw storageFailure(error)?error:broken(error);}
+ try{read=readLinked(home,wanted);}catch(error){throw storageFailure(error)?error:broken(error);}
  const {legacy,kept}=read;
  if(legacy.some(entry=>!entry||entry.broken||!entry.kind))throw broken();
  return [...legacy.map((entry,i)=>({...entry,seq:i+1,ledgerRef:`ledger:legacy:${i+1}`})).filter(wanted),

@@ -130,16 +130,20 @@ export async function autoCopyAccount({ home, read, key, paneLive, attempt = () 
     return verified ? null : outcome("failed", "unverified-key");
   };
   // 화살표 한 번: before(화면)가 참일 때만 보내고, 보낸 뒤 다시 읽어 after(화면)가 'moved'면 통과, 'same'이면 한 번만 기다렸다 다시 보낸다
-  // (다시 보낼 때도 before를 거친다). 그 밖은 화면이 바뀐 것이다.
+  // (다시 보낼 때도 before를 거친다). 기다리는 사이 앞 화살표가 늦게 먹었을 수 있어, 다시 보내기 전에 한 번 더 읽어
+  // 이미 'moved'면 보내지 않고 통과한다. 그 밖은 화면이 바뀐 것이다.
   const arrow = async (name, before, after) => {
     for (let round = 0; round < 2; round++) {
       const refused = send(name, before);
       if (refused) return refused;
       await sleep(stepMs);
-      const state = after(reread());
+      let state = after(reread());
+      if (state === "same" && round === 0) {
+        await sleep(retryMs);
+        state = after(reread());
+      }
       if (state === "moved") return null;
       if (state !== "same") return outcome("failed", "screen-changed");
-      if (round === 0) await sleep(retryMs);
     }
     return outcome("failed", "key-ignored");
   };

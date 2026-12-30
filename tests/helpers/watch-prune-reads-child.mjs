@@ -100,7 +100,9 @@ async function execute(current) {
   const live = scenario === 'alive' ? [{session:'kadan-fixture-leaf', pid:10}] : [];
   floor.list = () => live;
   const stores = createWatchStoreReaders(home);
-  const reader = createWatchMailReader(home, null, {readCards:stores.cards.read, readWorks:stores.works.read});
+  // commands/watch.mjs의 연결과 같다: 수집도 reads를 거쳐 카드·업무를 읽는다.
+  const reader = createWatchMailReader(home, null,
+    {readCards:() => reads.readCards(), readWorks:() => reads.readWorks()});
   const reads = cycleReads({readEntries:reader.readEntries, readCards:stores.cards.read,
     readWorks:stores.works.read, version:() => storageVersion(home)});
   let warmError;

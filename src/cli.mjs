@@ -21,6 +21,7 @@ import { mergeGateCommand } from "./merge-gate.mjs";
 import { reviewDismissCommand } from "./review-dismiss-command.mjs";
 import { limitCommand } from "./heavy-limit.mjs";
 import { memoryCommand } from "./commands/memory.mjs";
+import { cmdStopped } from "./commands/stopped.mjs";
 import fs from "node:fs";
 import { floor } from "./floor.mjs";
 import {
@@ -78,7 +79,8 @@ import { cmdSend, cmdMail, cmdDispatch, SEND_USAGE } from "./commands/send.mjs";
 import { cmdPlan, PLAN_USAGE } from "./commands/plan.mjs";
 import { cmdDone, DONE_USAGE } from "./commands/done.mjs";
 import { cmdWait, WAIT_USAGE } from "./commands/wait.mjs";
-import { sendWatchMessage, cmdWatch } from "./commands/watch.mjs";
+import { createWatchSenders, cmdWatch } from "./commands/watch.mjs";
+import { createReadAhead } from "./read-ahead.mjs";
 import { cmdStop, STOP_USAGE } from "./commands/stop.mjs";
 import { stopRole } from "./role-stop.mjs";
 import { cmdRestore, RESTORE_USAGE } from "./commands/restore.mjs";
@@ -230,8 +232,12 @@ export const COMMANDS = {
       return markers[0]?.result||null;
     },
   })),
-  'watch-report':(args,flags)=>console.log(JSON.stringify(watchReportCommand(args,flags,{home:ledgerHome(),floor,
-    send:(role,message,options)=>sendWatchMessage(role,message,{home:ledgerHome(),...options})}),null,2)),
+  'watch-report':(args,flags)=>{
+    // 판정과 알림 전송이 같은 읽개를 쓴다: 원장 전체는 쓰기 잠금 밖에서 한 번만 읽고, 그 뒤로는 새로 붙은 줄만 읽는다.
+    const home=ledgerHome(),readers=createReadAhead(home);
+    const {sendAlert:send}=createWatchSenders(readers.readEntries,{home});
+    console.log(JSON.stringify(watchReportCommand(args,flags,{home,floor,...readers,send}),null,2));
+  },
   storage:(args,flags)=>console.log(JSON.stringify(storageCommand(args,flags,{home:ledgerHome()}),null,2)),
   inbox:(args,flags)=>console.log(JSON.stringify(inboxCommand(args,flags,{home:ledgerHome(),by:resolveLedgerBy({env:process.env})}),null,2)),
   decision: (argv,flags) => console.log(JSON.stringify(decisionCommand(argv,flags,{home:ledgerHome(),by:resolveLedgerBy({env:process.env})}),null,2)),
@@ -293,6 +299,7 @@ export const COMMANDS = {
   done: cmdDone,
   wait: cmdWait,
   watch: cmdWatch,
+  stopped: (argv, flags) => console.log(cmdStopped(argv, flags, {home: ledgerHome()})),
   stop: cmdStop,
   status: cmdStatus,
   tree: cmdTree,
@@ -356,14 +363,15 @@ export function main(argv, { aliases = LEGACY_ALIASES } = {}) {
     console.error(`모르는 명령: ${typed}\n\n${formatShortHelp()}`);
     process.exit(1);
   }
-  const { flags, rest: args } = parseFlags(rest, {switches: switchesOf(command, rest), ...(command === 'discord' && rest[0] === 'send' ? {booleans: ['quiet']} : command === 'autopilot' ? {booleans: ['text','json']} : command === 'merge-gate' || command === 'memory' ? {booleans: ['json']} : command === 'claude' ? {booleans: ['json','no-accounts','yes']} : command === 'decision' ? {booleans: ['chat', 'not-prohibited']} : command === 'restart' ? {booleans: RESTART_BOOLEANS} : command === 'work' ? {booleans: ['keep-roles','open']} : command === 'sleep' ? {booleans: ['json', 'list']} : command === 'wake' || command === 'solo' ? {booleans: ['json']} : undefined)});
+  const { flags, rest: args } = parseFlags(rest, {switches: switchesOf(command, rest), ...(command === 'discord' && rest[0] === 'send' ? {booleans: ['quiet']} : command === 'autopilot' ? {booleans: ['text','json']} : command === 'merge-gate' || command === 'memory' || command === 'stopped' ? {booleans: ['json']} : command === 'claude' ? {booleans: ['json','no-accounts','yes']} : command === 'decision' ? {booleans: ['chat', 'not-prohibited']} : command === 'restart' ? {booleans: RESTART_BOOLEANS} : command === 'work' ? {booleans: ['keep-roles','open']} : command === 'sleep' ? {booleans: ['json', 'list']} : command === 'wake' || command === 'solo' ? {booleans: ['json']} : undefined)});
   try {
     // 환경변수에 없는 창 선택·로티 경로는 기계 설정으로 채운다. window 명령은 둘을 따로 보여 주려고, 도움말은 홈을 읽을 이유가 없어 건너뛴다.
     // 일괄 우편(solo mail)은 solo의 하위 명령이지만 창을 열지 않는다. 창 안내를 내지 않고, 미리보기(--dry-run)는 쓰기 검사도 하지 않는다.
     const soloMail = command === 'solo' && args[0] === 'mail';
     // 고를 수 있는 목록(solo options)은 읽기 전용이다. 창 설정도 저장소도 건드리지 않는다.
     const soloOptions = command === 'solo' && args[0] === 'options';
-    if (command !== 'window' && command !== 'help' && !flags.help && !soloOptions) adoptWindowForCommand(soloMail ? 'solo mail' : command, process.env, ledgerHome(), {socket: currentSocket()});
+    // stopped도 감시기가 써 둔 파일 하나만 읽으므로 창 설정을 읽지 않는다.
+    if (command !== 'window' && command !== 'help' && command !== 'stopped' && !flags.help && !soloOptions) adoptWindowForCommand(soloMail ? 'solo mail' : command, process.env, ledgerHome(), {socket: currentSocket()});
     // 거절 검사는 --help와 상관없이 먼저 한다(명령 함수가 --help를 무시하고 실행하는 길이 새지 않게).
     autopilotGuard({command,args,flags});
     // 쓰기·종료 명령은 --help(-h도 같다)면 사용법만 보이고 아무것도 실행하지 않는다.

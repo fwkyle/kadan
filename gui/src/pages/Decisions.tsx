@@ -4,6 +4,7 @@ import { navigate } from "../navigation";
 import type { Decision, Stamp } from "../types";
 import { ActionForm, AppContext, CardLink, DocumentContent, ErrorMessage, Freshness, Loading, time } from "../ui";
 import { chatAge } from "../chat-age";
+import { forgetLastStatus } from "../status-resource";
 import { readFolded, saveFolded, toggleFolded, unfoldTarget } from "../decision-fold";
 import { focusLinkedField, linkMode, linkOutcome, linkTarget } from "../decision-link";
 
@@ -122,7 +123,8 @@ function DecisionRequest({decision, draft, folded, onToggleFold}: {decision: Dec
     <div className="decision-meta"><span className="requester">요청 {decision.requestedBy}</span>{decision.proceeded && <span className="chat-tag" title={`되돌리는 방법: ${decision.proceeded.reversible}`}>추천대로 진행함 · {time(decision.proceeded.at)} · {decision.proceeded.by}</span>}{decision.chat ? <><span className="chat-tag">채팅</span><span className="chat-work">{decision.work ? `업무 ${decision.work}` : "업무 없음"}</span></> : <CardLink row={{key:decision.card ?? "",title:decision.card ?? ""}}/>}<time>{time(decision.at)}{decision.chat && chatAge(decision.at, Date.now()) ? " · " + chatAge(decision.at, Date.now()) : ""}</time><button type="button" className="decision-fold" aria-expanded={!folded} aria-controls={"decision-body-"+decision.id} onClick={()=>onToggleFold(decision.id)}>{folded ? "펼치기" : "접기"}</button></div>
     <h2>{decision.questionTitle ?? decision.question}</h2>
     {folded && <p className="decision-folded-note">접어 둔 결정 · 추천안: {decision.recommendation}</p>}
-    <div className="decision-body" id={"decision-body-"+decision.id} hidden={folded}>
+    {/* 답을 보내면 결과를 기다리지 않고 바로 버린다. 결과가 오기 전에 창을 닫거나, 저장됐는지 모른 채 끝날 수 있다. */}
+    <div className="decision-body" id={"decision-body-"+decision.id} hidden={folded} onSubmit={forgetLastStatus}>
     {decision.questionHtml && <div className="decision-question"><DocumentContent html={decision.questionHtml}/></div>}
     <DecisionBody decision={decision}/>
     <div className="decision-recommendation">
@@ -137,6 +139,7 @@ function DecisionRequest({decision, draft, folded, onToggleFold}: {decision: Dec
         {name:"text",label:"메모 (선택) · 선택지 없이 보내려면 여기에 답을 적으세요.",value:"",type:"textarea",options:null,required:false},
       ],
     }} onSaved={result=>{
+      forgetLastStatus(); // 보낸 뒤 저장되기 전에 다른 창이 받은 현황에도 이 결정이 대기로 들어 있다.
       const delivery=result.result.delivery;
       if(delivery?.status!=="sent") alert("답변은 저장됐지만 전달 상태를 확인해야 합니다: "+(delivery?.error || delivery?.status || "모름"));
     }}/>
