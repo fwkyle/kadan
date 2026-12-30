@@ -128,9 +128,11 @@ test('같은 공통 수집으로 여러 번 그려도 업무 목록은 한 번�
 });
 
 // ── 조회(GET)는 응답 캐시·공유 수집을 비우지 않는다 / /api/autopilot/repos 응답을 cacheSec 동안 기억한다 ──
+// 요청이 예약하는 미리 수집(기본 12초)은 수집 횟수와 업무 목록 읽기를 늘린다. 12초 넘게 늦어진 기기에서도 시험이 센 값에
+// 섞이지 않게, 시험 파일 상한(5분)보다 훨씬 긴 WARM_MS(약 2시간)로 미룬다. 서버를 닫으면 예약도 사라진다.
 const withServer=async(fn,{cacheSec=10,now=()=>0,center=null}={})=>{
  const home=fs.mkdtempSync(path.join(os.tmpdir(),'kadan-cache-get-'));let loads=0;
- const server=createWallServer(()=>{loads++;return {...snapshot(),center};},{home,cacheSec,now});const base=await start(server);
+ const server=createWallServer(()=>{loads++;return {...snapshot(),center};},{home,cacheSec,now,warmAfterMs:WARM_MS});const base=await start(server);
  try{await fn({base,home,loads:()=>loads});}finally{server.close();}
 };
 const tokenOf=async base=>(await (await fetch(base+'/')).text()).match(/name="token" value="([a-f0-9]+)"/)[1];
@@ -216,8 +218,9 @@ test('Autopilot 정책 저장이 409로 거절돼도 응답 캐시와 공통 수
   assert.equal((await fetch(base+'/api/autopilot/repos')).headers.get('x-kadan-cache'),'hit');
   const refused=await post(base,'/api/autopilot/repos',{token,repo:'bad'});
   assert.equal(refused.status,409);await refused.text();
+  const before=loads();assert.equal(before,1,'거절된 저장까지는 첫 수집 한 번뿐이다');
   assert.equal((await fetch(base+'/')).headers.get('x-kadan-cache'),'miss','응답 캐시를 비운다');
-  assert.equal(loads(),2,'공통 수집을 비운다');
+  assert.equal(loads()-before,1,'공통 수집을 비워 새 조회가 한 번 다시 수집한다');
   assert.equal((await fetch(base+'/api/autopilot/repos')).headers.get('x-kadan-cache'),null,'기억한 저장소 목록도 비운다');
  });
 });
