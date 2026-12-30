@@ -147,17 +147,22 @@ repo="소유자/이름"; n="PR 번호"; work="저장소/업무ID"
 pr="$(gh pr view "$n" -R "$repo" --json url,number,state,isDraft,mergeable,mergeStateStatus,headRefOid,baseRefName,changedFiles)"
 head="$(jq -r .headRefOid <<<"$pr")"
 files="$(gh api --paginate --slurp "repos/$repo/pulls/$n/files")"
-# gh는 필수 검사가 없을 때도, 네트워크·인증 오류일 때도 빈 출력과 0이 아닌 종료 코드를 낸다: "없음" 안내 문구일 때만 빈 목록으로 넘긴다
-if ! req="$(gh pr checks "$n" -R "$repo" --required --json name,state,bucket 2>&1)"; then
-  case "$req" in
-    "no required checks reported on the '"*"' branch" | "no checks reported on the '"*"' branch") req='[]' ;;
-    *) echo "필수 검사 조회 실패(관문을 부르지 않음): $req" >&2; req='' ;;
-  esac
-fi
+# gh는 필수 검사가 없을 때도, 네트워크·인증 오류일 때도 종료 1과 빈 출력을 낸다. 오류 출력(err)을 따로 받아 "없음" 안내 한 줄일 때만 빈 목록으로 본다
+none="^no (required )?checks reported on the '[^[:space:]]+' branch\$"
+req="$(
+  { err="$(gh pr checks "$n" -R "$repo" --required --json name,state,bucket 2>&1 >&3)"; code=$?; } 3>&1
+  [ "$code" = 0 ] && exit 0
+  [ "$code" = 1 ] && [[ "$err" =~ $none ]] && exit 10 # 10: 필수 검사 없음
+  echo "필수 검사 조회 실패(관문을 부르지 않음, 종료 $code): $err" >&2; exit 1
+)"; found=$?
+[ "$found" = 10 ] && [ -z "$req" ] && { req='[]'; found=0; }
+[ "$found" = 10 ] && echo "필수 검사 조회 실패(관문을 부르지 않음, 종료 1): 없음 안내와 출력이 함께 나옴" >&2
 runs="$(gh api --paginate --slurp "repos/$repo/commits/$head/check-runs")"
 merge="$(gh repo view "$repo" --json mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed)"
-[ -n "$req" ] && jq -n --argjson pr "$pr" --argjson files "$files" --argjson requiredChecks "$req" --argjson checkRuns "$runs" --argjson repo "$merge" \
-  '{pr:$pr,files:$files,requiredChecks:$requiredChecks,checkRuns:$checkRuns,repo:$repo}' | kadan merge-gate "$work"
+# 필수 검사가 목록(배열)이고 전체 입력이 만들어졌을 때만 관문을 부른다
+[ "$found" = 0 ] && input="$(jq -n --argjson pr "$pr" --argjson files "$files" --argjson requiredChecks "$req" --argjson checkRuns "$runs" --argjson repo "$merge" \
+  'if ($requiredChecks|type) != "array" then error("필수 검사가 목록이 아님") else {pr:$pr,files:$files,requiredChecks:$requiredChecks,checkRuns:$checkRuns,repo:$repo} end')" &&
+  kadan merge-gate "$work" <<<"$input"
 ```
 
 한계:
@@ -165,7 +170,7 @@ merge="$(gh repo view "$repo" --json mergeCommitAllowed,squashMergeAllowed,rebas
 - GitHub REST `check-runs`(GitHub Actions 등)만 본다. 옛 방식의 커밋 상태(Commit Status)만 남기는 CI는 등록해도 "PR head에 없음"으로 거절된다. 완화 저장소에서는 커밋 상태가 `checkRuns`에 보이지 않지만, 실패·진행 중이면 `mergeStateStatus`가 `CLEAN`이 아니어서 PR 상태 조건에서 거절된다.
 - 완화 저장소는 관문을 부른 순간에 보이는 검사만 안다. 새 커밋을 올린 직후 검사가 아직 만들어지지 않았으면 0건으로 읽는다. 검사가 반드시 끝나야 하는 저장소는 검사 이름을 등록하거나 엄격으로 지정한다.
 - 검사는 이름으로만 구분한다. 어느 앱이 올린 검사인지는 보지 않는다.
-- `gh pr checks --required`는 필수 검사가 없을 때와 네트워크·인증·권한 오류일 때 모두 출력이 비고 종료 코드가 0이 아니라서, 오류 출력(stderr)의 문구로만 구분된다(2026-12-31 gh 2.83.2에서 확인). 위 예시는 `no required checks reported on the '<브랜치>' branch`와 `no checks reported on the '<브랜치>' branch`일 때만 빈 목록으로 넘긴다. 그 밖에는 오류를 보여 주고 관문을 부르지 않은 채 0이 아닌 코드로 끝난다. gh가 이 문구를 바꾸면 필수 검사가 없는 저장소에서도 멈춘다.
+- `gh pr checks --required`는 필수 검사가 없을 때와 네트워크·인증·권한 오류일 때 모두 출력이 비고 종료 코드가 0이 아니라서, 오류 출력(stderr)의 문구로만 구분된다(2026-12-31 gh 2.83.2에서 확인). 위 예시는 종료 코드가 1이고, 출력이 비어 있고, 오류 출력이 `no required checks reported on the '<브랜치>' branch`나 `no checks reported on the '<브랜치>' branch` 한 줄뿐일 때만 빈 목록으로 넘긴다. 그 밖의 실패는 오류를 보여 주고 관문을 부르지 않은 채 0이 아닌 코드로 끝난다. 조회가 성공했어도 필수 검사가 목록이 아니거나 다른 조회가 비어 전체 입력을 만들지 못하면 역시 부르지 않는다. gh가 이 문구를 바꾸면 필수 검사가 없는 저장소에서도 멈춘다.
 - 그 문구는 "아직 올라온 필수 검사가 없다"는 뜻이기도 하다. 필수 검사가 걸린 저장소도 검사가 올라오기 전에는 같은 문구가 나와 빈 목록이 된다. 이때는 `mergeStateStatus`가 `BLOCKED`라 PR 상태 조건에서 거절된다.
 
 예전 `kadan autopilot source`(외부 폴더 등록)는 없어졌다. 정책 파일에 남은 `cards` 칸은 읽지도 쓰지도 않고 지우지도 않는다.
