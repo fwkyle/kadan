@@ -188,10 +188,21 @@ export function hasBackgroundMarker(screenText) {
   while (above.length && (BLANK_OR_RULE.test(above.at(-1)) || CLAUDE_SURVEY.test(above.at(-1)))) above.pop();
   const squeezed = lines => lines.join("").replace(/\s+/gu, "");
   const last = above.slice(above.findLastIndex(line => BLANK_OR_RULE.test(line)) + 1); // 입력 줄 바로 위 문단
-  if (FOLDED_CLAUDE.test(squeezed(last))) return true;
+  if (/^[✻✶✳✢✽]\s/u.test(last[0] ?? "") && FOLDED_CLAUDE.test(squeezed(last))) return true; // 들여쓴 인용은 표시가 아니다
   if (/^ {2}\d/u.test(last[0] ?? "") && FOLDED_CODEX_LINE.test(squeezed(last))) return true;
-  const header = above.findLastIndex(line => /^•\s/u.test(line)); // 더 위의 `•` 줄은 지나간 글이다
-  return header >= 0 && FOLDED_CODEX_HEADER.test(squeezed(above.slice(header)));
+  // 가장 아래의 `•` 글만 본다(더 위는 지나간 글이다). 머리줄의 `• esc to interrupt)` 앞에서 접히면 이어진 줄도 `•`로 시작하므로,
+  // 같은 문단의 바로 앞 `•` 줄부터 읽는다.
+  const bullet = line => /^•\s/u.test(line);
+  const textFrom = at => {
+    const blank = above.findIndex((line, i) => i > at && !line.trim());
+    return squeezed(above.slice(at, blank < 0 ? above.length : blank));
+  };
+  let header = above.findLastIndex(bullet);
+  if (header > 0 && /^•esctointerrupt\)/iu.test(textFrom(header))) {
+    const next = header;
+    header = above.findLastIndex((line, i) => i < next && (bullet(line) || !line.trim())); // 빈 줄을 만나면 다른 글이다
+  }
+  return header >= 0 && FOLDED_CODEX_HEADER.test(textFrom(header));
 }
 
 // (a) 일하는 중: 일하는 표시가 있고 시계가 지난 주기와 다르다(늘었거나 새 턴으로 줄었다).

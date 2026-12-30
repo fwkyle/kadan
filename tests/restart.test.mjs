@@ -791,6 +791,9 @@ const BG_SCREENS = {
   'codex 접힘': codexWith('  2 background terminals running · /ps to view ·', ' /stop to close'),
   'codex 접힘(낱말 중간)': codexWith('  2 background termi', 'nals running · /ps to view · /stop to close'),
   'codex 머리줄 접힘': codexWith('• Waiting for background terminal (5m 12s • esc to', 'interrupt) · 1 background terminal', '  running · /ps to view'),
+  // 검수 6f9b9c5d-3: 이어진 줄이 `• `로 시작한다.
+  'codex 머리줄 접힘(• 앞에서)': codexWith('• Waiting for background terminal (5m 12s',
+    '• esc to interrupt) · 1 background terminal', '  running · /ps to view'),
 };
 // 표시가 아닌 화면: 답 본문·인용에 같은 글자가 있거나, 표시가 지나간 글이다.
 const PLAIN_SCREENS = {
@@ -799,6 +802,14 @@ const PLAIN_SCREENS = {
   '본문 뒤 표시 없는 요약(claude)': claudeWith('⏺ 로그: 2 shells still running', '', '✻ Cooked for 24s · done 7:41 PM'),
   '본문 끝 문장(codex)': codexWith('• 로그에 3 background terminals running 이라고 나왔습니다.'),
   '본문 접힌 인용(codex)': codexWith('• 로그에', '  3 background terminals', '  running 이라고 나왔습니다.'),
+  // 검수 6f9b9c5d-4: 답 본문은 들여 쓴다. 표시는 줄 첫 칸에서 시작한다.
+  '들여쓴 인용 문단(claude)': claudeWith('  ✻ Cooked for 24s · done 7:41 PM · 2 shells still running'),
+  '들여쓴 접힌 인용(claude)': claudeWith('  ✻ Cooked for 24s · done 7:41 PM · 2 shells', '  still running'),
+  '지나간 머리줄 아래 새 글(codex)': codexWith('• Waiting for background terminal (5m 12s',
+    '• esc to interrupt) · 1 background terminal', '  running · /ps to view', '', '• 시험이 모두 끝났습니다.'),
+  '지나간 머리줄 아래 esc로 시작한 새 글(codex)': codexWith('• Waiting for background terminal (5m 12s • esc to interrupt)',
+    '· 1 background terminal running', '', '• esc to interrupt) 글자를 설명합니다.'),
+  '빈 줄로 떨어진 두 글(codex)': codexWith('• 앞 글 (5m 12s', '', '• esc to interrupt) · 1 background terminal running'),
   '글자만 돌려받음': undefined,
 };
 const seen = (f, screen) => f.setBeforeStop(() => screen);
@@ -868,4 +879,32 @@ test('confirmIdleBeforeStop은 판정을 바꾸지 않고 읽은 화면만 돌�
   const base = {read: () => { reads++; return BG_SCREENS.claude; }, assertHumanIdle: () => {}};
   assert.equal(confirmIdleBeforeStop('fixture', base), BG_SCREENS.claude);
   assert.equal(reads, 1);
+});
+
+// 폭마다 접히는 자리가 달라 한두 폭만 고정하면 놓친다(검수 6f9b9c5d-3). 낱말 단위(이어진 줄 들여쓰기 0·2칸)와 글자 단위로 모두 접어 본다.
+function wrapWords(text, width, indent) {
+  const lines = [];
+  for (const word of text.split(' ')) {
+    const last = lines.at(-1);
+    if (last !== undefined && last.length + 1 + word.length <= width) lines[lines.length - 1] = `${last} ${word}`;
+    else lines.push(lines.length ? ' '.repeat(indent) + word : word);
+  }
+  return lines;
+}
+const wrapChars = (text, width) => text.match(new RegExp(`.{1,${width}}`, 'gu'));
+test('백그라운드 표시: 폭 24~100칸 어디서 접혀도 읽고, 그 아래 새 글이 오면 지나간 글로 본다', async () => {
+  const {hasBackgroundMarker} = await import('../src/watch-status-line.mjs');
+  const header = '• Waiting for background terminal (5m 12s • esc to interrupt)'
+    + ' · 1 background terminal running · /ps to view';
+  const claude = '✻ Cooked for 24s · done 7:41 PM · 2 shells still running';
+  const missed = [], stale = [];
+  for (let width = 24; width <= 100; width++) {
+    for (const [how, wrap] of [['낱말', t => wrapWords(t, width, 0)], ['들여쓰기', t => wrapWords(t, width, 2)],
+      ['글자', t => wrapChars(t, width)]]) {
+      if (!hasBackgroundMarker(codexWith(...wrap(header)))) missed.push(`codex ${how} ${width}`);
+      if (!hasBackgroundMarker(claudeWith(...wrap(claude)))) missed.push(`claude ${how} ${width}`);
+      if (hasBackgroundMarker(codexWith(...wrap(header), '', '• 끝났습니다.'))) stale.push(`codex ${how} ${width}`);
+    }
+  }
+  assert.deepEqual([missed, stale], [[], []]);
 });
