@@ -528,6 +528,14 @@ test('우산 문서: remote가 자유 글이어도 짝 목록이 정상이면 �
   assert.deepEqual(verdictOf(home, 'acme/web', 'dev'), ['hold', 'night-merge-forbidden']);
   assert.deepEqual(verdictOf(home, 'acme/other', 'dev'), ['merge', 'allowed']);
   assert.deepEqual(verdictOf(home, 'acme/plain', 'dev'), ['merge', 'allowed']);
+  // (가-2) 정상 주소 remote는 짝 목록에 키가 없는 저장소를 찾을 때 계속 쓰인다: 문서의 금지가 적용되고, 배포 브랜치는 못 읽은 칸이다
+  const d1 = tmp('kadan-umb-remote-'), h1 = home0();
+  card(d1, 'umb', 'remote: acme/hub\ndeploy_branch: {Acme/Web: main}');
+  link(h1, d1);
+  assert.equal(evaluateGithub(h1, 'acme/hub', {baseBranch: 'dev'}).card.id, 'umb');
+  assert.deepEqual(verdictOf(h1, 'acme/hub', 'dev'), ['hold', 'setup-needed']);
+  setRepoPolicy(h1, {repo: 'acme/hub', deployBranch: '없음', by: 'kyle'});
+  assert.deepEqual(verdictOf(h1, 'acme/hub', 'dev'), ['merge', 'allowed']);
   // (나) 자유 글 remote + 짝 목록 아님: 여전히 못 읽음 → 값 없는 저장소는 setup-needed
   const d2 = tmp('kadan-umb-word-'), h2 = home0();
   card(d2, 'one', `${free}\ndeploy_branch: 없음`);
