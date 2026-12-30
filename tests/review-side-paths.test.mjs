@@ -452,7 +452,7 @@ test('재발령 경합: 도중에 결과가 붙었는데 맡긴 검수인지 확
     const f = fixture(), key = f.review('review');
     const run = sender(f, {[when]: () => { f.report(key, 'exception'); act(f, key); }});
     const error = caught(() => run.go(key));
-    assert.ok(error, `${name} ${when}`);
+    assert.match(error?.message ?? '', /확인 불가|다시 발령할 수 없다/, `${name} ${when}`);
     assert.deepEqual([run.sent, error.delivery], when === 'onAlive' ? [0, 'not-sent'] : [1, 'sent'], `${name} ${when}`);
     const rows = run.rows();
     assert.deepEqual([rows.length, rows.some(row => 'taskId' in row)], [run.sent, false], `${name} ${when}`);
@@ -558,6 +558,13 @@ test('조회 횟수: 결과가 없는 정상 발령은 보내기 직전과 기�
   const {works, ledger, sql} = countReads(t, () => run.go(key));
   assert.deepEqual([run.sent, works, ledger], [1, 1, 1], '발령이 전부터 읽던 업무·원장 한 번씩뿐');
   assert.equal(sql.filter(text => text.includes('instr(payload,?)')).length, 0);
+  // 전부터 결과가 있던 비검수 카드의 재발령: 발령 검사가 업무를 한 번 보고, 보내면서 다시 보지는 않는다.
+  const impl = f.review('impl', {step: 'implementation', at: 'reported', outcome: 'implemented', work: false});
+  const again = sender(f), checked = countReads(t, () => f.cards.checkSend(impl, A, f.cards.listSummaries(), []));
+  const resent = countReads(t, () => again.go(impl, {work: false}));
+  assert.deepEqual([again.sent, checked.works, resent.ledger], [1, 1, 1]);
+  const lookups = ({sql}) => sql.filter(text => text.includes("stream GLOB '*/events.jsonl'")).length;
+  assert.equal(lookups(resent), lookups(checked), '업무·주소 목록 조회가 발령 검사의 몫뿐');
   // 보내는 도중 결과가 붙으면 원장을 한 번 더 읽는다. 기록하는 쓰기 잠금 안에서는 처음부터 다시 읽지 않는다.
   // 시험이 끼워 넣은 결과 등록이 읽는 몫은 따로 세어 뺀다.
   const late = f.review('late');

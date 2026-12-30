@@ -118,13 +118,13 @@ export function guardedSend({
     try { card = store.checkSend(mailContext?.executionKey||taskId,role,cards,entries); }
     catch (error) { error.delivery ??= 'not-sent'; throw error; }
     if (card) {
-      // 결과가 없으면 그 카드만 읽고 끝난다. 결과가 있으면 원장은 readers가 들고 있다가 그 뒤에 붙은 줄만 이어 읽는다.
+      // 새로 등록된 결과가 없으면 그 카드만 읽고 끝난다(전부터 있던 결과는 checkSend가 이미 봤다). 있으면 원장은 readers가 들고 있다가 그 뒤에 붙은 줄만 이어 읽는다.
       const readers = createReadAhead(home);
       resendWhy = () => {
         try {
           const fresh = store.get(card.key,{body:false});
-          return fresh.result
-            ? resendRefusal(reviewLockFacts(home,fresh,readers.readEntries(),store.listAddresses()),fresh,role) : null;
+          if (!fresh.result || fresh.result.at === card.result?.at) return null;
+          return resendRefusal(reviewLockFacts(home,fresh,readers.readEntries(),store.listAddresses()),fresh,role);
         } catch (error) { return `발령 카드 확인 불가 (${card.key}): ${error.message}`; }
       };
       if (taskId!==card.id&&taskId!==card.key) throw new Error('발령 대상과 실행 연결이 다릅니다');
