@@ -194,7 +194,8 @@ test('업무 프리셋: create/update/list/show 저장·변경·비우기 및 �
   );
   // --help 안내 확인.
   const help = workCommand(['create'], {help: true}, ctx);
-  assert.match(help, /--preset 프리셋/);
+  assert.match(help, /--preset 프리셋 \(안 적으면 그때의 기본 프리셋에 고정\)/);
+  assert.match(help, /update <키>[^|]*\|""\][^|]*\[--turn-owner 현재차례\] \[--status open\|hold /);
 });
 
 test('automatic-review: preset 변경 시 workStamp가 달라져 guard가 감지하고, 미지정 업무 해시는 불변', () => {

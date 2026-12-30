@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {runWatch} from '../src/watch-runner.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {activeWaitUntil, parseWaitUntil, waitUntilLabel, showCycleWaits, WAIT_UNTIL_TAG} from '../src/wait-until.mjs';
@@ -13,7 +14,7 @@ import {dashboardFixture} from './helpers/dashboard-fixture.mjs';
 
 // 업무 대기 시각(--wait-until): 쓰기는 실제 CLI(자식 프로세스)로, 읽기는 감시기가 쓰는 WorkStore.listWatch로,
 // 판정은 실제 감시 주기(runWatch, 가짜 시계)로 한다. 업무 기록을 손으로 만들지 않는 길이 이 파일의 중심이다.
-const cli=new URL('../src/cli.mjs',import.meta.url).pathname;
+const cli=fileURLToPath(new URL('../src/cli.mjs',import.meta.url));
 const parents=new Map([['p-작업자','p-감독'],['p-감독','p-슈퍼감독'],['p-슈퍼감독','@user']]);
 const MIN=60_000;
 
@@ -189,6 +190,27 @@ test('쓰기 거절(종료 코드 2·형식 안내), 지우기, 완료·취소·
       assert.equal(stored.waitUntil,undefined,action);assert.equal(stored.waitUntilSetAt,undefined,action);
     }
     assert.equal(rev()>1,true);
+  }finally{t.done();}
+});
+
+// KDN-TODO-053: 줄바꿈이 섞인 값이 trim에 지워져 대기를 비우거나 바꾸지 않는다(--waiting과 같은 규칙).
+test('줄바꿈이 섞인 --wait-until 값은 종료 코드 2로 거절하고 대기와 revision을 그대로 둔다',()=>{
+  const t=setup();
+  try{
+    const at=iso(Date.now()+30*MIN),later=iso(Date.now()+60*MIN);
+    assert.equal(t.update('repo/w1','--wait-until',at).status,0);
+    const before=t.store.get('repo/w1');
+    for(const bad of ['none\n','none\r','none\r\n','none\u2028','none\u2029','\nnone',`${later}\n`]){
+      const r=t.update('repo/w1','--wait-until',bad);
+      assert.equal(r.status,2,`${JSON.stringify(bad)}: ${r.stderr}`);
+      assert.match(r.stderr,/--wait-until은 한 줄이어야 합니다\(줄바꿈 불가\)\. 형식:/);
+      assert.deepEqual(t.store.get('repo/w1'),before,JSON.stringify(bad));
+    }
+    // 줄바꿈이 아닌 앞뒤 공백은 예전처럼 받는다.
+    assert.equal(t.update('repo/w1','--wait-until',` ${later} `).status,0);
+    assert.equal(t.store.get('repo/w1').waitUntil,later);
+    assert.equal(t.update('repo/w1','--wait-until',' none ').status,0);
+    assert.equal(t.store.get('repo/w1').waitUntil,undefined);
   }finally{t.done();}
 });
 
