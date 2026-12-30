@@ -8,17 +8,41 @@ import { CLAUDE_RESPONSE_HEADS } from "./done-marker.mjs";
 // (`["You've hit your","You've reached your",…]`를 `startsWith`로 비교). 이름 목록은 가져오지 않는다.
 // `Usage limit reached`는 같은 프로그램의 목표 상태 줄(`Usage limit reached · continuing …`) 머리말이다.
 // 실제 한도 화면은 2.1.308 이미지 전사 1장(`●`/`⏺` 변형)만 확인했다. 다른 버전·한도 종류의 기호는 미확인이라 아래 기호 5개를 선택적으로 걷어 낸다.
-// 아포스트로피는 `'`와 `’` 둘 다 받고 대소문자는 원문 그대로 본다. 감시기 STOP_PHRASES에는 붙이지 않는다(이번 범위 밖).
-export const CLAUDE_LIMIT_HEADS = [/^You['’]ve hit your /u, /^You['’]ve reached your /u, /^Usage limit reached/u];
-const LEAD_SYMBOL = /^\s*(?:[⏺⎿●✗⚠]\s+)?/u;
+// 아포스트로피는 모양이 달라도 받고(`APOSTROPHE`) 대소문자는 원문 그대로 본다. 감시기 STOP_PHRASES에는 붙이지 않는다(이번 범위 밖).
+export const APOSTROPHE = "['’‘ʼ＇`´]";
+export const CLAUDE_LIMIT_HEADS = [new RegExp(`^You${APOSTROPHE}ve\\s+hit\\s+your(?:\\s|$)`, "u"),
+  new RegExp(`^You${APOSTROPHE}ve\\s+reached\\s+your(?:\\s|$)`, "u"), /^Usage\s+limit\s+reached/u];
+
+// 알림 줄의 머리표(KDN-TODO-1131). Claude Code 2.1.357~358이 알림 줄만 `⏺`에서 `∷`로 바꾸자 멈춤 줄을 모두 놓쳤다.
+// 그래서 기호 목록이 아니라 모양으로 본다: 줄 첫 칸의 글자·숫자가 아닌 기호 하나 + 빈칸 + 아는 문구.
+// - 아는 문구가 바로 뒤에 올 때만 쓴다. 응답·완료 표시(`CLAUDE_RESPONSE_HEADS`)와 선택 창 판독에는 쓰지 않는다.
+// - 첫 칸에서만 받는다. 들여쓴 줄은 우편 미리보기·인용일 수 있다(예전부터 받던 기호의 들여쓰기 허용은 그대로다).
+// - 뜻이 정해진 기호는 뺀다: ASCII 전부, 응답 `⏺●`, 도구 출력 `⎿`, 오류 `■✕✖×ⓘℹ`, 목록 점, 고르는 칸·체크 표시, 회전 표시(별표 꼴),
+//   화살표(되돌이 `↺↻`는 받는다), 표·인용 막대(선·블록 그림), 줄임표, 한중일 문장 부호·전각 글자.
+// - 글꼴 전용 자리와 Node가 아직 모르는 새 유니코드 자리도 받는다. 뒤에 그림·글자 모양 선택자가 붙어도 된다.
+const FIXED_MEANING = "\\x00-\\x7F⏺●⎿■✕✖×ⓘℹ·•‣‥…‧∙⋅▪▫◦○◉◌◍◎◯◻◼◽◾☐☑☒✓✔▶▷▸▹►▻⎯"
+  + "\\u2190-\\u21B9\\u21BC-\\u21FF\\u2500-\\u259F\\u2722-\\u274B\\u2794\\u2798-\\u27BE\\u3000-\\u303F・\\uFF00-\\uFFEF";
+export const NOTICE_HEAD = `(?![${FIXED_MEANING}])[\\p{S}\\p{Po}\\p{Co}\\p{Cn}][\\uFE0E\\uFE0F]?`;
+const NOTICE_ROW = new RegExp(`^${NOTICE_HEAD}\\s`, "u");
+const LEAD_SYMBOL = new RegExp(`^(?:${NOTICE_HEAD}\\s+|\\s*(?:[⏺⎿●✗⚠]\\s+)?)`, "u");
 
 // 한도 줄은 아니지만 "입력 한 번 보내면 이어가는" 멈춤 줄 둘: 한도로 자동 계속하려던 것이 로그인 변경으로 멈춘 줄,
-// 로그인 시간 초과 줄. 응답 머리표(`⏺`, 리눅스는 `●`)로 시작할 때만 받는다(문장 중간·인용·`⎿` 도구 출력·머리표 없는 줄은 아니다).
+// 로그인 시간 초과 줄. 응답 머리표(`⏺`, 리눅스는 `●`)나 위 알림 머리표로 시작할 때만 받는다(문장 중간·인용·`⎿` 도구 출력·머리표 없는 줄은 아니다).
+// 뜻이 되는 앞 문구만 보고 뒤 안내는 달라도 받는다. 문구 뒤 구분자는 머리표에 따라 다르다:
+// - 응답 머리표는 AI 글과 같은 기호라 점 꼴 구분자(`·` 등)가 있어야 한다(`⏺ Automatic continue stopped 문구를 …`는 설명 글이다).
+// - 알림 머리표는 글자·숫자·따옴표가 아닌 구분자면 되고, 문구에서 줄이 끝나도 된다.
+// `Automatic continue cancelled`·`paused`는 뜻이 달라 받지 않는다.
 // 실측: `⏺ Automatic continue stopped · your login changed or ended · send a prompt to continue`(2026-11-23).
 // 로그인 줄은 실측 화면을 못 찾아 TODO 원문 `Login reached its time limit · Please run /login`으로 재구성했다.
-export const CLAUDE_AUTO_CONTINUE_STOPPED = new RegExp(`^\\s*[${CLAUDE_RESPONSE_HEADS}]\\s+Automatic continue stopped\\s+·`, "u");
-export const CLAUDE_LOGIN_TIMEOUT =
-  new RegExp(`^\\s*[${CLAUDE_RESPONSE_HEADS}]\\s+Login reached its time limit\\s+·\\s+Please run /login\\b`, "u");
+export const DOT = "[·•∙⋅‧・|]";
+const NOTICE_END = "\\s*(?:$|[^\\s\\p{L}\\p{M}\\p{N}\"'’‘“”`´)\\]}])";
+const resumeStop = (words, afterDot = "") => {
+  const phrase = words.join("\\s+");
+  const asResponse = `\\s*[${CLAUDE_RESPONSE_HEADS}]\\s+${phrase}\\s*${DOT}${afterDot}`;
+  return new RegExp(`^(?:${asResponse}|${NOTICE_HEAD}\\s+${phrase}${NOTICE_END})`, "u");
+};
+export const CLAUDE_AUTO_CONTINUE_STOPPED = resumeStop(["Automatic", "continue", "stopped"]);
+export const CLAUDE_LOGIN_TIMEOUT = resumeStop(["Login", "reached", "its", "time", "limit"], "\\s*Please\\s+run\\s+/login\\b");
 const RESUME_STOP_LINES = [CLAUDE_AUTO_CONTINUE_STOPPED, CLAUDE_LOGIN_TIMEOUT];
 export const isResumeStopLine = (line) => RESUME_STOP_LINES.some((pattern) => pattern.test(String(line ?? "")));
 
@@ -34,7 +58,8 @@ const COMPOSER_RULE = /^\s*[─━]{8,}\s*$/u;
 const FOOTER_LINES = 8;
 // 입력창 아래에 이 줄이 있으면 뒤에 새 출력이 이어진 화면이다. `●`(agy 도구 줄·리눅스 Claude 응답)는 줄 맨 앞에서만 받는다:
 // 바닥글의 들여쓴 `●`는 강도 표시 같은 화면 요소일 수 있어, 그것까지 받으면 진짜 한도를 놓친다.
-const LATER_OUTPUT = new RegExp(`^\\s*[•⏺]\\s|^[${CLAUDE_RESPONSE_HEADS}]\\s`, "u");
+// 처음 보는 기호로 시작한 첫 칸 줄도 새 출력으로 본다(모르면 읽지 않는 쪽). 실제 바닥글은 두 칸 들여 쓴다.
+const LATER_OUTPUT = new RegExp(`^\\s*[•⏺]\\s|^[${CLAUDE_RESPONSE_HEADS}]\\s|${NOTICE_ROW.source}`, "u");
 
 // Claude Code 2.1.334 `borderText`(`QM`)가 입력칸 위 가로선이나 선택 창 아래에 그리는 세션 제목 가로선.
 // - 정상: 좌우 가로선(`──` 이상) 사이 제목(`──── <제목> (Branch) ─`, `──────── <제목> ─`)
@@ -90,6 +115,38 @@ const limitHeadOf = (line) => {
   return CLAUDE_LIMIT_HEADS.find((head) => head.test(rest)) ? rest : null;
 };
 
+// 문단이 시작하는 자리인가: 화면 맨 위이거나 바로 위가 빈 줄·가로선·턴 끝 줄·빈 입력 기호다. 긴 입력·우편·응답 글이 터미널 너비로 접히면
+// 문장 중간의 기호가 첫 칸에 올 수 있는데, 그 줄은 바로 위에 글이 붙어 있다. Claude는 알림 줄 앞을 한 줄 띄운다.
+const EMPTY_PROMPT = /^\s*[❯›>]\s*$/u;
+export const startsParagraph = (lines, at) => at <= 0
+  || [RULE_OR_BLANK, TURN_DONE, EMPTY_PROMPT].some((boundary) => boundary.test(lines[at - 1]));
+
+// 창이 좁아 Claude가 접은 알림 줄을 한 줄로 잇는다. 이어진 줄은 들여 쓰고 자기 기호가 없다.
+// slash: `/`로 시작하는 줄도 잇는다. 멈춤 줄의 뒤 안내(`… Please run` / `/login`)에는 쓰고, 한도 줄에는 쓰지 않는다(`/upgrade …`는 따로 온 안내 줄이다).
+// 반환: {line, end} — end는 마지막으로 이은 줄 번호. 이을 줄이 없으면 null. 14칸 창에서도 문구가 들어오도록 8줄까지만 본다.
+const CONTINUED_ROW = /^\s+(?![⏺⎿●•✗⚠❯›>])\S/u;
+const SLASH_ROW = /^\s+\//u;
+const MARKED_ROW = new RegExp(`^(?:${NOTICE_HEAD}|\\s*[⏺⎿●✗⚠])\\s`, "u");
+const JOINED_ROWS = 8;
+export function joinNoticeRows(lines, at, { slash = false } = {}) {
+  const continued = (row) => CONTINUED_ROW.test(row) && (slash || !SLASH_ROW.test(row));
+  if (!MARKED_ROW.test(lines[at] ?? "")) return null;
+  let end = at;
+  while (end - at < JOINED_ROWS && continued(lines[end + 1] ?? "")) end++;
+  return end === at ? null : { line: lines.slice(at, end + 1).map((row) => row.trim()).join(" "), end };
+}
+
+// lines[at]에서 시작하는 한도·멈춤 줄. 한 줄로 읽히면 그 줄 그대로, 문구 안에서 접혔으면 이어 붙인 한 줄을 준다.
+function limitHeadAt(lines, at) {
+  const row = lines[at];
+  if (NOTICE_ROW.test(row) && !/^[✗⚠]\s/u.test(row) && !startsParagraph(lines, at)) return null;
+  const head = limitHeadOf(row);
+  if (head) return { line: row.trim(), head, end: at };
+  const joined = joinNoticeRows(lines, at, { slash: true });
+  const wrapped = joined && limitHeadOf(joined.line);
+  return wrapped ? { line: joined.line, head: wrapped, end: joined.end } : null;
+}
+
 // 한도 줄 찾기. 마지막 빈 입력창(또는 그 위 턴 끝 줄) 위쪽에서, 입력창과의 사이에 빈 줄·가로선·턴 끝 줄·들여쓴 이어진 줄만 있는
 // 첫 한도 줄을 돌려준다. 확정할 수 없으면 null(놓치는 쪽으로 기울인다 — 오검출은 곧 엉뚱한 세션 재시작이다).
 // 버리는 경우: 사이에 다른 응답 문단(`⏺ `)·사용자 입력 줄·들여쓰지 않은 다른 글이 있음, 코드 울타리 안,
@@ -124,11 +181,15 @@ export function claudeLimitLine(screen) {
     const line = lines[at];
     if (RULE_OR_BLANK.test(line) || TURN_DONE.test(line) || (at === composer - 1 && isClaudeTitleRule(line))) continue;
     if (FENCE.test(line) || USER_INPUT_LINE.test(line)) return null;
-    const head = limitHeadOf(line);
-    if (head) {
-      return precededByResponse(lines, at) || insideUserInputParagraph(lines, at) || insideFence(lines, at)
+    const found = limitHeadAt(lines, at);
+    if (found) {
+      // 접힌 줄을 이은 경우에는 그 아래 입력창까지 다른 글이 없어야 한다(들여쓴 `⎿  Running…` 등이 끼면 읽지 않는다).
+      const below = found.end === at ? [] : lines.slice(found.end + 1, composer);
+      const clear = below.every((row, i) => RULE_OR_BLANK.test(row) || TURN_DONE.test(row)
+        || (i === below.length - 1 && isClaudeTitleRule(row)));
+      return !clear || precededByResponse(lines, at) || insideUserInputParagraph(lines, at) || insideFence(lines, at)
         ? null
-        : { line: line.trim(), head, at };
+        : { line: found.line, head: found.head, at };
     }
     if (RESPONSE_LINE.test(line) || !/^\s+\S/u.test(line)) return null; // 들여쓴 이어진 줄만 건너뛴다
   }
@@ -181,13 +242,13 @@ function insideUserInputParagraph(lines, at) {
 // 한도 덩어리의 일부로 본다.
 function precededByResponse(lines, at) {
   const boundary = (line) => USER_INPUT_LINE.test(line) || TURN_DONE.test(line);
-  const response = (line) => RESPONSE_LINE.test(line) && !limitHeadOf(line);
+  const response = (row) => RESPONSE_LINE.test(lines[row]) && !limitHeadAt(lines, row);
   let above = at - 1;
   while (above >= 0 && !RULE_OR_BLANK.test(lines[above])) {
     if (boundary(lines[above])) return false;
-    if (response(lines[above])) return true;
+    if (response(above)) return true;
     above--;
   }
   while (above >= 0 && RULE_OR_BLANK.test(lines[above])) above--;
-  return above >= 0 && !boundary(lines[above]) && response(lines[above]);
+  return above >= 0 && !boundary(lines[above]) && response(above);
 }
