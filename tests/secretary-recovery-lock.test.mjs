@@ -74,6 +74,7 @@ test('지난 부팅의 것이 확실하지 않은 잠금은 손대지 않고 거
     '오차 안(부팅 시각이 조금 흔들림)': [{...past, bootTimeMs: BOOT - 5000}],
     '미래 부팅': [{...past, bootTimeMs: BOOT + 3_600_000}],
     '산 프로세스의 잠금(시계가 바뀌어 옛 부팅처럼 보임)': [{pid: process.pid, bootTimeMs: EARLIER, startedAt: Date.now()}],
+    '산 프로세스인데 잡은 시각이 없음': [{pid: process.pid, bootTimeMs: EARLIER}],
     '모르는 이름의 파일': [past, {name: 'other.json'}],
     '지금 부팅 시각을 못 읽음': [past, {}, {bootTime: () => NaN}],
     '부팅 시각 조회가 던짐': [past, {}, {bootTime: () => { throw new Error('x'); }}],

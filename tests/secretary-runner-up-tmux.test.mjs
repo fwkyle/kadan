@@ -244,6 +244,7 @@ test('실제 CLI: 손으로 띄운 agy 비서는 kyle 조치 전에는 그대로
   const byHuman = f.up();
   assert.equal(byHuman.status, 0, byHuman.stdout + byHuman.stderr);
   assert.match(byHuman.stdout, /이전 비서 대화 복원됨/);
+  assert.doesNotMatch(byHuman.stdout, /로티 탭 붙이기/, '로티를 쓰지 않는 설정이면 조용하다');
   assert.deepEqual(f.waitLaunch('agy', 5), resumeArgs);
   assert.equal(f.secretaryStarts().at(-1).secretaryConversation, AGY_ID);
   assert.equal(f.kadan('stop', '비서').status, 0);
