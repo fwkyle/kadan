@@ -220,6 +220,7 @@ test("'내 결정'에서 답하면 둔 현황을 버려, 다음에 열 때 답�
     t.mock.timers.tick(1000);
     saved = stored ? { location: "", result: { revision: 2, delivery: { status: "sent" } } } : null;
     // 답을 보낸 뒤 저장되기 전에 다른 창이 받은 현황에는 그 결정이 아직 대기로 들어 있다.
+    // 저장됐는지 모른 채 끝난 답은 다시 버릴 때가 없어, 그 틈에 받은 현황은 새 응답이 올 때까지 남는다(알고 둔 한계).
     onTheWay = () => { if (stored) { t.mock.timers.tick(1000); other.onData(waiting()); t.mock.timers.tick(1000); } };
     dropped.length = 0;
     await gui.submit(screen.container.all("form")[0]);
@@ -237,6 +238,18 @@ test("'내 결정'에서 답하면 둔 현황을 버려, 다음에 열 때 답�
     kept.clear();
     onVisibility.length = 0;
   }
+});
+
+// 이 파일의 다른 시험은 자료 읽기(resource)를 가짜로 바꿔 쓴다. 비우는 주소가 화면이 읽는 주소와 같은지는 진짜 코드로 본다.
+test("답할 때 비우는 값은 현황 화면이 읽고 있는 바로 그 값이다", async (t) => {
+  t.mock.method(globalThis, "fetch", () => new Promise(() => {}));
+  const { useResource, dropStored } = gui.source("resource.ts"), screen = gui.mount();
+  t.after(screen.close);
+  const View = () => React.createElement("p", null, useResource("status", { initial: "둔 현황" }).data ?? "비었음");
+  await screen.draw(React.createElement(View));
+  assert.equal(screen.container.textContent, "둔 현황");
+  await React.act(async () => dropStored("status"));
+  assert.equal(screen.container.textContent, "비었음");
 });
 
 test("원격 보기의 '내 결정'에서 답해도 그 기기에 아무것도 적지 않는다", () => {
