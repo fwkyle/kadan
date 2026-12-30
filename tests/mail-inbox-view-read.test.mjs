@@ -175,7 +175,7 @@ test('보기가 없거나, 손댄 흔적이 있거나, 다른 원장의 것이�
       fs.renameSync(file, to); fs.symlinkSync(to, file);
     },
     '우편 상태 행 빠짐': edit("DELETE FROM mail_current WHERE position=(SELECT max(position) FROM mail_current)"),
-    '우편 보기 판이 옛것': edit("UPDATE mail_view_meta SET value=json_set(value,'$.version',5)"),
+    '우편 보기 판이 옛것': edit("UPDATE mail_view_meta SET value=json_set(value,'$.version',4)"),
     '세대가 다름': edit("UPDATE mail_view_meta SET value=json_set(value,'$.generation','other')"),
     '덜 적용됨': edit("UPDATE mail_view_meta SET value=json_set(value,'$.position',3)"),
     '원장 주소가 다름': edit("UPDATE meta SET value='1:2:3' WHERE key='identity'"),
@@ -343,7 +343,8 @@ test('inbox 명령의 출력이 보기 유무와 무관하게 같다', () => {
 });
 
 // ── 행 수가 그대로인 조회 캐시 손상(TODO:KDN-TODO-783 R1 검수) ──
-// Why: 읽음 표시 한 칸만 틀려도 미확인 우편이 목록에서 사라지고, ack가 기록 없이 읽었다고 답했다.
+// Why: 캐시의 읽음 표시 한 칸만 틀려도 ack가 기록 없이 읽었다고 답했다. 원장에 쓰는 명령은 캐시의 우편 상태를 믿지 않는다.
+// 목록은 대시보드와 같은 신뢰 경계라 이 손상을 알아채지 못한다(docs/sqlite-storage.md '우편 명령이 읽는 곳').
 const editView = (home, sql) => {
   const db = new DatabaseSync(ledgerViewPath(home)); try { return db.prepare(sql).run().changes; } finally { db.close(); }
 };
@@ -354,17 +355,9 @@ const damages = {
   '답 상태를 취소로': "UPDATE mail_current SET reply_status='cancelled' WHERE reply_status='waiting'",
   '답 상태를 대기로': "UPDATE mail_current SET reply_status='waiting' WHERE reply_status IN ('answered','cancelled','resolved')",
   '받는 역할': `UPDATE mail_current SET recipient_key='${roleKey('남')}' WHERE recipient_key='${roleKey(WORKER)}'`,
-  '받는 역할 표시값': "UPDATE mail_current SET recipient_value='{\"value\":\"남\"}'",
   '보낸 역할': `UPDATE mail_current SET sender_key='${roleKey('남')}' WHERE sender_key='${roleKey(HEIR)}'`,
   '마지막 답': 'UPDATE mail_current SET final_reply=final_reply-1 WHERE final_reply IS NOT NULL',
-  '담당 시작 위치': 'UPDATE mail_current SET since=0',
-  '한 통만': "UPDATE mail_current SET read=1 WHERE position=(SELECT max(position) FROM mail_current WHERE read=0)",
-  '답장 받을 역할': "UPDATE mail_sender_roles SET value='{\"value\":\"남\"}'",
-  '세대 경계': "UPDATE mail_generation SET value=json_set(value,'$.value.index',999) WHERE name='bounds'",
-  '세대 경계 빠짐': "DELETE FROM mail_generation WHERE name='bounds'",
-  '넣은 알림 시각': 'UPDATE mail_reminders SET time=time+1e12',
   '편지 원문 사본': "UPDATE source_rows SET payload=json_set(payload,'$.by','남') WHERE payload IS NOT NULL",
-  '저장된 지문': "UPDATE mail_generation SET value='{\"value\":1}' WHERE name LIKE 'seal:%'",
   '우편 번호표': 'UPDATE mail_ids SET position=(SELECT min(position) FROM mail_ids)',
 };
 // 같은 원장에서 보기만 없는 쌍둥이 홈. 여기서 한 결과가 원장을 직접 읽은 기준이다.
@@ -387,61 +380,17 @@ const attempt = (home, args, role) => {
 };
 const eventsOf = home => readLedger(home).map(({t: _t, ...rest}) => rest);
 
-test('조회 캐시의 값만 틀려도 목록·답 대기·읽음·취소·닫기의 답과 붙는 사건이 원장을 직접 읽을 때와 같다', async t => {
-  // 감시기가 만든 통합 영역 보기(null)는 같은 적용기를 쓰므로 대표 셋만 본다.
-  const cases = Object.keys(damages).flatMap(label =>
-    (['읽음 표시', '답 상태를 취소로', '받는 역할'].includes(label) ? ['mailbox', null] : ['mailbox']).map(domain => [label, domain]));
+test('조회 캐시의 값만 틀려도 읽음·취소·닫기의 답과 붙는 사건이 원장을 직접 읽을 때와 같다', async t => {
+  const cases = Object.keys(damages).flatMap(label => ['mailbox', null].map(domain => [label, domain]));
   for (const [label, domain] of cases) await t.test(`${label} (${domain ?? '통합'})`, () => {
     const sql = damages[label], {home, ids} = fixture(); warm(home, domain);
     const twin = twinOf(home);
     assert.ok(editView(home, sql) > 0, `${label}: 바뀐 행이 있어야 한다`);
-    sameLists(home, `${label} ${domain}`);
     for (const [step, args, role] of stateSteps(ids)) {
       assert.deepEqual(attempt(home, args(), role), attempt(twin, args(), role), `${label} ${domain} ${step}`);
       assert.deepEqual(eventsOf(home), eventsOf(twin), `${label} ${domain} ${step} 원장`);
     }
   });
-});
-
-test('손상된 상태 위에 정상 사건이 이어져 보기가 따라잡아도 손상이 가려지지 않는다', () => {
-  for (const label of ['읽음 표시', '받는 역할', '세대 경계', '한 통만', '답장 받을 역할']) {
-    const {home, ids} = fixture(); warm(home);
-    assert.ok(editView(home, damages[label]) > 0);
-    new Mailbox(home, WORKER).send({by: LEAD, message: '손상 뒤 새 우편', expectReply: true});
-    appendLedger({kind: 'mail-read', role: WORKER, mailId: ids.waiting, by: WORKER}, home);
-    start(home, WORKER, 51, {conversationMode: 'new'});
-    appendLedger({kind: 'handover', phase: 'transferred', handoverId: 'h9', from: BATCH, to: OLD}, home);
-    warm(home);
-    sameLists(home, label);
-  }
-});
-
-test('사건이 이어지는 동안 늘려 만든 상태 지문은 처음부터 만든 지문과 같고, 목록은 계속 보기로 답한다', t => {
-  const seals = home => {
-    const db = new DatabaseSync(ledgerViewPath(home), {readOnly: true});
-    try {
-      return db.prepare("SELECT domain,name,key,value FROM mail_generation WHERE name LIKE 'seal:%' ORDER BY 1,2,3").all()
-        .filter(row => row.value !== '{"value":0}');
-    } finally { db.close(); }
-  };
-  const {home, ids} = fixture(); warm(home);
-  const steps = [
-    () => new Mailbox(home, WORKER).acknowledge(ids.waiting, WORKER),
-    () => new Mailbox(home, WORKER).resolve(ids.oldQuestion, WORKER, '이유'),
-    () => new Mailbox(home, HEIR).send({by: WORKER, message: '최종 답', replyTo: ids.waiting, replyFinal: true}),
-    () => reminded(home, ids.after, HEIR),
-    () => start(home, HEIR, 61, {conversationMode: 'new'}),
-    () => appendLedger({kind: 'handover', phase: 'transferred', handoverId: 'h3', from: WORKER, to: BATCH}, home),
-    () => new Mailbox(home, WORKER).send({by: HEIR, message: '넘어간 뒤 새 우편'}),
-  ];
-  for (const [index, step] of steps.entries()) {
-    step(); warm(home);
-    assert.equal(countReads(t, () => new Mailbox(home, BATCH).list({all: true})).all, 0, `단계 ${index}`);
-    sameLists(home, `단계 ${index}`);
-  }
-  const twin = twinOf(home); warm(twin);
-  assert.ok(seals(home).length > 6);
-  assert.deepEqual(seals(home), seals(twin));
 });
 
 test('영역 표나 원본 위치 표에서 행이 빠지면 새 우편을 빠뜨리지 않고 원장을 직접 읽는다', t => {
@@ -450,25 +399,32 @@ test('영역 표나 원본 위치 표에서 행이 빠지면 새 우편을 빠�
     '영역 표의 최신 행': [`DELETE FROM views WHERE domain='mailbox' AND position=${latest}`],
     '영역 표의 최신 행이 다른 영역으로': [`UPDATE views SET domain='x' WHERE domain='mailbox' AND position=${latest}`],
     '영역 표의 표시 여부': [`UPDATE views SET routine=1-routine WHERE domain='mailbox' AND position=${latest}`],
-    '원본 위치 표의 행': ['DELETE FROM source_rows WHERE position=1'],
+    '영역 표의 화면에 안 보이는 행': ["DELETE FROM views WHERE domain='mailbox' AND routine=1"],
+    '원본 위치 표의 감시 줄': ['DELETE FROM source_rows WHERE position=1'],
     '저장된 행 수까지 맞춤': [`DELETE FROM views WHERE domain='mailbox' AND position=${latest}`,
       `UPDATE meta SET value=json_set(value,'$.mailbox.total',json_extract(value,'$.mailbox.total')-1,
         '$.mailbox.visible',json_extract(value,'$.mailbox.visible')-1) WHERE key='counts'`],
-    '새 우편 원문 사본의 받는 역할': [`UPDATE source_rows SET payload=json_set(payload,'$.role','남')
-      WHERE position=(SELECT max(position) FROM source_rows)`],
     '서명': ["UPDATE meta SET value='x' WHERE key='signature'"],
     '체크포인트 지문': [`INSERT INTO prefix_checkpoints VALUES('mail/events.jsonl',1000,'a','b',0)`],
+    '저장된 체크포인트 지문': ["INSERT INTO meta VALUES('checkpointsDigest','{}x') ON CONFLICT(key) DO UPDATE SET value='{}x'"],
+    '적용 위치 음수': ["UPDATE mail_view_meta SET value=json_set(value,'$.position',-1)"],
+    '적용 위치가 끝을 넘음': ["UPDATE mail_view_meta SET value=json_set(value,'$.position',99)"],
+    '상태 위치가 적용 위치를 넘음': ["UPDATE mail_view_meta SET value=json_set(value,'$.stateVersion',99)"],
   };
-  for (const [label, edits] of Object.entries(cases)) for (const applied of [false, true]) {
-    // 우편 상태는 첫 우편까지만, 원장 보기는 두 번째 우편까지 따라잡은 상태에서 손상된다. applied면 그 뒤 우편 상태도 따라잡는다.
-    const home = freshHome(), send = () => new Mailbox(home, WORKER).send({by: LEAD, message: '알림', expectReply: true});
-    send(); warm(home); send(); withLedgerView(home, () => {});
+  // 따라잡음: 우편 상태까지 모두 적용된 보기. 뒤처짐: 우편 상태는 첫 우편까지, 원장 보기는 두 번째 우편까지.
+  // 뒤늦게 따라잡음: 뒤처진 채 손상된 뒤 우편 상태가 따라잡은 보기.
+  for (const [label, edits] of Object.entries(cases)) for (const phase of ['따라잡음', '뒤처짐', '뒤늦게 따라잡음']) {
+    const home = freshHome(), read = () => new Mailbox(home, WORKER).list();
+    const send = () => new Mailbox(home, WORKER).send({by: LEAD, message: '알림', expectReply: true});
+    appendLedger({kind: 'watch-cycle', by: 'watch'}, home); // 위치 1: 우편 목록이 읽지 않는 줄
+    reminded(home, send().mailId, WORKER); warm(home); send(); withLedgerView(home, () => {});
+    if (phase === '따라잡음') { warm(home); assert.equal(countReads(t, read).all, 0, '손상 전에는 보기로 답한다'); }
     for (const sql of edits) assert.ok(editView(home, sql) > 0, label);
-    if (applied && !['서명'].includes(label)) try { warm(home); } catch { /* 손상을 알아챈 적용은 거절해도 된다. */ }
-    const seen = countReads(t, () => new Mailbox(home, WORKER).list());
+    if (phase === '뒤늦게 따라잡음') try { warm(home); } catch { /* 손상을 알아챈 적용은 거절해도 된다. */ }
+    const seen = countReads(t, read);
     assert.equal(seen.error, undefined, seen.error?.stack);
-    assert.equal(seen.value.length, 2, `${label} ${applied}`);
-    if (!applied || label.startsWith('새 우편')) assert.equal(seen.all, 1, label);
+    assert.equal(seen.value.length, 2, `${label} ${phase}`);
+    if (phase !== '뒤늦게 따라잡음') assert.equal(seen.all, 1, `${label} ${phase}`);
   }
   // 정상: 우편 상태를 적용한 뒤 감시 줄만 이어졌으면, 원장 보기가 앞서 있어도 보기로 답한다.
   const {home} = fixture(); warm(home);
@@ -477,17 +433,6 @@ test('영역 표나 원본 위치 표에서 행이 빠지면 새 우편을 빠�
   appendLedger({kind: 'watch-cycle', by: 'watch', roles: 9}, home);
   assert.equal(countReads(t, () => list(home)).all, 0);
   sameLists(home, '감시 줄만');
-});
-
-test('지문이 없는 옛 판 5 보기는 쓰지 않고, 다시 만든 뒤에는 보기로 답한다', t => {
-  const {home} = fixture(); warm(home);
-  editView(home, "DELETE FROM mail_generation WHERE name LIKE 'seal:%'");
-  editView(home, "UPDATE mail_view_meta SET value=json_set(value,'$.version',5)");
-  assert.equal(countReads(t, () => list(home)).all, 1);
-  sameLists(home, '판 5');
-  warm(home);
-  assert.equal(countReads(t, () => list(home)).all, 0);
-  sameLists(home, '다시 만든 판 6');
 });
 
 test('우편 하나만 읽은 상태는 전체를 읽어 계산한 상태와 같고, 정할 수 없는 우편은 전체 읽기에 맡긴다', () => {

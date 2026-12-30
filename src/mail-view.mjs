@@ -34,10 +34,6 @@ function transfer(store, entry, position, actorEnv) {
     if (previous.source !== from || previous.target !== to) throw new Error('우편 인계 책임 충돌');
     return false;
   }
-  for (const side of ['recipient', 'sender']) {
-    prepare(`SELECT position FROM mail_current WHERE domain=? AND ${side}_key=?`).all(scope, key(from))
-      .forEach(row => store.touch(row.position));
-  }
   prepare('INSERT INTO mail_transfers VALUES(?,?,?,?)').run(scope, id, from, to);
   prepare(`UPDATE mail_current SET recipient_key=?,recipient_value=?,recipient_reminder=?,
     exempt_recipient=?,since=? WHERE domain=? AND recipient_key=?`)
@@ -64,7 +60,6 @@ function addLetter(store, entry, position, actorEnv) {
   const recipient = late ? decodeMailValue(source.sender_value) : entry.role;
   const recipientKey = late ? source.sender_key : key(entry.role);
   const time = Date.parse(entry.t);
-  store.touch(position);
   prepare(`INSERT INTO mail_current VALUES(${Array(21).fill('?').join(',')})`).run(
     scope, position, recipientKey, encodeMailValue(recipient), reminderPart(recipient),
     key(entry.by), encodeMailValue(entry.by), position, 0,
@@ -102,7 +97,6 @@ function applyMail(store, entry, position, completionReply, actorEnv) {
     if (!owner) return false;
     const recipient = decodeMailValue(owner.recipient_value), sender = decodeMailValue(owner.sender_value);
     if (entry.role !== recipient) return false;
-    store.touch(parentAt);
     if (entry.kind === 'mail-read' && canAct(entry.by, recipient, actorEnv)) {
       return Boolean(prepare('UPDATE mail_current SET ack=1,read=1 WHERE domain=? AND position=? AND ack=0')
         .run(scope, parentAt).changes);
@@ -120,7 +114,6 @@ function applyMail(store, entry, position, completionReply, actorEnv) {
     const valid = validMailResolve(entry, {parent:load(parentAt), currentRecipient:decodeMailValue(owner.recipient_value),
       waiting:owner.reply_status === 'waiting', canAct:(by, role) => canAct(by, role, actorEnv)});
     if (!valid) return false;
-    store.touch(parentAt);
     prepare(`UPDATE mail_current SET reply_status='resolved',final_reply=?
       WHERE domain=? AND position=?`).run(position, scope, parentAt);
     return true;
@@ -134,7 +127,6 @@ function applyMail(store, entry, position, completionReply, actorEnv) {
       : parent && entry.workKey === parent.workKey && entry.executionKey === parent.executionKey;
     if (parent !== entry && owner.expected && decodeMailValue(reply.recipient_value) === sender &&
       canAct(entry.by, recipient, actorEnv) && valid && owner.reply_status === 'waiting') {
-      store.touch(parentAt);
       prepare(`UPDATE mail_current SET reply_status='answered',final_reply=?
         WHERE domain=? AND position=?`).run(position, scope, parentAt);
       return true;
@@ -173,13 +165,12 @@ function applyState(store, info, actors, cold, metrics, actorEnv) {
         ORDER BY position LIMIT 256`).all(viewDomain, meta.position, info.position);
       if (!rows.length) break;
       for (const {position} of rows) {
-        const entry = store.load(position, store.sealed);
+        const entry = store.load(position);
         if (entry == null || entry.broken) throw new Error('원장 손상: 우편 상태 확인 불가');
         if (transfer(store, entry, position, actorEnv)) meta.stateVersion = position;
         generations.apply(entry, position);
         if (entry.kind === 'start' || entry.kind === 'stop') meta.stateVersion = position;
         for (const [key, time] of firstReminderSent([entry])) {
-          store.touch(store.ref('mail_ids', entry.mailId));
           if (prepare('INSERT OR IGNORE INTO mail_reminders VALUES(?,?,?)').run(scope, key, time).changes) {
             meta.stateVersion = position;
           }
@@ -192,7 +183,7 @@ function applyState(store, info, actors, cold, metrics, actorEnv) {
         if (entry.kind === 'send') meta.count++;
         meta.position = position;applied++;
       }
-      store.seal();store.clear();
+      store.clear();
     }
     meta.position = info.position;
     if (applied || rebuilt || previousPosition !== meta.position || store.needsStamp(meta, others)) {
