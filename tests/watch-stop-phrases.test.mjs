@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {STOP_PHRASES, STOP_ACTIONS, SUPERVISOR_ERROR_PATTERN, WORKER_PHRASES, phraseOfLine, phraseAction}
-  from '../src/watch-stop-phrases.mjs';
+import {STOP_PHRASES, STOP_ACTIONS, SUPERVISOR_ERROR_PATTERN, WORKER_PHRASES, phraseOfLine, phraseAction,
+  agyQuotaLine, currentErrorBlock, currentStopPhrases} from '../src/watch-stop-phrases.mjs';
+import {claudeLimitFooter, claudeLimitLine} from '../src/claude-limit-line.mjs';
+import {foldedFenceAbove} from './fixtures/choice-dialog-screens.mjs';
 import {screenDisconnects, disconnectKind, DISCONNECT_ALERT_KINDS} from '../src/watch.mjs';
 
 const read = p => fs.readFileSync(new URL('../' + p, import.meta.url), 'utf8');
@@ -54,4 +56,56 @@ test('시계 숫자만 다른 Reconnecting 줄은 같은 줄로 센다', () => {
 
 test('일하는 줄에 Working만 있고 오류 낱말이 없으면 잡지 않는다', () => {
   assert.equal(screenDisconnects('• Working (5m 12s • esc to interrupt)\n\n› Ask Codex to do anything\n').size, 0);
+});
+
+// ---- KDN-TODO-555: 접힌 우편 속 열린 코드 울타리가 그 아래 진짜 멈춤 줄을 묻지 않는다(choice-dialog와 같은 규칙) ----
+const RULE = '─'.repeat(80);
+const CLAUDE_BOX = [RULE, '❯ ', RULE, '  ⏵⏵ bypass permissions on (shift+tab to cycle)'];
+const CODEX_BOX = ['› Ask Codex to do anything', '', '  gpt-6.1-sol high · ~/Dev/PROJ'];
+const AGY_BOX = [RULE, '>', RULE, '  ? for shortcuts'];
+const LIMIT = "⏺ You've hit your 5-hour limit · resets 3:10pm (Asia/Seoul)";
+const FOOTER_PAIR = ['  ⚠ Usage limit reached · limit resets 3:10pm', '  Continuing automatically at 3:10pm · Esc to cancel'];
+const AGY_LIMIT = '⚠ Individual quota reached. Please try again later. Resets in 1h15m59s.';
+const CAPACITY_LINE = '■ Selected model is at capacity. Please try a different model.';
+const ids = screen => [...currentStopPhrases(screen).values()].map(line => phraseOfLine(line)?.id);
+// 이름 → [화면 아래쪽 줄, 그 화면을 멈춤으로 읽었는가]
+const TAILS = {
+  'Claude 한도 줄': [[LIMIT, '', ...CLAUDE_BOX], s => Boolean(claudeLimitLine(s)) && ids(s).includes('usage-limit')],
+  'Claude 로그인 만료 줄': [['⏺ Login expired · Please run /login', '', ...CLAUDE_BOX], s => ids(s).includes('claude-login-expired')],
+  'Claude 한도 바닥글': [[RULE, '❯ ', RULE, ...FOOTER_PAIR], s => Boolean(claudeLimitFooter(s)) && ids(s).includes('usage-limit')],
+  '오류 덩어리': [['■ stream error', '', ...CODEX_BOX], s => Boolean(currentErrorBlock(s)) && ids(s).includes('stream-error')],
+  '용량 초과': [[CAPACITY_LINE, '', ...CODEX_BOX], s => ids(s).includes('model-capacity')],
+  'agy 한도': [[AGY_LIMIT, '', ...AGY_BOX], s => Boolean(agyQuotaLine(s)) && ids(s).includes('usage-limit')],
+};
+const FOLDED = fence => ['❯ qa-감독 → qa-작업자', '', '  ## 확인 결과', fence, '  결과: 같음', '  … +106 lines', ''];
+
+test('KDN-TODO-555: 접힌 우편 속 열린 코드 울타리 아래의 한도·오류·멈춤 줄을 모두 읽는다', () => {
+  for (const [name, [tail, read]] of Object.entries(TAILS)) {
+    assert.equal(read(['❯ 계속', '', ...tail].join('\n')), true, `대조: 울타리 없는 ${name}`);
+    for (const fence of ['  ```', '  ```text', '  ~~~']) {
+      assert.equal(read([...FOLDED(fence), ...tail].join('\n')), true, `${name} ${fence}`);
+      assert.equal(read([...FOLDED(fence).with(5, '  … +1 line (ctrl+o to expand)'), ...tail].join('\n')), true, `${name} 한 줄 접힘 ${fence}`);
+      // 실측 화면(2026-12-10 계정 창 무경보)의 위쪽을 그대로 쓴다.
+      assert.equal(read(foldedFenceAbove(tail.join('\n'), {response: false, fence})), true, `${name} 실측 윗부분 ${fence}`);
+    }
+    // 스크롤로 여는 울타리가 잘려 닫는 줄만 남은 앞 응답: 다음 대화 머리표에서 지난 글이 된다.
+    assert.equal(read(['  const x = 1;', '  ```', '', '✻ Cooked for 9s · done 7:55 PM', '', ...tail].join('\n')), true, `${name} 잘린 울타리`);
+  }
+});
+
+test('KDN-TODO-555: 실제로 열린 코드 블록 안의 인용은 위에 접힘 줄이 있어도 계속 거른다', () => {
+  for (const [name, [tail, read]] of Object.entries(TAILS)) {
+    const quoted = {
+      '맨 앞 울타리': ['⏺ 화면은 이렇게 보입니다', '', '```'],
+      '맨 앞 언어 지정 울타리': ['• 화면은 이렇게 보입니다', '', '```text'],
+      '맨 앞 울타리 + 접힘 줄': ['⏺ 화면은 이렇게 보입니다', '', '```', '… +20 lines'],
+      '우편 뒤 맨 앞 울타리 + 접힘 줄': ['❯ qa-감독 → qa-작업자', '```', '  … +20 lines'],
+      '응답 안 들여쓴 울타리': ['⏺ 화면은 이렇게 보입니다', '', '  ```'],
+      '응답 안 들여쓴 울타리 + 접힘 줄': ['⏺ 화면은 이렇게 보입니다', '', '  ```', '  … +20 lines'],
+      '도구 출력 안 울타리 + 접힘 줄': ['⏺ Bash(cat screen.txt)', '  ```', '  ⎿  … +20 lines'],
+      '접히지 않은 우편의 열린 울타리': ['❯ qa-감독 → qa-작업자', '', '  ```', '  화면 예시'],
+      '접힌 우편 뒤 새로 연 울타리': [...FOLDED('  ```'), '⏺ 예시입니다', '```'],
+    };
+    for (const [how, above] of Object.entries(quoted)) assert.equal(read([...above, '', ...tail].join('\n')), false, `${name}: ${how}`);
+  }
 });

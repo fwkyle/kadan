@@ -13,7 +13,7 @@
 import { terminal429, USAGE_LIMIT_LINE } from "./watch-rate-limit.mjs";
 import { securityFilterNotice } from "./watch-security-filter.mjs";
 import {
-  claudeLimitLine, claudeCancelledLine, claudeLoginExpiredLine, claudeLimitFooter, joinNoticeRows, APOSTROPHE, DOT, NOTICE_HEAD,
+  claudeLimitLine, claudeCancelledLine, claudeLoginExpiredLine, claudeLimitFooter, fenceTracker, joinNoticeRows, APOSTROPHE, DOT, NOTICE_HEAD,
   CLAUDE_AUTO_CONTINUE_STOPPED, CLAUDE_AUTO_CONTINUE_CANCELLED, CLAUDE_LOGIN_TIMEOUT, CLAUDE_LOGIN_EXPIRED,
 } from "./claude-limit-line.mjs";
 import { CLAUDE_RESPONSE_HEADS, RESPONSE_HEADS } from "./done-marker.mjs";
@@ -299,12 +299,12 @@ function trimmedLines(screen) {
   return lines;
 }
 
-// 각 줄이 코드 울타리 안인지 함께 돌려준다.
+// 각 줄이 코드 울타리 안인지 함께 돌려준다(울타리 줄 자신도 안으로 본다). 여닫는 규칙은 선택 창·한도 줄과 같다(fenceTracker).
 export function linesWithFence(screen) {
-  let open = false;
+  const track = fenceTracker();
   return trimmedLines(screen).map((line) => {
-    if (FENCE.test(line)) { open = !open; return { line, inFence: true }; }
-    return { line, inFence: open };
+    const open = track(line) !== null;
+    return { line, inFence: open || FENCE.test(line) };
   });
 }
 
