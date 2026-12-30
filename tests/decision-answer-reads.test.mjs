@@ -27,7 +27,8 @@ function fixture({chat = false} = {}) {
   card('repo', 'a'); card('other', 'b');
   appendLedger({kind: 'start', role: SUPER, session: `kadan-${SUPER}`, panePid: 1}, home);
   const d = store.request(chat ? null : 'repo/a', {...question, ...(chat ? {chat: true} : {work: '없음'})}, SUPER);
-  const handover = (from, to, taskIds, more = {}) => ({kind: 'handover', phase: 'transferred', from, to, taskIds, t: after(d, 60), ...more});
+  const handover = (from, to, taskIds, more = {}) =>
+    ({kind: 'handover', phase: 'transferred', from, to, taskIds, t: after(d, 60), ...more});
   const answer = (by = store) => by.answer(d.id, {revision: 1, choice: '분리'}, '사람');
   return {home, cards, card, d, calls, answer, handover, say: entry => appendLedger(entry, home)};
 }
@@ -98,9 +99,11 @@ function tamper(home, fn) {
 }
 const rawRow = (home, stream, entry, step = 1) => tamper(home, db => {
   const {seq} = db.prepare('SELECT coalesce(max(seq),0)+1 AS seq FROM events WHERE stream=?').get(stream);
-  const {last} = db.prepare("SELECT coalesce(max(json_extract(payload,'$._ledgerOrder')),0) AS last FROM events WHERE stream IN (?,?,?)")
+  const {last} = db.prepare("SELECT coalesce(max(json_extract(payload,'$._ledgerOrder')),0) AS last "
+    + 'FROM events WHERE stream IN (?,?,?)')
     .get(TASKS, MAIL, SYSTEM);
-  db.prepare('INSERT INTO events(stream,seq,payload) VALUES(?,?,?)').run(stream, seq, JSON.stringify({...entry, _ledgerOrder: last + step}));
+  const payload = JSON.stringify({...entry, _ledgerOrder: last + step});
+  db.prepare('INSERT INTO events(stream,seq,payload) VALUES(?,?,?)').run(stream, seq, payload);
 });
 const letter = {kind: 'send', role: 'q', by: 'q2', mailId: 'twice', transport: 'mailbox'};
 const damages = {
@@ -118,7 +121,8 @@ for (const [name, [damage, refusal]] of Object.entries(damages)) for (const chat
     damage(f.home);
     // 실패가 다른 이유(DB에 직접 넣은 줄과의 번호 충돌 등)로 나도 통과하지 않게, 보내기 전 읽기가 이 손상을 막는지 먼저 본다.
     assert.throws(() => readSendLedgerNarrow(f.home), refusal);
-    const letters = () => tamper(f.home, db => db.prepare('SELECT count(*) AS n FROM events WHERE stream=?').get(MAIL).n), before = letters();
+    const count = db => db.prepare('SELECT count(*) AS n FROM events WHERE stream=?').get(MAIL).n;
+    const letters = () => tamper(f.home, count), before = letters();
     const saved = f.answer(new DecisionStore(f.home));
     assert.equal(saved.status, 'answered');
     assert.equal(saved.delivery.status, 'failed');

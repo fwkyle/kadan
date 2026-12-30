@@ -32,7 +32,11 @@ console.log = print;
 
 // 카드·업무의 끝 줄(heads)을 통째로 훑은 횟수.
 const scans = {}, sqlOf = new WeakMap(), {prepare} = DatabaseSync.prototype, {iterate} = StatementSync.prototype;
-DatabaseSync.prototype.prepare = function (sql) { const made = prepare.call(this, sql);sqlOf.set(made, sql);return made; };
+DatabaseSync.prototype.prepare = function (sql) {
+  const made = prepare.call(this, sql);
+  sqlOf.set(made, sql);
+  return made;
+};
 StatementSync.prototype.iterate = function (...args) {
   if (/FROM heads WHERE stream GLOB \?/.test(sqlOf.get(this) ?? '')) {
     const name = String(args[0]).split('/')[0];scans[name] = (scans[name] ?? 0) + 1;
@@ -44,7 +48,9 @@ const cycle = (between = () => {}) => {
   reads.begin();for (const name of Object.keys(scans)) delete scans[name];
   const result = {entries:Boolean(readEntries())};
   between();
-  try { result.cards = readCards().map(card => `${card.key}:${card.status}`); } catch (error) { result.cardError = error.message; }
+  try {
+    result.cards = readCards().map(card => `${card.key}:${card.status}`);
+  } catch (error) { result.cardError = error.message; }
   result.works = readWorks().map(work => work.key);
   return {...result, scans:{...scans}, stats:reads.stats()};
 };
@@ -52,6 +58,7 @@ const output = {quiet:cycle(), again:cycle()};
 output.written = cycle(() => cards.update('repo/a', {status:'ready', scope:'범위'}, {revision:1, note:'사이에 바뀜'}));
 // 끝 줄만 다른 값으로 바뀐 손상. 수집은 카드 없이 이어 가고, 카드를 읽는 자리가 오류를 낸다.
 const db = new DatabaseSync(storagePath(home));
-db.exec("UPDATE heads SET payload=json_set(payload,'$.status','done') WHERE stream='cards/repo/a/events.jsonl'");db.close();
+db.exec("UPDATE heads SET payload=json_set(payload,'$.status','done') WHERE stream='cards/repo/a/events.jsonl'");
+db.close();
 output.damaged = cycle();
 print(JSON.stringify(output));

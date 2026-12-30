@@ -37,7 +37,11 @@ M._load = function (request: string, parent: { filename?: string } | null, isMai
     return new Proxy({}, { get: (_, key) => (key === "__esModule" ? false : () => "/") });
   if (parent?.filename === path.join(root, "src/pages/Status.tsx") && request === "../ui") {
     const ui = original.call(this, request, parent, isMain) as object;
-    return { ...ui, Freshness: (props: { refresh: (force?: boolean) => void }) => { pressRefresh = props.refresh; return null; } };
+    const Freshness = (props: { refresh: (force?: boolean) => void }) => {
+      pressRefresh = props.refresh;
+      return null;
+    };
+    return { ...ui, Freshness };
   }
   return original.call(this, request, parent, isMain);
 };
