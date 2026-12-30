@@ -5,16 +5,22 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {setImmediate, setTimeout as pause} from 'node:timers/promises';
 import {buildCardCenter, liveSessionTree} from '../src/card-center.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {appendLedger} from '../src/ledger.mjs';
 import {readLedgerState} from '../src/ledger-domains.mjs';
 import {operationsFlowDetail, operationsFlowIndex, operationsFlowSummaries} from '../src/operations-flow.mjs';
-import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
+import {createDatabase, storageVersion, writeStorageMarker} from '../src/storage.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
+import {cycleReads} from '../src/watch-reads.mjs';
+import {runWatch} from '../src/watch-runner.mjs';
 import {buildWatchScope} from '../src/watch-scope.mjs';
 import {watchScopeFacts} from '../src/watch-scope-facts.mjs';
 import {planStaleNotices} from '../src/watch-stale-notice.mjs';
+import {createWatchStoreReaders} from '../src/watch-store-cache.mjs';
+import {observationContext} from '../src/watch-supervisor-health.mjs';
+import {startReportBefore} from '../src/work-mail.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 
 const newHome = name => {
@@ -131,19 +137,84 @@ test('1153 대기 감시 제외: 보충 글 뒤에도 남고, 명시 재발령�
   assert.deepEqual(scopeOf(card, [task(0), extraNote(10), moved]), {watched: [['w2', iso(10), false]], held: []}, '인계 뒤 선임의 대기');
 });
 
-test('1153 대기 감시 제외: 결과를 등록한 실행은 보충 글이 와도 감시에서 빠지지 않는다', () => {
-  const result = m => ({at: iso(m), by: 'w', outcome: 'implemented'});
-  const after = waitingCard({result: result(5), at: iso(5)}), before = waitingCard({result: result(1)});
-  for (const [name, card] of [['대기 뒤 결과', after], ['결과 뒤 대기', before]]) {
-    assert.deepEqual(scopeOf(card, [task(0)]), {watched: [['w', iso(0), true]], held: []}, `${name}: 보충 전`);
-    assert.deepEqual(scopeOf(card, [task(0), extraNote(10)]).held, [], `${name}: 보충 글`);
-    assert.equal(scopeOf(card, [task(0), extraNote(10)]).watched.length, 1, `${name}: 보충 글`);
+test('1153 확정 대기: 이번 발령의 결과를 등록한 실행은 보충 글이 앞에 오든 뒤에 오든 확정 대기로 감시에 남는다', () => {
+  const result = (m, by = 'w') => ({at: iso(m), by, outcome: 'implemented'});
+  const waited = (activity, reported, by) => waitingCard({activityAt: iso(activity), at: iso(Math.max(activity, reported)), result: result(reported, by)});
+  const confirm = m => ({watched: [['w', iso(m), true]], held: []}), held = m => ({watched: [], held: [['w', iso(m)]]});
+  for (const [name, card, rows, expected] of [
+    ['대기 → 결과(보충 글 없음)', waited(2, 12), [task(0)], confirm(0)],
+    ['대기 → 보충 글 → 대기 재기록 → 결과', waited(11, 12), [task(0), extraNote(10)], confirm(10)],
+    ['대기 → 보충 글 → 결과', waited(2, 12), [task(0), extraNote(10)], confirm(10)],
+    ['대기 → 결과 → 보충 글', waited(2, 5), [task(0), extraNote(10)], confirm(10)],
+    ['대기 → 결과 → 연속 보충 글', waited(2, 5), [task(0), extraNote(10), extraNote(12)], confirm(12)],
+    ['남이 등록한 결과', waited(2, 5, 'boss'), [task(0), extraNote(10)], held(10)],
+    ['옛 결과 → 명시 재발령 → 새 대기', waited(22, 5), [task(0), task(20)], held(20)],
+    // 결과를 등록하고 대기 메모로 끝낸 실행. 재발령 전의 옛 결과와 가를 수 없어 확정 대기 표시 없이 감시에 남긴다.
+    ['결과 → 대기 메모(보충 글 없음)', waited(6, 5), [task(0)], confirm(0)],
+    ['결과 → 대기 메모 → 보충 글', waited(6, 5), [task(0), extraNote(10, 6)], {watched: [['w', iso(10), false]], held: []}],
+  ]) assert.deepEqual(scopeOf(card, rows), expected, name);
+  // 감시 AI 입력도 같은 기준이다: 확정 대기로 표시한 실행에는 결과를 등록한 시각이 실린다.
+  const cards = [{...waited(2, 5), title: 't'}], rows = [task(0), extraNote(10)];
+  const {entries: tasks} = buildWatchScope(cards, rows, parents);
+  const context = observationContext('w', {screen: '', alive: true}, rows, cards, tasks);
+  assert.equal(context.tasks[0].resultReportedAt, iso(5));
+});
+
+// 실제 카드·업무 저장소와 감시 주기(가짜 시계·가짜 화면)로 결과를 등록한 실행의 완료후보를 본다. 모두 사용자 결정이 열린 상태다.
+async function candidates(order, {decided = true} = {}) {
+  const home = newHome('confirm'), cards = new CardStore(home), works = new WorkStore(home), key = 'repo/exec-1';
+  const now = () => new Date().toISOString(), roles = ['top', 'boss', 'w'];
+  const upper = new Map([['w', 'boss'], ['boss', 'top'], ['top', '@user']]);
+  roles.forEach((role, i) => appendLedger({kind: 'start', role, session: `kadan-${role}`, panePid: i + 1, t: now()}, home));
+  works.create({key: 'repo/w1', title: '업무', goal: '결과', scope: '범위', acceptance: '기준', owner: 'boss', repoPath: home, board: 'p', by: 'boss'});
+  cards.create({repo: 'repo', id: 'exec-1', repoPath: home, body: '# exec-1', by: 'boss'});
+  works.change('repo/w1', 'link', {execution: key, phase: 'review', round: 1}, {revision: 1, by: 'boss', note: '연결'});
+  cards.update(key, {status: 'assigned', scope: '범위', role: 'w', board: 'p', rallyId: 'w1', rallyTitle: '묶음', rallyRound: '1', rallyStep: 'review'},
+    {revision: 1, by: 'boss', note: '발령'});
+  const send = extra => appendLedger({kind: 'send', role: 'w', session: 'kadan-w', by: 'boss', taskId: 'exec-1', executionKey: key, workKey: 'repo/w1', t: now(), ...extra}, home);
+  const steps = {
+    대기: () => cards.update(key, {activity: 'waiting'}, {revision: cards.get(key).revision, by: 'w', noteKind: 'progress', note: '대기'}),
+    보충: () => {
+      const startReportAt = startReportBefore(home, {executionKey: key, role: 'w', taskId: 'exec-1'});
+      assert.equal(startReportAt, cards.get(key).activityAt);
+      send({startReportAt});
+    },
+    결과: () => {
+      fs.writeFileSync(cards.get(key).resultPath, '# 결과\n');
+      cards.report(key, {revision: cards.get(key).revision, outcome: 'changes', by: 'w'});
+    },
+  };
+  send();
+  for (const step of order) { await pause(3); steps[step](); }
+  const stores = createWatchStoreReaders(home), controller = new AbortController(), epoch = Date.now() + 1_000, alerts = [];
+  let observed = [], minute = 0;
+  const mail = createWatchMailReader(home, null, {readCards: stores.cards.read, readWorks: stores.works.read, readRoles: () => observed});
+  const reads = cycleReads({readEntries: mail.readEntries, readCards: stores.cards.read, readWorks: stores.works.read, version: () => storageVersion(home)});
+  const idle = '────────\n❯\n────────\nworkspace\nmodel\npermissions';
+  const decision = {id: 'd', status: 'open', card: key, requestedBy: 'boss', question: '진행 여부', options: ['예', '아니오'], at: now()};
+  const note = (role, message) => { if (message.includes('끝난 것 같음')) alerts.push([minute, role]); };
+  const load = os.loadavg;
+  os.loadavg = () => [0, 0, 0];
+  try {
+    await runWatch({signal: controller.signal, intervalMs: MIN, stallN: 5, stallAfterMs: 5 * MIN, parents: upper, routes: new Map(), superRole: 'top',
+      now: () => epoch + minute * MIN,
+      floor: {list: () => roles.map((role, i) => ({session: `kadan-${role}`, pid: i + 1})),
+        read: session => session === 'kadan-w' ? `⏺ 결과를 등록했다.\n\nKADAN:DONE exec-1 failed\n\n✻ Finished\n\n${idle}` : idle},
+      readEntries: reads.readEntries, readMailLetters: mail.letters, projectEntries: mail.project, reads,
+      rememberObservedRoles: list => { observed = list; }, readCards: reads.readCards, readWorks: reads.readWorks,
+      readDecisions: () => decided ? [decision] : [],
+      record: entry => appendLedger({...entry, t: new Date(epoch + minute * MIN).toISOString()}, home),
+      sendAlert: note, sendNudge: note, print: () => {}, spawn: () => ({status: 0, stdout: ''}),
+      sleep: async () => { await setImmediate(); if (++minute >= 20) controller.abort(); }});
+  } finally { os.loadavg = load; }
+  return alerts;
+}
+
+test('1153 확정 대기: 사용자 결정이 열려 있으면 보충 글이 어느 순서로 와도 완료후보를 보내지 않는다', async () => {
+  assert.deepEqual(await candidates(['대기', '보충', '결과'], {decided: false}), [[15, 'boss']], '대조: 결정이 없으면 15분에 완료후보가 간다');
+  for (const order of [['대기', '결과'], ['대기', '보충', '대기', '결과'], ['대기', '보충', '결과'], ['대기', '결과', '보충']]) {
+    assert.deepEqual(await candidates(order), [], order.join(' → '));
   }
-  // 보충 글 뒤에 등록한 결과는 지금처럼 확정 대기다.
-  assert.deepEqual(scopeOf(waitingCard({activityAt: iso(12), result: result(11), at: iso(12)}), [task(0), extraNote(10)]),
-    {watched: [['w', iso(10), true]], held: []}, '보충 뒤 결과와 대기');
-  // 다른 역할이 등록한 결과는 담당의 결과가 아니다.
-  assert.deepEqual(scopeOf(waitingCard({result: {...result(5), by: 'boss'}}), [task(0), extraNote(10)]).watched, [], '남의 결과');
 });
 
 // ── 인계 직후 후임 ────────────────────────────────────────────────────────
