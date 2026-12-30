@@ -1,0 +1,144 @@
+// KDN-TODO-1028: 결정에 답한 뒤 알릴 역할을 찾는 읽기. 원장 전체와 모든 카드를 읽던 때와 받는 역할·실패 판정이 같아야 한다.
+import './helpers/isolated-home.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {DatabaseSync, StatementSync} from 'node:sqlite';
+import {appendStream, createDatabase, storagePath, writeStorageMarker} from '../src/storage.mjs';
+import {appendLedger, readLedger, readSendLedgerNarrow} from '../src/ledger.mjs';
+import {CardStore} from '../src/card-store.mjs';
+import {DecisionStore} from '../src/decisions.mjs';
+import {effectiveCardRole} from '../src/handover-state.mjs';
+
+const LEGACY = 'ledger.jsonl', SYSTEM = 'system/events.jsonl', MAIL = 'mail/events.jsonl', TASKS = 'tasks/events.jsonl';
+const SUPER = '시험-슈퍼감독', NEXT = '시험-후임', THIRD = '시험-삼대';
+const question = {question: '분리할까요?', options: ['분리', '유지'], recommendation: '분리',
+  reason: '이유\n- 확인 경로 없음: 시험'};
+const after = (d, seconds) => new Date(Date.parse(d.at) + seconds * 1000).toISOString();
+
+// 카드 repo/a의 결정 하나를 물어 둔 홈. 보낸 우편은 calls에 역할만 남는다.
+function fixture({chat = false} = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-answer-reads-')), calls = [];
+  createDatabase(home); writeStorageMarker(home, 'sqlite');
+  const cards = new CardStore(home), store = new DecisionStore(home, {notify: role => { calls.push(role); }});
+  const card = (repo, id) => cards.create({repo, id, repoPath: home, body: `# ${id}`});
+  card('repo', 'a'); card('other', 'b');
+  appendLedger({kind: 'start', role: SUPER, session: `kadan-${SUPER}`, panePid: 1}, home);
+  const d = store.request(chat ? null : 'repo/a', {...question, ...(chat ? {chat: true} : {work: '없음'})}, SUPER);
+  const handover = (from, to, taskIds, more = {}) => ({kind: 'handover', phase: 'transferred', from, to, taskIds, t: after(d, 60), ...more});
+  const answer = (by = store) => by.answer(d.id, {revision: 1, choice: '분리'}, '사람');
+  return {home, cards, card, d, calls, answer, handover, say: entry => appendLedger(entry, home)};
+}
+// 전에 하던 계산: 원장 전체와 모든 카드를 읽어 지금 담당을 찾는다.
+const wholeRead = f => effectiveCardRole({key: f.d.card, role: f.d.requestedBy, id: 'a', at: f.d.at},
+  readLedger(f.home), new CardStore(f.home).list());
+
+const recipients = {
+  '인계 없음': [() => {}, SUPER],
+  '정식 주소로 넘김': [f => f.say(f.handover(SUPER, NEXT, ['repo/a'])), NEXT],
+  '짧은 ID로 넘김': [f => f.say(f.handover(SUPER, NEXT, ['a'])), NEXT],
+  '다른 저장소에도 있는 짧은 ID': [f => { f.card('other', 'a'); f.say(f.handover(SUPER, NEXT, ['a'])); }, SUPER],
+  '두 번 이어 넘김': [f => {
+    f.say(f.handover(SUPER, NEXT, ['repo/a'])); f.say(f.handover(NEXT, THIRD, ['repo/a'], {t: after(f.d, 120)}));
+  }, THIRD],
+  '과거 원문에 적힌 인계': [f => appendStream(f.home, LEGACY, f.handover(SUPER, NEXT, ['repo/a'])), NEXT],
+  '묻기 전에 끝난 인계': [f => f.say(f.handover(SUPER, NEXT, ['repo/a'], {t: after(f.d, -60)})), SUPER],
+  '확정되지 않은 인계': [f => f.say(f.handover(SUPER, NEXT, ['repo/a'], {phase: 'prepared'})), SUPER],
+  '다른 카드의 인계': [f => f.say(f.handover(SUPER, NEXT, ['other/b'])), SUPER],
+  '문자열이 아닌 주소가 섞인 인계': [f => f.say(f.handover(SUPER, NEXT, [42, 'repo/a'])), NEXT],
+};
+for (const [name, [build, expected]] of Object.entries(recipients)) {
+  test(`답을 받을 역할은 원장 전체를 읽던 때와 같다 — ${name}`, () => {
+    const f = fixture();
+    build(f);
+    assert.equal(wholeRead(f), expected);
+    assert.deepEqual(f.answer().delivery, {status: 'sent', role: expected});
+    assert.deepEqual(f.calls, [expected]);
+  });
+}
+test('채팅 질문의 답은 인계와 상관없이 물은 역할이 받는다', () => {
+  const f = fixture({chat: true});
+  f.say(f.handover(SUPER, NEXT, ['repo/a']));
+  assert.deepEqual(f.answer().delivery, {status: 'sent', role: SUPER});
+});
+
+test('받는 역할은 인계 기록과 카드 주소만 읽어 찾는다', t => {
+  const f = fixture(), asked = [], sqlOf = new WeakMap(), {prepare} = DatabaseSync.prototype;
+  f.say(f.handover(SUPER, NEXT, ['repo/a']));
+  t.mock.method(DatabaseSync.prototype, 'prepare', function (...args) {
+    const statement = prepare.apply(this, args); sqlOf.set(statement, args[0]); return statement;
+  });
+  for (const name of ['get', 'all', 'iterate']) {
+    const original = StatementSync.prototype[name];
+    t.mock.method(StatementSync.prototype, name, function (...args) {
+      if (/\bFROM events\b/.test(sqlOf.get(this) ?? '')) asked.push(args);
+      return original.apply(this, args);
+    });
+  }
+  const list = t.mock.method(CardStore.prototype, 'list');
+  f.answer();
+  assert.deepEqual(f.calls, [NEXT]);
+  assert.equal(list.mock.callCount(), 0);
+  assert.deepEqual(asked.filter(args => args.some(arg => [TASKS, MAIL, SYSTEM].includes(arg))), [[SYSTEM, 'handover']]);
+});
+test('무관한 카드의 card.md가 없어도 답을 전한다', () => {
+  const f = fixture(), file = path.join(f.home, 'cards/other/b/card.md');
+  fs.renameSync(file, `${file}.moved`);
+  assert.throws(() => f.cards.list(), /ENOENT/);
+  assert.deepEqual(f.answer().delivery, {status: 'sent', role: SUPER});
+});
+
+// ── 손상된 원장: 답은 저장되고 전달은 실패로 남는다 ──
+// 정상 저장이 막는 손상을 DB에 직접 넣는다.
+function tamper(home, fn) {
+  const db = new DatabaseSync(storagePath(home));
+  try { db.exec('PRAGMA ignore_check_constraints=1; PRAGMA foreign_keys=OFF;'); return fn(db); } finally { db.close(); }
+}
+const rawRow = (home, stream, entry, step = 1) => tamper(home, db => {
+  const {seq} = db.prepare('SELECT coalesce(max(seq),0)+1 AS seq FROM events WHERE stream=?').get(stream);
+  const {last} = db.prepare("SELECT coalesce(max(json_extract(payload,'$._ledgerOrder')),0) AS last FROM events WHERE stream IN (?,?,?)")
+    .get(TASKS, MAIL, SYSTEM);
+  db.prepare('INSERT INTO events(stream,seq,payload) VALUES(?,?,?)').run(stream, seq, JSON.stringify({...entry, _ledgerOrder: last + step}));
+});
+const letter = {kind: 'send', role: 'q', by: 'q2', mailId: 'twice', transport: 'mailbox'};
+const damages = {
+  '순번 빠짐': [home => rawRow(home, SYSTEM, {kind: 'alert'}, 2), /순번 누락/],
+  '영역과 다른 종류': [home => rawRow(home, SYSTEM, {kind: 'done'}), /종류 손상: system/],
+  '우편 ID 중복': [home => { appendLedger(letter, home); rawRow(home, MAIL, letter); }, /중복 mailId/],
+  '짝 없는 발령': [home => rawRow(home, TASKS, {kind: 'dispatch', role: 'q', taskId: 'noise', mailId: 'm', dispatchId: 'm'}),
+    /send\/dispatch 연결 손상/],
+  '완료 없는 완료 우편': [home => rawRow(home, MAIL, {...letter, systemGenerated: 'task-completion'}), /완료 사건 없는 우편/],
+};
+for (const [name, [damage, refusal]] of Object.entries(damages)) for (const chat of [false, true]) {
+  // 우편은 실제 kadan send로 보낸다. 원장을 여기서 다 읽지 않아도 그 명령이 같은 손상을 거절해야 한다.
+  test(`손상된 원장 위에는 답 우편을 쓰지 않는다 — ${name}${chat ? ', 채팅 질문' : ''}`, () => {
+    const f = fixture({chat});
+    damage(f.home);
+    // 실패가 다른 이유(DB에 직접 넣은 줄과의 번호 충돌 등)로 나도 통과하지 않게, 보내기 전 읽기가 이 손상을 막는지 먼저 본다.
+    assert.throws(() => readSendLedgerNarrow(f.home), refusal);
+    const letters = () => tamper(f.home, db => db.prepare('SELECT count(*) AS n FROM events WHERE stream=?').get(MAIL).n), before = letters();
+    const saved = f.answer(new DecisionStore(f.home));
+    assert.equal(saved.status, 'answered');
+    assert.equal(saved.delivery.status, 'failed');
+    assert.ok(saved.delivery.error);
+    assert.equal(letters(), before);
+  });
+}
+for (const chat of [false, true]) {
+  // 살아 있는 세션으로 바로 가는 kadan send는 이 줄을 보지 않는다. 보내기 전에 막아야 한다.
+  test(`과거 원문에 깨진 줄이 있으면 우편을 보내 보지도 않는다${chat ? ' — 채팅 질문' : ''}`, () => {
+    const f = fixture({chat}), whole = {kind: 'alert', role: 'q'};
+    // 깨진 줄은 어디에 있어도 막는다: 앞뒤에 멀쩡한 줄을 둔다.
+    for (const row of [whole, {broken: true, raw: '{'}, whole]) appendStream(f.home, LEGACY, row);
+    const saved = f.answer();
+    assert.deepEqual([saved.status, saved.delivery], ['answered', {status: 'failed', error: '원장 손상'}]);
+    assert.deepEqual(f.calls, []);
+  });
+}
+test('정상 원장의 답은 실제 kadan send로 우편 한 통이 된다', () => {
+  const f = fixture(), saved = f.answer(new DecisionStore(f.home));
+  assert.deepEqual(saved.delivery, {status: 'sent', role: SUPER});
+  assert.equal(readLedger(f.home).filter(e => e.kind === 'send' && e.role === SUPER).length, 1);
+});
