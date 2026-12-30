@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import cp, { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
+import { syncBuiltinESMExports } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { appendLedger, readLedger, readMailBody } from '../src/ledger.mjs';
@@ -14,6 +15,13 @@ import { markedChildren, signalChild, stopChild } from './helpers/child-cleanup.
 
 // 이 시험이 띄운 것(CLI·분리된 인계 실행기·tmux)은 환경의 표지를 물려받는다. 부모가 바뀌어도 표지로 찾는다.
 const ownerMarker=()=>`KADAN_HANDOVER_OWNER_${randomUUID().replaceAll('-','')}`;
+// 서버 없음은 끝까지 실행된 조회의 종료 코드 1뿐이다. 실행 오류나 신호는 서버가 있는지 모르는 것이라 실패시킨다.
+function serverAlive(socket) {
+ const r=spawnSync('tmux',['-L',socket,'list-sessions'],{encoding:'utf8'});
+ if(r.error||r.signal||![0,1].includes(r.status))
+  throw new Error(`tmux -L ${socket} 조회 실패: ${r.error?.message??r.signal??`종료 ${r.status}`}`);
+ return r.status===0;
+}
 // 끄라는 신호만 보내고 돌아가지 않는다. 서버를 만들 수 있는 프로세스가 남아 있으면 kill-server 뒤에 서버가 다시 생기므로,
 // 표지가 있는 프로세스와 서버가 모두 없는 것을 볼 때까지 되풀이한다. 끝내 남으면 무엇이 남았는지 알리고 실패한다.
 async function stopOwned({socket,marker,children=[]}) {
@@ -27,7 +35,7 @@ async function stopOwned({socket,marker,children=[]}) {
    for(const row of markedChildren(marker))signalChild(row,marker,Date.now()-started<5000?'SIGTERM':'SIGKILL');
    tmux('kill-server'); // 이 시험이 띄운 서버만
    await delay(100);
-   left=markedChildren(marker);server=tmux('list-sessions').status===0;
+   left=markedChildren(marker);server=serverAlive(socket);
   } while((left.length||server)&&Date.now()-started<20000);
  } catch(error) {tmux('kill-server');throw error;}
  if(!left.length&&!server)return;
@@ -162,10 +170,24 @@ runWatch({floor:tmuxFloor,readEntries:()=>readLedger(),readCards:()=>[],readWork
  return f.watch;
 }
 
+test('정리: tmux 조회가 오류나 신호로 끝나면 서버가 없는 것으로 보지 않고 실패한다', async t=>{
+ const original=cp.spawnSync;let answer;
+ t.after(()=>{cp.spawnSync=original;syncBuiltinESMExports();});
+ cp.spawnSync=command=>command==='tmux'?answer:{status:0,stdout:''}; // ps에는 표지 있는 프로세스가 없다
+ syncBuiltinESMExports();
+ const clean=()=>stopOwned({socket:'kadan-handover-fake',marker:ownerMarker()});
+ for(const [failed,reason] of [
+  [{status:null,signal:null,error:new Error('spawnSync tmux EAGAIN')},/조회 실패: .*EAGAIN/],
+  [{status:null,signal:'SIGKILL'},/조회 실패: SIGKILL/],
+  [{status:127,signal:null},/조회 실패: 종료 127/],
+ ]){answer=failed;await assert.rejects(clean,reason);}
+ answer={status:1,signal:null,stdout:'',stderr:'no server running'};
+ await clean(); // 대조: 정상적인 서버 부재
+});
+
 // 바쁜 맥에서 CLI가 시간 상한에 끊기면 그 자식 tmux가 뒤늦게 세션을 만든다. 정리가 먼저 지나가면 서버가 남았다(KDN-TODO-423).
 test('정리: 끊긴 CLI의 tmux가 늦게 만들려던 세션까지 남기지 않는다', {skip:!hasTmux,timeout:60000},async()=>{
  const f=backgroundFixture(),bin=path.join(f.home,'bin'),asked=path.join(f.home,'asked');
- const server=()=>spawnSync('tmux',['-L',f.env.KADAN_SOCKET,'list-sessions'],{encoding:'utf8'}).status===0;
  try {
   // new-session만 2초 늦추는 tmux. 부르는 쪽이 끊겨도 혼자 이어 간다.
   fs.mkdirSync(bin);
@@ -185,7 +207,7 @@ process.exit(r.status??1);
   started.kill('SIGTERM');await exited;
   await f.cleanup();
   await delay(3000); // 늦춘 2초가 지난 뒤에도 서버가 없어야 한다
-  assert.equal(server(),false,'정리 뒤에 tmux 서버가 다시 생겼다');
+  assert.equal(serverAlive(f.env.KADAN_SOCKET),false,'정리 뒤에 tmux 서버가 다시 생겼다');
  } finally {
   await f.cleanup();
  }

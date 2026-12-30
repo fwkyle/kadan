@@ -72,7 +72,9 @@ test('lsof가 시간 초과·출력 넘침·신호·실패로 끝나면 받은 �
 test('실제 lsof: 온전히 끝나면 이 프로세스의 작업 폴더가 있고, 출력 상한을 넘기면 빈 표다', () => {
   assert.equal(fs.realpathSync(lsofCwds().get(process.pid)), fs.realpathSync(process.cwd()));
   let overflow;
-  const small = (command, args, options) => (overflow = spawnSync(command, args, {...options, maxBuffer: 64}));
+  // 상한은 표준 오류에도 걸린다. lsof가 경고를 먼저 내면 목록을 받기 전에 넘치므로 여기서는 목록만 받는다.
+  const small = (command, args, options) => (overflow = spawnSync(command, args,
+    {...options, maxBuffer: 64, stdio: ['ignore', 'pipe', 'ignore']}));
   assert.equal(lsofCwds(small).size, 0);
   assert.equal(overflow.error?.code, 'ENOBUFS');
   assert.match(overflow.stdout, /^p\d+/, '앞부분은 받았다');

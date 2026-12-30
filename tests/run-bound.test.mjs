@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {spawn, spawnSync} from 'node:child_process';
+import cp, {spawn, spawnSync} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
+import {syncBuiltinESMExports} from 'node:module';
 import {once} from 'node:events';
 import {fileURLToPath} from 'node:url';
 import {runTestFile} from './helpers/run-file.mjs';
-import {stopChild} from './helpers/child-cleanup.mjs';
+import {markedChildren, signalChild, stopChild} from './helpers/child-cleanup.mjs';
 
 const gone = pid => {
   const r = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], {encoding: 'utf8'});
@@ -32,11 +34,13 @@ function limitWhen(t, timeoutMs, ready) {
     return original(poll, 50);
   });
 }
-function killAfter(t, pids) {
+// 실행기가 놓친 자식만 끈다. 적어 둔 PID는 그사이 남의 것이 됐을 수 있어 쓰지 않는다: 시험마다 새로 만든 표지로 찾고
+// signalChild가 신호 직전에 신원을 다시 본다. 조회가 실패하면 신호 없이 실패한다.
+const ownerMarker = () => `KADAN_BOUND_OWNER_${randomUUID().replaceAll('-', '')}`;
+function killAfter(t, marker) {
   t.after(async () => {
-    for (const pid of pids()) {
-      if (!gone(pid)) { try { process.kill(pid, 'SIGKILL'); } catch { /* 이미 끝남 */ } }
-      assert.ok(await untilGone(pid), `PID ${pid} 정리`);
+    for (const row of markedChildren(marker)) {
+      if (signalChild(row, marker, 'SIGKILL')) assert.ok(await untilGone(row.pid), `PID ${row.pid} 정리`);
     }
   });
 }
@@ -48,6 +52,36 @@ import {spawn} from 'node:child_process';
 test('fake', async () => { ${body} });`);
   return {file, info};
 }
+
+test('남은 자식 정리: 번호 재사용·표지 소실·조회 실패에는 신호를 보내지 않고 본인 자식만 한 번 끈다', async t => {
+  const marker = ownerMarker(), pid = 999999999;
+  const row = (second, owner = marker) =>
+    ({status: 0, stdout: `${pid} Thu Oct 29 10:00:0${second} 2026 node fixture ${owner}=1`});
+  const none = {status: 1, stdout: ''}, failed = {status: null, stdout: null, error: new Error('EAGAIN')};
+  const ps = cp.spawnSync, kill = process.kill;
+  let answers, calls;
+  t.after(() => { cp.spawnSync = ps; process.kill = kill; syncBuiltinESMExports(); });
+  cp.spawnSync = () => answers.shift();
+  process.kill = (...args) => { calls.push(args); return true; };
+  syncBuiltinESMExports();
+  // 조회 순서: 표지로 찾은 목록, 신호 직전 재확인, 끝났는지 확인 두 번.
+  for (const [label, queries, sent, error] of [
+    ['본인 자식', [row(0), row(0), none, none], [[pid, 'SIGKILL']]],
+    ['번호 재사용', [row(0), row(1)], []],
+    ['표지 소실', [row(0), row(0, 'OTHER')], []],
+    ['이미 종료', [row(0), none], []],
+    ['처음부터 남의 것', [row(0, 'OTHER')], []],
+    ['목록 조회 실패', [failed], [], /신원 조회 실패/],
+    ['재확인 조회 실패', [row(0), failed], [], /신원 조회 실패/],
+  ]) {
+    let clean;
+    answers = queries; calls = [];
+    killAfter({after: fn => { clean = fn; }}, marker);
+    if (error) await assert.rejects(clean, error, label); else await clean();
+    assert.deepEqual(calls, sent, label);
+    assert.equal(answers.length, 0, `${label}: 조회 횟수`);
+  }
+});
 
 // 두 번째는 바쁜 맥처럼 전체 목록 ps가 1초를 넘기는 경우다. 목록을 못 읽으면 자식을 알리지도 끄지도 못한다.
 for (const slowPs of [false, true])
@@ -73,10 +107,10 @@ test('fake', async () => {
   fs.writeFileSync(${JSON.stringify(f.info)}, JSON.stringify([process.pid,child.pid]));
   throw new Error('단언 실패를 흉내 낸다');
 });`);
-  const messages = [], start = Date.now();
-  killAfter(t, () => readInfo(f.info) ?? []);
+  const messages = [], start = Date.now(), marker = ownerMarker();
+  killAfter(t, marker);
   limitWhen(t, 2000, () => readInfo(f.info));
-  const code = await runTestFile(f.file, {env: process.env, timeoutMs: 2000,
+  const code = await runTestFile(f.file, {env: {...process.env, [marker]: '1'}, timeoutMs: 2000,
     stdio: 'ignore', report: message => messages.push(message)});
   assert.equal(code, 1);
   assert.ok(Date.now() - start < LIFETIME_MS, '자식의 수명이 끝나기를 기다리지 않는다');
@@ -114,11 +148,11 @@ test('orphan', async () => {
 });`);
   const sentinel = spawn(process.execPath, ['-e', `setTimeout(()=>{},${LIFETIME_MS})`], {stdio: 'ignore'});
   t.after(() => stopChild(sentinel));
-  const messages = [], started = Date.now();
-  killAfter(t, () => [readInfo(f.info)?.pid].filter(Boolean));
+  const messages = [], started = Date.now(), marker = ownerMarker();
+  killAfter(t, marker);
   // 중간 부모가 끝나 손자가 부모를 잃은 뒤에 상한이 온다.
   limitWhen(t, 1000, () => { const info = readInfo(f.info); return info && gone(info.parent); });
-  const code = await runTestFile(f.file, {env: process.env, timeoutMs: 1000,
+  const code = await runTestFile(f.file, {env: {...process.env, [marker]: '1'}, timeoutMs: 1000,
     stdio: 'ignore', report: message => messages.push(message)});
   const {pid, parent} = JSON.parse(fs.readFileSync(f.info));
   assert.equal(code, 1);
