@@ -678,18 +678,41 @@ test('CLAUDE_CONFIG_DIR: 기본 폴더에만 있으면 전처럼 잇고, 두 폴
   same.refuses(MANY, same.dir, '같은 ID라도 다른 파일이면 어느 것인지 모른다');
 });
 
-test('CLAUDE_CONFIG_DIR: 기본 대화 폴더와 같은 곳이면 한 번만 센다(값 폴더·projects가 링크여도)', () => {
+test('CLAUDE_CONFIG_DIR: 기본 대화 폴더와 같은 실제 폴더면 한 번만 센다(위쪽 경로가 링크여도)', () => {
   const f = configFixture();
   f.put(f.projectsDir, ID);
-  fs.symlinkSync(f.projectsDir, f.custom);
-  assert.ok(f.run().command.includes(`--resume ${ID} `), 'projects 링크');
-  const link = path.join(f.root, 'KTSECRET-link');
-  fs.symlinkSync(f.root, link); // <링크>/projects = 기본 projectsDir
-  for (const value of [f.root, link]) {
+  const outer = fs.mkdtempSync(path.join(os.tmpdir(), 'server-restore-up-')), up = path.join(outer, 'KTSECRET-up');
+  fs.symlinkSync(path.dirname(f.root), up); // /tmp ↔ /private/tmp 꼴: 값 폴더 자체는 링크가 아니다
+  for (const value of [f.root, `${f.root}/`, path.join(up, path.basename(f.root))]) {
     const found = f.run(value);
-    assert.ok(found.command.includes(`--resume ${ID} `), '값이 기본 폴더');
+    assert.ok(found.command.includes(`--resume ${ID} `));
     assert.equal('transcript' in found, false);
   }
+});
+
+// 검수 6f9b9c5d-2: 기본 폴더와 같은 곳인지 먼저 보면 링크·소유자 확인을 건너뛴다.
+test('CLAUDE_CONFIG_DIR: 기본 대화 폴더로 가는 링크·타인 소유 폴더도 거절한다', () => {
+  const f = configFixture(), link = path.join(f.root, 'KTSECRET-link'), other = {uid: process.getuid() + 1};
+  f.put(f.projectsDir, ID);
+  fs.symlinkSync(f.root, link); // <링크>/projects = 기본 projectsDir
+  fs.symlinkSync(f.projectsDir, f.custom);
+  f.refuses(NONE, link, '값 폴더가 링크');
+  f.refuses(NONE, f.dir, 'projects가 링크');
+  f.refuses(NONE, f.root, '실제 폴더지만 타인 소유', other);
+  f.refuses(NONE, link, '링크이고 타인 소유', other);
+});
+
+// 검수 6f9b9c5d-1: 경로 끝에 /나 /.이 붙으면 lstat이 링크를 따라간다.
+test('CLAUDE_CONFIG_DIR: 끝 슬래시·점 조각으로 링크 확인을 비켜 가지 못하고, 실제 폴더의 끝·겹친 슬래시는 그대로 읽는다', () => {
+  const f = configFixture(), link = path.join(f.root, 'KTSECRET-link');
+  f.put(f.custom, ID);
+  fs.symlinkSync(f.dir, link);
+  for (const tail of ['', '/', '//', '/.', '/./', '/projects/..', '/../KTSECRET-link/'])
+    f.refuses(NONE, link + tail, `링크 ${tail}`);
+  for (const tail of ['/.', '/projects/..']) f.refuses(NONE, f.dir + tail, `실제 폴더 ${tail}`);
+  f.refuses(NONE, '/', '루트');
+  for (const value of [`${f.dir}/`, `${f.dir}//`, f.dir.replace('/KTSECRET', '//KTSECRET')])
+    assert.ok(f.run(value).command.includes(`--resume ${ID} `), '실제 폴더');
 });
 
 test('CLAUDE_CONFIG_DIR: 조건에 안 맞는 폴더는 기본 폴더에 맞는 대화가 있어도 기존 문구로 거절한다', () => {

@@ -92,22 +92,24 @@ const absent = error => ['ENOENT', 'ENOTDIR'].includes(error.code);
 // 띄울 때 CLAUDE_CONFIG_DIR을 준 역할의 대화는 그 폴더의 projects에 있다. 함께 찾아볼 대화 폴더를 돌려준다(읽기만 한다).
 // 절대 경로이고, 값 폴더부터 대화 폴더까지 링크가 아닌 실제 폴더이며 모두 지금 사용자 소유여야 한다. 하나라도 아니면 거절한다:
 // 기본 폴더의 대화만 보고 이으면 다른 계정의 대화를 고를 수 있다. 기본 폴더와 같은 곳이거나 아직 대화가 없으면 null이다.
+// 확인을 모두 마친 뒤에 기본 폴더와 같은 곳인지 본다: 먼저 보면 기본 폴더로 가는 링크·타인 소유 폴더가 확인을 건너뛴다.
 // 오류 글에 값(경로)을 싣지 않는다.
 function configProjectDir({configDir, projectsDir, slug, uid}) {
-  if (!path.isAbsolute(configDir)) throw new Error(NO_MATCH);
-  const real = dir => { try { return fs.realpathSync(dir); } catch { return null; } };
-  const projects = path.join(configDir, 'projects'), shared = real(projects);
-  if (shared && shared === real(projectsDir)) return null;
-  for (const dir of [configDir, projects, path.join(projects, slug)]) {
+  // 끝에 `/`나 `/.`이 붙은 경로는 lstat이 링크를 따라간다. 점 조각은 거절하고, 끝·겹친 슬래시는 정리한 경로로 본다.
+  const dotted = configDir.split('/').some(part => part === '.' || part === '..');
+  if (!path.isAbsolute(configDir) || dotted) throw new Error(NO_MATCH);
+  const top = path.resolve(configDir), projects = path.join(top, 'projects');
+  for (const dir of [top, projects, path.join(projects, slug)]) {
     let st;
     try { st = fs.lstatSync(dir); }
     catch (error) {
-      if (absent(error) && dir !== configDir) return null;
+      if (absent(error) && dir !== top) return null;
       throw new Error(absent(error) ? NO_MATCH : UNREADABLE);
     }
     if (!st.isDirectory() || st.uid !== uid) throw new Error(NO_MATCH);
   }
-  return path.join(projects, slug);
+  const real = dir => { try { return fs.realpathSync(dir); } catch { return null; } };
+  return real(projects) === real(projectsDir) ? null : path.join(projects, slug);
 }
 
 function matchesIn(dir, {start, now, since}) {
