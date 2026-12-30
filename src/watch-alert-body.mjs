@@ -237,7 +237,8 @@ export function formatAlertBody(alert, now = null) {
     // 선택 창 보류는 입력 보호가 아니라서 5번 밀려도 넣지 않는다(사람이 창에서 고르거나 닫아야 풀린다).
     const after = alert.holdCode === "KADAN_CHOICE_DIALOG" ? "그 창이 사람 선택 창에 멈춰 있어 닫힐 때까지 넣지 않음"
       : alert.holdCode === "KADAN_CHOICE_SCREEN_UNREADABLE" ? "그 창의 화면을 읽지 못해 선택 창인지 확인될 때까지 넣지 않음"
-        : "5번 밀린 다음 시도에 입력 보호 없이 넣음";
+        // 경보에는 창의 보호 시간이 없어 두 경우를 함께 적는다. 규칙은 notification-guard의 forcedIdleMsFor, 복사 모드 해제는 floor-tmux의 sendTmux다.
+        : "5번 밀린 다음 시도에 입력 보호 없이 넣음. 단 슈퍼감독 창은 마지막 입력 뒤 30초를 기다림. 넣을 때 tmux 복사 모드는 풀림";
     return `알림이 ${alert.role} 창에 ${alert.holdCount}번 연속 밀림 (사유 ${alert.holdCode}, ${alert.heldSince}부터. ${after})`;
   }
   if (alert.kind === "선택창") {

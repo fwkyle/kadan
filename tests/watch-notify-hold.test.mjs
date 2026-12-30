@@ -14,6 +14,7 @@ import {sendWatchMailReminder, sendWatchMessage, watchMailHold} from '../src/com
 import {NotifyHoldTracker, NOTIFY_FORCE_AT, NOTIFY_WARN_AT, notifyHeldAlertId} from '../src/watch-notify-hold.mjs';
 import {explainAlertRoute} from '../src/watch.mjs';
 import {sendTmux, notificationHold} from '../src/floor-tmux.mjs';
+import {forcedIdleMsFor, humanIdleMsFor} from '../src/notification-guard.mjs';
 import {openAlerts} from '../src/dashboard-band.mjs';
 import {formatAlertBody} from '../src/watch-alert-body.mjs';
 
@@ -282,10 +283,21 @@ test('입력 보호 코드가 아닌 사전 조회 오류는 미룸으로 세지
   assert.equal(tracker.streaks.get('w').count, 1);
 });
 
-test('알림밀림 문구는 5번 밀린 다음 시도에 넣는다고 말한다', () => {
-  const text = formatAlertBody({kind: '알림밀림', role: 'w', holdCount: 3, holdCode: 'C', heldSince: 'T'});
+test('알림밀림 문구는 강제 전달의 실제 동작(입력 보호·슈퍼감독 창 30초·복사 모드)을 말한다', () => {
+  const body = holdCode => formatAlertBody({kind: '알림밀림', role: 'w', holdCount: 3, holdCode, heldSince: 'T'});
+  const text = body('KADAN_HUMAN_ACTIVE');
   assert.match(text, /5번 밀린 다음 시도에 입력 보호 없이 넣음/);
+  assert.match(text, /슈퍼감독 창은 마지막 입력 뒤 30초를 기다림/);
+  assert.match(text, /tmux 복사 모드는 풀림/);
   assert.doesNotMatch(text, /5번째부터/);
+  // 문구가 말하는 값과 실제 규칙이 같은지 함께 고정한다.
+  assert.equal(forcedIdleMsFor(humanIdleMsFor({roleProfile: 'super'})), 30_000);
+  for (const roleProfile of ['worker', 'conductor', undefined]) assert.equal(forcedIdleMsFor(humanIdleMsFor({roleProfile})), null);
+  // 선택 창 보류는 5번 밀려도 넣지 않으므로 강제 전달을 말하지 않는다(문구 그대로).
+  assert.equal(body('KADAN_CHOICE_DIALOG'),
+    '알림이 w 창에 3번 연속 밀림 (사유 KADAN_CHOICE_DIALOG, T부터. 그 창이 사람 선택 창에 멈춰 있어 닫힐 때까지 넣지 않음)');
+  assert.equal(body('KADAN_CHOICE_SCREEN_UNREADABLE'),
+    '알림이 w 창에 3번 연속 밀림 (사유 KADAN_CHOICE_SCREEN_UNREADABLE, T부터. 그 창의 화면을 읽지 못해 선택 창인지 확인될 때까지 넣지 않음)');
 });
 
 // tmux 복사 모드(2026-10-14): 감시기 알림에서는 실패가 아니라 미룸이고, 5번째 강제 차례에만 해제하고 넣는다.

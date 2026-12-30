@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {guardedSend,sendWatchMailReminder} from '../src/cli.mjs';
-import {MailWatch} from '../src/watch-mail.mjs';
+import {FAILURE_FALLBACK,MailWatch} from '../src/watch-mail.mjs';
 import {runWatch} from '../src/watch-runner.mjs';
 import {waitingWithoutAsking} from '../src/watch-report.mjs';
 import {observationContext} from '../src/watch-supervisor-health.mjs';
@@ -370,7 +370,7 @@ test('저장 전용이어도 keyDelivery가 남은 우편은 5분 유예로 돌�
   f.now=300000;f.tick();assert.equal(f.sent.length,1);
 });
 
-test('저장 전용 우편도 비서·사람 수신은 유예 0으로 보지 않는다',()=>{
+test('저장 전용 우편도 일반 역할이 비서·사람에게 보낸 것은 유예 0으로 보지 않는다',()=>{
   for(const role of ['비서','@user']) {
     const f=fixture([stored('s',{role})]);
     f.entries.push({kind:'start',role,session:`kadan-${role}`,panePid:2,t:at(0)});
@@ -777,4 +777,129 @@ test('옛 규칙 우편: 묶음에서 일부만 state-changed면 그 우편만 �
   assert.deepEqual(f.records.filter(e=>e.mailId==='plain').map(e=>e.delivery??e.action),['reserved','sent']);
   assert.deepEqual(f.records.filter(e=>e.mailId==='stuck').map(e=>e.delivery??e.action),
     ['reserved','not-sent','reserved','sent']);
+});
+
+// ── 슈퍼감독 → 비서 저장 우편의 유예(TODO:KDN-TODO-245) ─────────────────────
+function secretaryFixture(mail={},{profile='super',parents}={}) {
+  const f=fixture([stored('s',{role:'비서',by:'boss',mailRule:MAIL_RULE,...mail})]);
+  f.entries.unshift({kind:'start',role:'boss',session:'kadan-boss',panePid:3,roleProfile:profile,t:at(0)},
+    {kind:'start',role:'비서',session:'kadan-비서',panePid:2,t:at(0)});
+  f.live.push({session:'kadan-비서',alive:true,pid:2});
+  f.now=60000;
+  f.run=(watch=f.create())=>watch.tick({entries:[...f.entries],cards:[],works:f.works,now:f.now,floor:f.floor,
+    readEntries:()=>[...f.entries],readCards:()=>[],readWorks:()=>f.works,parents});
+  return f;
+}
+
+test('슈퍼감독이 비서에게 보낸 저장 우편은 유예 없이 다음 주기에 한 번만 알린다',()=>{
+  const f=secretaryFixture();
+  f.run();assert.deepEqual(f.sent.map(([to])=>to),['비서']);
+  f.now=400000;f.run();assert.equal(f.sent.length,1);
+  // 프로필 기록이 없는 옛 역할은 다른 곳과 같이 관계표(상위가 @user)로 본다.
+  const old=secretaryFixture({},{profile:null,parents:new Map([['boss','@user']])});
+  old.run();assert.equal(old.sent.length,1);
+});
+
+test('비서 앞 우편: 일반 역할이 보냈거나 키로 전달된 우편은 5분 유예 그대로다',()=>{
+  const parents=new Map([['boss','top'],['top','@user']]);
+  for(const [label,f] of [['작업자',secretaryFixture({},{profile:'worker',parents})],
+    ['일반감독',secretaryFixture({},{profile:'conductor',parents})],['프로필 모름',secretaryFixture({},{profile:null,parents})],
+    ['키 전달',secretaryFixture({keyDelivery:'sent'})]]) {
+    f.now=299999;f.run();assert.equal(f.sent.length,0,label);
+    f.now=300000;f.run();assert.equal(f.sent.length,1,label);
+  }
+});
+
+test('슈퍼감독 → 비서 저장 우편도 사람 입력 보호·일시정지·닫힌 업무 규칙은 그대로다',()=>{
+  const f=secretaryFixture();let hold={code:'KADAN_HUMAN_ACTIVE',message:'보류'};
+  const watch=new MailWatch({record:e=>f.record(e),send:(...args)=>f.send(...args),hold:()=>hold});
+  f.run(watch);f.run(watch);assert.equal(f.sent.length,0);
+  assert.equal(f.records.filter(e=>e.kind==='watch-mail-held').length,1);
+  hold=null;f.run(watch);assert.equal(f.sent.length,1);
+  // 붙여넣기 직전에 걸린 입력 보호도 예약을 풀고 다음 주기에 다시 본다.
+  const late=secretaryFixture(),send=late.send;
+  late.send=()=>{throw Object.assign(Error('보류'),{code:'KADAN_HUMAN_ACTIVE',delivery:'not-sent'});};
+  late.run();late.send=send;late.run();assert.equal(late.sent.length,1);
+  for(const status of ['hold','done','cancelled']) {
+    const g=secretaryFixture({workKey:'r/w'});g.works=[{key:'r/w',status,executions:[]}];
+    g.run();assert.equal(g.sent.length,0,status);
+  }
+});
+
+// ── 코드 없는 전송 실패의 원래 오류(TODO:KDN-TODO-333) ──────────────────────
+// 새 규칙 우편 여러 통이 같은 창으로 가다 실패한다. 오류 문장에는 매번 달라지는 버퍼 이름을 섞는다.
+function failingFixture(messageOf,{delivery='not-sent',code}={}) {
+  const f=fixture(['a','b'].map(id=>stored(id,{mailRule:MAIL_RULE,preview:'비밀본문글'})));
+  f.lines=[];let n=0;
+  f.create=()=>new MailWatch({record:e=>f.record(e),print:line=>f.lines.push(line),send:(role,message)=>{
+    throw Object.assign(Error(messageOf(++n,message)),{delivery,...(code?{code}:{})});}});
+  f.attempts=()=>n;
+  f.results=()=>f.records.filter(e=>e.action==='result');
+  return f;
+}
+
+test('코드 없는 전송 실패는 원래 오류를 감시 로그에 한 번만 남기고 원장 사유는 고정 코드 그대로다',()=>{
+  const f=failingFixture(n=>`tmux load-buffer -b kadan-send-${n}-zz${n} - 실패: no space left on device`);
+  const watch=f.create();
+  for(let i=0;i<20;i++){f.now+=60000;f.tick(watch);}
+  f.now+=60000;f.tick(f.create()); // 감시기를 다시 켜도 같은 실패는 다시 찍지 않는다
+  assert.equal(f.attempts(),21,'재시도는 순회마다 계속한다');
+  assert.equal(f.lines.length,1,JSON.stringify(f.lines));
+  assert.match(f.lines[0],/worker/);assert.match(f.lines[0],/tmux load-buffer 실패: no space left on device/);
+  assert.doesNotMatch(f.lines[0],/kadan-send-|-b /,'명령 인자는 남기지 않는다');
+  assert.deepEqual(f.results().map(e=>[e.mailId,e.delivery,e.reason]),
+    [['a','not-sent',FAILURE_FALLBACK],['b','not-sent',FAILURE_FALLBACK]]);
+  assert.equal(f.results().some(e=>'detail' in e||/no space/.test(JSON.stringify(e))),false,'원장에는 오류 문장이 없다');
+});
+
+test('감시 로그의 오류 문장에는 우편 본문·환경 값·명령줄·비밀값이 없고 길이가 묶인다',()=>{
+  const line=messageOf=>{const f=failingFixture(messageOf);f.tick();assert.equal(f.lines.length,1);return f.lines[0];};
+  assert.doesNotMatch(line((n,message)=>`전송 오류 ${message}`),/비밀본문글|\n/);
+  const secret=line(()=>`응답 없음 KADAN_HOME=/x/home TOKEN_X="a b" Bearer ${'k'.repeat(24)}\n둘째 줄 비밀본문글`);
+  assert.match(secret,/응답 없음/);assert.doesNotMatch(secret,/\/x\/home|a b|kkkk|둘째 줄/);
+  assert.doesNotMatch(line(()=>'Command failed: tmux -L sock send-keys 비밀본문글'),/sock|비밀본문글/);
+  assert.ok(line(()=>'가'.repeat(5000)).length<300);
+});
+
+test('코드가 있는 실패·입력 보호 보류·옛 규칙 우편은 감시 로그에 새로 찍지 않는다',()=>{
+  for(const code of ['KADAN_PID_MISMATCH','KADAN_HUMAN_ACTIVE']) {
+    const f=failingFixture(()=>'문장',{code});f.tick();
+    assert.equal(f.results()[0].reason,code);assert.deepEqual(f.lines,[],code);
+  }
+  const old=failingFixture(()=>'옛 규칙 오류');
+  for(const e of old.entries)delete e.mailRule;
+  old.tick();assert.equal(old.results()[0].reason,'옛 규칙 오류');assert.deepEqual(old.lines,[]);
+});
+
+// ── 연결 업무 찾기의 비용과 결과(TODO:KDN-TODO-398) ─────────────────────────
+test('연결 업무 찾기는 대기 우편이 늘어도 업무 목록을 다시 훑지 않는다',()=>{
+  const readsFor=mails=>{
+    const f=fixture(Array.from({length:mails},(_,i)=>question(`m${i}`,{executionKey:`r/none${i}`})));
+    let reads=0;
+    f.works=Array.from({length:30},(_,i)=>({key:`r/w${i}`,status:'open',get executions(){reads++;return [{key:`r/e${i}`}];}}));
+    f.tick();assert.match(f.sent[0][1],new RegExp(`${mails}건`));
+    return reads;
+  };
+  assert.equal(readsFor(40),readsFor(4));
+  // 업무에 연결된 우편이 없으면 업무 목록을 읽지 않는다.
+  const plain=fixture();plain.works=[{key:'r/w',status:'open',get executions(){throw Error('읽지 않아야 한다');}}];
+  plain.tick();assert.equal(plain.sent.length,1);
+});
+
+test('연결 업무 찾기 결과는 업무 목록을 하나씩 훑은 것과 같다 (빈 업무·복수 실행·중복 연결)',()=>{
+  const statuses=['open','hold','done','cancelled'];
+  const lists=[[],[{key:'r/w1',status:'done'}],[{status:'done',executions:[{}]}]];
+  for(const a of statuses) for(const b of statuses) lists.push(
+    [{key:'r/w1',status:a,executions:[{key:'r/e1'},{key:'r/e2'}]},{key:'r/w2',status:b,executions:[]}],
+    [{key:'r/w1',status:a,executions:[]},{key:'r/w1',status:b,executions:[{key:'r/e2'}]}],
+    [{key:'r/w1',status:a,executions:[{key:'r/e1'}]},{key:'r/w2',status:b,executions:[{key:'r/e1'},{key:'r/e1'}]}]);
+  const links=[undefined,'r/w1','r/w2','r/none'].flatMap(workKey=>[undefined,'r/e1','r/e2','r/none']
+    .map(executionKey=>({...(workKey?{workKey}:{}),...(executionKey?{executionKey}:{})})));
+  for(const works of lists) {
+    const f=fixture(links.map((link,i)=>question(`m${i}`,link)));f.works=works;f.tick();
+    const expected=links.map((link,i)=>[`m${i}`,works.filter(w=>(link.workKey&&w.key===link.workKey)
+      ||(link.executionKey&&w.executions?.some(e=>e.key===link.executionKey)))])
+      .filter(([,related])=>!related.some(w=>w.status!=='open')).map(([id])=>id);
+    assert.deepEqual(f.records.filter(e=>e.action==='reserved').map(e=>e.mailId),expected,JSON.stringify(works));
+  }
 });

@@ -12,6 +12,8 @@ import {SECRETARY} from './mailbox.mjs';
 import {isSimplifiedMail,deliveredAt,firstReminderSent,reminderKey} from './mail-rule.mjs';
 import {createProcessCollections} from './process-collections.mjs';
 import {stripStoredHeader} from './mail-header.mjs';
+import {isSuperRole,superProfiles} from './super-role.mjs';
+import {scrubForAI} from './explain-input.mjs';
 
 const recipient = mail => mail.currentRecipient || mail.role;
 
@@ -47,6 +49,15 @@ function previewOf(mail, home) {
 // 같은 원인이 '사유 변경'으로 보여 압축이 새고 원장이 순회 수만큼 는다(2026-10-21 재검수 R2-F1). 코드가 없으면 'send-failed' 하나다.
 export const FAILURE_FALLBACK = 'send-failed';
 const failureCode = error => /^[A-Z][A-Z0-9_]*$/.test(String(error?.code ?? '')) ? error.code : FAILURE_FALLBACK;
+// 코드 없는 실패의 원래 오류를 감시 로그에 남길 한 줄(TODO:KDN-TODO-333). 우편 본문은 여러 줄 알림의 둘째 줄부터라 첫 줄만 쓰고,
+// 명령 인자·환경 값·비밀값 모양은 뺀다.
+const FAILURE_LINE_MAX = 200;
+function failureLine(message) {
+  const first = String(message ?? '').split(/[\r\n]/).find(line => line.trim()) ?? '';
+  const text = scrubForAI(first.replace(/\btmux (\S+) .*? 실패: /u, 'tmux $1 실패: ').replace(/\bCommand failed: .*/u, 'Command failed')
+    .replace(/\b[A-Z][A-Z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)/g, '[환경 값 가림]')).replace(/\p{Cc}+/gu, ' ').trim();
+  return text.length > FAILURE_LINE_MAX ? `${text.slice(0, FAILURE_LINE_MAX)}…` : text || '오류 문장 없음';
+}
 
 // 새 규칙 우편의 알림 기록: 우편·수신자별로 단계(initial=한 번도 못 넣음, followup=넣은 뒤 5분)의 마지막 사건을 본다.
 // result 없이 reserved만 있으면(재시작 전에 죽음) 예약으로 보지 않고 다시 시도한다. held는 not-sent와 같다.
@@ -78,6 +89,24 @@ function simplifiedStage(stages, delivered, now, graceMs) {
   return Number.isFinite(delivered) && now - delivered >= graceMs ? 'followup' : null;
 }
 
+// 우편에 연결된 업무 찾기. 업무 목록은 처음 필요할 때 한 번만 훑어 색인을 만든다(업무·우편이 각각 10배여도 곱이 아니라 합만큼 는다).
+// 업무 키와 실행 키에 함께 걸린 업무는 두 번 나올 수 있다(쓰는 쪽은 상태가 있는지만 본다).
+function relatedWorks(works) {
+  let byWork = null, byExecution = null;
+  const add = (index, key, work) => { if (index.has(key)) index.get(key).push(work); else index.set(key, [work]); };
+  return (workKey, executionKey) => {
+    if (!workKey && !executionKey) return [];
+    if (!byWork) {
+      byWork = new Map(); byExecution = new Map();
+      for (const work of works) {
+        add(byWork, work.key, work);
+        for (const execution of work.executions ?? []) add(byExecution, execution.key, work);
+      }
+    }
+    return [...(workKey && byWork.get(workKey) || []), ...(executionKey && byExecution.get(executionKey) || [])];
+  };
+}
+
 // 판의 독립적인 활성 상태는 없다. 명시적으로 연결된 업무의 보류/종료만 따른다.
 function eligibleLetters(entries, cards, works, now, graceMs, parents, letters = mailboxLetters(entries)) {
   const identity = taskIdentity(cards);
@@ -85,6 +114,9 @@ function eligibleLetters(entries, cards, works, now, graceMs, parents, letters =
   const folded = watchLedgerFold(entries, 'reminders');
   const firstSent = folded ? {get:key => folded.get(key)?.first}
     : firstReminderSent(watchEntries(entries, ['watch-mail-reminder']));
+  const relatedTo = relatedWorks(works);
+  let profiles;
+  const fromSuper = mail => isSuperRole(mail.currentSender, parents, profiles ??= superProfiles(entries));
   const out = [];
   for (const mail of letters) {
     // 발령 우편(taskId, 질문 아님)은 읽음 확인 안내가 없으니 재알림하지 않는다 — 미착수는 시작보고누락 경보가 잡는다(2026-10-05).
@@ -97,8 +129,7 @@ function eligibleLetters(entries, cards, works, now, graceMs, parents, letters =
     if (!Number.isFinite(at)) continue;
     const execution = identity.resolve(mail.taskId, mail.executionKey);
     const executionKey = execution.key || mail.executionKey;
-    const related = works.filter(work => (mail.workKey && work.key === mail.workKey)
-      || (executionKey && work.executions?.some(e => e.key === executionKey)));
+    const related = relatedTo(mail.workKey, executionKey);
     // 새 규칙(우편 표지 mailRule이 있는 우편, 비서 앞 제외): 출처별 유예 분기 없이 상태표 하나로 간다.
     if (isSimplifiedMail(mail) && recipient(mail) !== SECRETARY) {
       const stages = history.get(reminderKey(mail.mailId, recipient(mail)));
@@ -125,8 +156,11 @@ function eligibleLetters(entries, cards, works, now, graceMs, parents, letters =
     // 디코 우편(보낸이 디코, 받는이는 비서 또는 레포 슈퍼)도 유예 0: 사람이 디코로 기다리는 질문이다. 입력 보호·우편당 1회는 그대로.
     const discordMail = mail.by === DISCORD_BY;
     // 저장만 된 우편(창에 키로 전달된 적 없음, keyDelivery 없음)은 아무도 못 본 채 5분 묻히지 않게 유예 0. 비서는 제외.
-    const storedOnly = mail.transport === 'mailbox' && mail.keyDelivery == null && recipient(mail) !== SECRETARY;
-    if (now - at < (deferredPeer || discordMail || storedOnly ? 0 : graceMs)) continue;
+    const neverKeyed = mail.transport === 'mailbox' && mail.keyDelivery == null;
+    const storedOnly = neverKeyed && recipient(mail) !== SECRETARY;
+    // 비서 앞은 슈퍼감독이 보낸 것만 유예 0이다(TODO:KDN-TODO-245). 닫힌 업무에 연결된 우편을 빼는 규칙은 그대로다.
+    const superToSecretary = neverKeyed && recipient(mail) === SECRETARY && fromSuper(mail);
+    if (now - at < (deferredPeer || discordMail || storedOnly || superToSecretary ? 0 : graceMs)) continue;
     // 저장 전용 우편은 받는 쪽이 아직 못 본 편지다. 보낸 직후 업무가 done/cancelled로 닫혀도(완료 알림이 흔한 경우:
     // 2026-10-20 retire_ooo 246c6a15·fefff233이 닫힘 7~12초 전에 저장됐다) 알림은 한 번 나가야 한다. 일시정지(hold)와 슈퍼끼리 peer 우편은 기존대로 닫힌 업무를 따른다.
     if (!related.some(work => work.status !== 'open' && !(storedOnly && !deferredPeer && work.status !== 'hold'))) out.push({mail, stage: 'legacy'});
@@ -144,9 +178,10 @@ function currentPid(role, entries, live) {
 }
 
 export class MailWatch {
-  constructor({record, send, hold = null, graceMs = 300_000, collections = null, readLetters = null, home}) {
+  constructor({record, send, hold = null, graceMs = 300_000, collections = null, readLetters = null, home,
+    print = line => console.error(line)}) {
     if (!Number.isFinite(graceMs) || graceMs < 0) throw new Error('우편 유예 시간은 0 이상이어야 합니다');
-    Object.assign(this, {record, send, hold, graceMs, readLetters, home});
+    Object.assign(this, {record, send, hold, graceMs, readLetters, home, print});
     this.collections = collections ?? createProcessCollections();
     this.ownsCollections = !collections;
     this.reserved = this.collections.set();
@@ -289,6 +324,7 @@ export class MailWatch {
       if (['sent','unknown'].includes(delivery)) for (const id of pending) {
         if (stageOf.get(id) !== 'legacy') this.attempted.add(stageKey(id,roleOf.get(id),stageOf.get(id)));
       }
+      let failureLogged = false;
       for (const id of ids) {
         const stage = stageOf.get(id), role = roleOf.get(id), key = stageKey(id,role,stage);
         // 옛 규칙 우편의 기록 모양은 그대로(오류 문장), 새 규칙 우편만 고정 코드를 쓴다. 단, 옛 규칙도 전송 시작 전 읽기 실패는
@@ -312,6 +348,11 @@ export class MailWatch {
           }
           if (this.suppressed.has(key)) { outcome.suppressedRetries = this.suppressed.get(key); this.suppressed.delete(key); }
           this.written.set(key,{result:outcome.delivery,reason:outcome.reason,held:outcome.held === true});
+          // 원장에 새로 쓰는 실패만 여기 온다. 그래서 같은 실패의 재시도는 로그도 늘리지 않는다. 묶음 하나의 오류는 한 줄이다.
+          if (outcome.reason === FAILURE_FALLBACK && !failureLogged) {
+            failureLogged = true;
+            this.print(`[watch] 미확인 우편 알림 오류 (받는 창 ${target}, ${delivery}): ${failureLine(reason)}`);
+          }
         }
         emit(id,'result',outcome);
       }
