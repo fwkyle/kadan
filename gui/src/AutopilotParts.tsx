@@ -4,7 +4,7 @@ import { time } from "./ui";
 import { badgeOf, badgeTitle, groupByRepo, headFacts, sidebarBadge, LEVEL_LABEL, type AutopilotLine, type AutopilotRepos, type AutopilotStrip } from "./autopilot-repos";
 
 // PR3: Autopilot 상태 띠 · 저장소별 'Autopilot 중 자동 머지' 뱃지와 머리 줄. 저장소 화면 머리의 양식만 쓰기다.
-// `/api/autopilot/repos`는 정책이 바뀔 때만 바뀐다(약 1초·5.5KB). 타이머로 반복해 부르지 않는다:
+// `/api/autopilot/repos`는 정책이 바뀔 때만 바뀐다(5.5KB, 저장소마다 git을 부름). 타이머로 반복해 부르지 않는다:
 // 페이지를 열 때와 전체 현황에 들어올 때(30초 넘게 지났을 때) 읽는다. 다른 탭에 갔다 왔을 때는 마지막으로 받은 지
 // 10분이 지났거나 지난 조회를 끝내지 못했을 때만 읽는다(정책은 CLI로도 바뀌어 아예 끄지는 않는다).
 // 저장하면 save()가, 전체 현황의 '새로 읽기'를 누르면 그 단추가 한 번 다시 읽는다(PR3b).
