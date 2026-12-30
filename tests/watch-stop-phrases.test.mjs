@@ -5,6 +5,7 @@ import {STOP_PHRASES, STOP_ACTIONS, SUPERVISOR_ERROR_PATTERN, WORKER_PHRASES, ph
   agyQuotaLine, currentErrorBlock, currentStopPhrases} from '../src/watch-stop-phrases.mjs';
 import {claudeLimitFooter, claudeLimitLine} from '../src/claude-limit-line.mjs';
 import {foldedFenceAbove} from './fixtures/choice-dialog-screens.mjs';
+import {waitingStopScreen} from '../src/watch-waiting-stop.mjs';
 import {screenDisconnects, disconnectKind, DISCONNECT_ALERT_KINDS} from '../src/watch.mjs';
 
 const read = p => fs.readFileSync(new URL('../' + p, import.meta.url), 'utf8');
@@ -88,8 +89,6 @@ test('KDN-TODO-555: 접힌 우편 속 열린 코드 울타리 아래의 한도·
       // 실측 화면(2026-12-10 계정 창 무경보)의 위쪽을 그대로 쓴다.
       assert.equal(read(foldedFenceAbove(tail.join('\n'), {response: false, fence})), true, `${name} 실측 윗부분 ${fence}`);
     }
-    // 스크롤로 여는 울타리가 잘려 닫는 줄만 남은 앞 응답: 다음 대화 머리표에서 지난 글이 된다.
-    assert.equal(read(['  const x = 1;', '  ```', '', '✻ Cooked for 9s · done 7:55 PM', '', ...tail].join('\n')), true, `${name} 잘린 울타리`);
   }
 });
 
@@ -104,8 +103,24 @@ test('KDN-TODO-555: 실제로 열린 코드 블록 안의 인용은 위에 접�
       '응답 안 들여쓴 울타리 + 접힘 줄': ['⏺ 화면은 이렇게 보입니다', '', '  ```', '  … +20 lines'],
       '도구 출력 안 울타리 + 접힘 줄': ['⏺ Bash(cat screen.txt)', '  ```', '  ⎿  … +20 lines'],
       '접히지 않은 우편의 열린 울타리': ['❯ qa-감독 → qa-작업자', '', '  ```', '  화면 예시'],
+      // 들여쓴 울타리 안에 첫 칸 대화 예시를 붙여 넣은 모양: 그 기호로 닫힌 것으로 보지 않는다(검수 74a82ac8-2).
+      '들여쓴 울타리 안 첫 칸 ⏺': ['• 예시입니다', '  ```text', '⏺ example'],
+      '들여쓴 울타리 안 첫 칸 ❯': ['• 예시입니다', '  ```text', '❯ previous input'],
+      '들여쓴 울타리 안 첫 칸 ✻': ['• 예시입니다', '  ```text', '✻ Cooked for 9s'],
+      '들여쓴 울타리 안 첫 칸 ❯ + 접힘 줄': ['⏺ 예시입니다', '  ```text', '❯ previous input', '  … +20 lines'],
       '접힌 우편 뒤 새로 연 울타리': [...FOLDED('  ```'), '⏺ 예시입니다', '```'],
     };
     for (const [how, above] of Object.entries(quoted)) assert.equal(read([...above, '', ...tail].join('\n')), false, `${name}: ${how}`);
+  }
+});
+
+test('검수 74a82ac8-2: 들여쓴 코드 블록 안에 첫 칸 대화 기호가 있어도 닫는 줄 짝이 뒤집히지 않아 그 아래 진짜 멈춤을 읽는다', () => {
+  const heads = ['  ⏺ example', '⏺ example', '● example', '❯ example', '✻ example'];
+  for (const mid of heads) for (const indent of ['', '  ']) {
+    const block = ['• example', `${indent}\`\`\`text`, mid, `${indent}\`\`\``];
+    const screen = [...block, '', '■ Rate limit exceeded', '', '› '].join('\n');
+    assert.deepEqual([screenDisconnects(screen).size, Boolean(waitingStopScreen(screen))], [1, true], `${indent.length}칸 ${mid}`);
+    for (const [name, [tail, read]] of Object.entries(TAILS))
+      assert.equal(read([...block, '', '❯ 계속', '', ...tail].join('\n')), true, `${name}: ${indent.length}칸 ${mid}`);
   }
 });

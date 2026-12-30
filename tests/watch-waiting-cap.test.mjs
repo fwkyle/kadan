@@ -528,3 +528,41 @@ test('KDN-TODO-488: 판정 함수 — 믿을 수 없는 대기 표시 시각·�
   const quick = {elapsedMs: 10_000, intervalMs: 10_000};
   assert.deepEqual(run(waiting, {steps: Array(7).fill(quick)}).opened, [0, 0, 0, 0, 0, 0, 0, 1]);
 });
+
+// ---- 검수 74a82ac8-3·4 ----
+test('검수 74a82ac8-3: 화면을 못 읽은 순회에 확인된 답 대기도 센 시간을 버린다. 단순 미판독은 시간과 열린 경보를 그대로 둔다', async () => {
+  const now = epoch + 200 * 60_000, started = {startedAt: stamp(0)};
+  const firstAlert = ({missed, asked}) => {
+    let states = new Map();
+    for (let minute = 0; minute <= 70; minute++) {
+      const screen = missed && minute === 1 ? null : QUIET;
+      const r = step(states, screen, {seedAt: minute === 0 ? now : null, excluded: () => asked && minute === 1}, started);
+      states = r.states;
+      if (r.alerts.length) return minute;
+    }
+    return null;
+  };
+  assert.deepEqual([false, true].map(missed => firstAlert({missed, asked: true})), [2 + CAP, 2 + CAP], '제외가 풀린 때부터 1시간');
+  assert.deepEqual([false, true].map(missed => firstAlert({missed, asked: false})), [2, 3], '단순 미판독은 그 순회만 빼고 이어 센다');
+  // 열린 경보: 못 읽은 순회에 답 대기가 확인되면 닫히고, 확인된 것이 없으면 그대로 이어진다. PID가 달라 못 믿는 화면도 같다.
+  const open = repeat(CAP + 1, QUIET);
+  for (const [screen, more] of [[null, {}], [QUIET, {pid: 9}]]) {
+    assert.equal(step(open.states, screen, {}, more).alerts.length, 1);
+    const asked = step(open.states, screen, {excluded: () => true}, more);
+    assert.deepEqual([asked.alerts, asked.states.size], [[], 0]);
+  }
+});
+
+test('검수 74a82ac8-4: 이어받은 시간이 있으면 감시 주기가 1시간이어도 그대로인 화면을 두 번 본 뒤에 알린다', () => {
+  const now = epoch + 200 * 60_000, hour = {elapsedMs: 60 * 60_000, intervalMs: 60 * 60_000};
+  const opened = first => {
+    let states = new Map();
+    return [0, 1, 2].map(cycle => {
+      const r = step(states, QUIET, {...hour, ...(cycle === 0 ? first : {})}, {startedAt: stamp(0)});
+      states = r.states;
+      return r.alerts.length;
+    });
+  };
+  assert.deepEqual(opened({seedAt: now}), [0, 0, 1]);
+  assert.deepEqual(opened({}), [0, 1, 1], '이어받은 시간이 없으면 지금처럼 직접 본 1시간으로 연다');
+});

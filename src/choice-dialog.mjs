@@ -36,8 +36,9 @@ function screenLines(screen) {
   return lines;
 }
 
-// 열린 코드 울타리 판정(insideFence와 아래 insideOpenExplicitFence)은 한도·멈춤 줄 판독과 같은 규칙을 쓴다(claude-limit-line.mjs의 fenceTracker).
-const insideFence = (lines, at) => openFenceAt(lines, at, false) !== null;
+// 열린 코드 울타리 판정(insideFence와 아래 insideOpenExplicitFence)은 한도·멈춤 줄 판독과 같은 함수를 쓴다(claude-limit-line.mjs의 fenceTracker).
+// 선택 창은 들여쓴 울타리를 다음 맨 앞 머리표에서도 닫는다(headCloses). 한도·멈춤 줄 판독은 그러지 않는다.
+const insideFence = (lines, at) => openFenceAt(lines, at, { headCloses: true }) !== null;
 
 // Claude 선택 창의 바닥 줄로 아는 문구(실행 파일의 안내 문구와 실측 2장): 확인 안내, 그리고 밀려 들어온 글·키를 버린 뒤의 표시.
 const CLAUDE_FOOTERS = [
@@ -398,7 +399,7 @@ export function genericChoiceDialog(screen) {
 // 닫힌 코드 블록(맨 울타리·언어 울타리 모두) 안 인용 입력창은 아래쪽 composerBoxAt의 바닥글 FENCE 검사로 거절한다.
 // 받아들인 경계: 시작 울타리가 정보 문자열 없는 맨 ```이고 닫는 울타리도 아직 그려지지 않은 경우는
 // 스크롤로 잘린 닫는 맨 울타리와 보이는 화면만으로 구별할 수 없어, 닫는 맨 울타리 오탐(result-unconfirmed) 방지를 우선한다.
-const insideOpenExplicitFence = (lines, end) => openFenceAt(lines, end, true) !== null;
+const insideOpenExplicitFence = (lines, end) => openFenceAt(lines, end, { explicit: true, headCloses: true }) !== null;
 
 const COMPOSER_FOOTER_LINES = 8;
 // 세션 제목이 길어 폭을 채우면 Claude는 제목 가로선을 앞 가로선 1칸(`─ 제목 ─`)으로 그린다(2026-12-03 실측: 계정 창 자동 선택의 오판 원인).

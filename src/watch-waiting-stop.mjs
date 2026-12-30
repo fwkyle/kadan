@@ -98,13 +98,14 @@ export function assessWaitingCap(previous, waitingSessions, observations, {
     const seen = observations.get(entry.session);
     // 세션이 사라졌으면 상태를 버린다(대기 세션의 죽음은 이 검사의 범위 밖이다. 열린 경보는 해소로 닫힌다).
     if (!seen || seen.alive === false) continue;
+    // 제외는 화면과 무관하게 확인되므로 화면을 못 읽은 순회에도 먼저 본다. 미루면 답을 기다린 시간까지 이어 세게 된다(검수 74a82ac8-3).
+    if (excluded(entry)) continue;
     // 화면만 못 읽은 순회(읽기 실패·PID 불일치)는 판단하지 않는다. 상태와 이미 연 경보를 그대로 둔다.
     if (seen.alive !== true || seen.screen == null
       || !(seen.expectedPid == null || String(seen.pid) === String(seen.expectedPid))) {
       if (before) { states.set(id, before); if (before.alert) alerts.push(before.alert); }
       continue;
     }
-    if (excluded(entry)) continue;
     const clockText = workingClockText(seen.screen);
     const moving = clockText != null && before?.clockText != null && clockText !== before.clockText;
     const digest = seen.digest ?? changeDigest(seen.screen);
@@ -112,8 +113,9 @@ export function assessWaitingCap(previous, waitingSessions, observations, {
     const stillMs = still ? (before.stillMs ?? 0) + (slept ? 0 : elapsedMs) : 0;
     const looks = still ? (before.looks ?? 0) + (slept ? 0 : 1) : 0;
     const seedMs = before ? (still ? before.seedMs ?? 0 : 0) : (seedAt == null ? 0 : seedOf(entry, seen, seedAt));
-    const seeded = seedMs > 0 && looks >= SEED_LOOKS && stillMs > SEED_WATCH_MS && seedMs + stillMs >= capMs;
-    const open = still && (before.alert != null || (canOpen && (stillMs >= capMs || seeded)));
+    // 이어받은 시간이 있으면 감시 주기가 길어 한 번에 capMs가 차도 두 번은 본다.
+    const watched = seedMs === 0 || (looks >= SEED_LOOKS && stillMs > SEED_WATCH_MS);
+    const open = still && (before.alert != null || (canOpen && watched && seedMs + stillMs >= capMs));
     const alert = !open ? null : {
       id, kind: "대기중장기정지", level: "AMBER", role: entry.role, session: entry.session, taskId: entry.taskId,
       executionKey: entry.executionKey ?? null, dispatcher: entry.by, waitingAt: entry.card.activityAt,

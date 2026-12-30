@@ -34,13 +34,14 @@ function asksLogin(screen, line) {
 // 로그인 문제인지 계정 문제인지 구분되지 않으면 늘 account다.
 export function classifyScreen(screen, {recovering = false} = {}) {
   if (typeof screen !== 'string') return null;
-  const limit = currentUsageLimit(screen);
-  if (limit) return {reason: 'usage-limit', line: limit.line};
   const lines = [...withoutWorkingResumeStops(screen, currentStopPhrases(screen)).values()];
   const phrases = lines.map(line => ({id: phraseOfLine(line)?.id, line}));
   if (!recovering && phrases.some(p => LOGIN_IDS.has(p.id) && asksLogin(screen, p.line))) {
     return {reason: 'login'};
   }
+  // 로그인 만료 줄과 활성 한도 바닥글이 같이 보이면 위의 login이 먼저다(로그인하지 않으면 한도가 풀려도 이어지지 않는다).
+  const limit = currentUsageLimit(screen);
+  if (limit) return {reason: 'usage-limit', line: limit.line};
   if (accountSwitchDialog(screen)) return {reason: 'account', detail: 'dialog'};
   if (!recovering && phrases.some(p => ACCOUNT_IDS.has(p.id) || LOGIN_IDS.has(p.id))) {
     return {reason: 'account', detail: 'unclear'};

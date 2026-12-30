@@ -299,7 +299,7 @@ function trimmedLines(screen) {
   return lines;
 }
 
-// 각 줄이 코드 울타리 안인지 함께 돌려준다(울타리 줄 자신도 안으로 본다). 여닫는 규칙은 선택 창·한도 줄과 같다(fenceTracker).
+// 각 줄이 코드 울타리 안인지 함께 돌려준다(울타리 줄 자신도 안으로 본다). 여닫는 규칙은 한도 줄 판독과 같다(fenceTracker).
 export function linesWithFence(screen) {
   const track = fenceTracker();
   return trimmedLines(screen).map((line) => {
@@ -458,7 +458,7 @@ export function currentStopPhrases(screen) {
   // Claude 한도 줄은 `■` 머리줄 덩어리가 아니라 응답 문맥의 맨 줄이다. 빈 입력창 바로 위에 붙은 줄만 읽는 기존 판정(claudeLimitLine)을 쓰되,
   // 이 경보 경로에서는 실측 줄 꼴(`… limit · resets <시각> [(지역)]`이 줄 끝까지, 또는 맨 줄 + 바로 아래 슬래시 안내 줄)만 받는다 —
   // 도구 출력·응답 안의 맨 문구와 설명 문장은 한도로 올리지 않는다.
-  const picked = claudeLimitLine(screen);
+  const picked = claudeLimitLine(screen, { alert: true });
   // 멈춤 줄 둘(자동 계속 멈춤·로그인 시간 초과)도 같은 자리(빈 입력창 바로 위 응답 줄)에서 읽는다. 위에 한도 배너가 있어도 새 줄이 이긴다.
   const isResume = Boolean(picked && phraseOfLine(picked.line)?.resume);
   if (isResume) found.set(lineKey(picked.head.slice(0, 40), picked.line), picked.line);
@@ -490,7 +490,10 @@ export function currentUsageLimit(screen) {
   for (const [key, line] of currentStopPhrases(screen)) {
     if (phraseOfLine(line)?.id === "usage-limit") return { key, line };
   }
-  return null;
+  // 로그인 만료 줄은 작업자 경보에서 바닥글보다 먼저라 위 목록에 한도가 없다. 로그인 만료는 감독 경보 대상이 아니므로,
+  // 활성 한도 바닥글이 같이 보이면 여기서는 한도로 돌려준다(검수 74a82ac8-1).
+  const footer = claudeLoginExpiredLine(screen) ? claudeLimitFooter(screen) : null;
+  return footer ? { key: lineKey("usage limit reached", footer), line: footer } : null;
 }
 
 // 넓은 검사(일하는 중 거부 전용): 화면 아래 12줄 안에 목록 낱말이 하나라도 있으면 true. 덩어리·인용·코드 울타리 여부는 따지지 않는다.

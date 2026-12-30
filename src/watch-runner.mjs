@@ -361,7 +361,7 @@ export async function runWatch({
   // 일시정지 중 작업 감지: 지난 순회 상태와, 이미 경보를 낸 hold(카드@역할@hold 진입 시각). 메모리에만 둔다.
   let holdWorkingStates = new Map();
   const holdWorkingAlerted = new Set();
-  // 대기 시간 상한: 대기 실행마다 화면이 그대로인 시간(경보 id → 상태). 메모리에만 둔다(재시작하면 0부터 다시 잰다).
+  // 대기 시간 상한: 대기 실행마다 화면이 그대로인 시간(경보 id → 상태). 메모리에만 둔다(재시작하면 첫 판정에서 대기 표시 시각부터 이어 센다).
   let waitingCapStates = new Map();
   let waitingCapJudged = false; // 켜진 뒤 대기 시간 상한을 한 번이라도 판정했는가(첫 판정만 대기 표시 시각부터 이어 센다)
   const pendingCompletions = new Map();

@@ -243,7 +243,15 @@ function limitHeadAt(lines, at, headOf = limitHeadOf) {
 // 알려진 한계(고치지 않음, 판정은 추천이다): 여러 줄 응답·도구 출력 뒤 빈 줄을 건너 나온 문구(F5), 문구로 시작하는 응답 첫 줄
 // `⏺ You've hit your …`(F7)은 한도로 잘못 보일 수 있다. 실제 표본이 2.1.308 이미지 전사 1장뿐이라 규칙을 더 다듬지 않는다.
 // 반환: {line, head, at} — at은 화면(줄 나눔)에서 그 한도 줄의 번호다.
-export const claudeLimitLine = (screen) => lineAboveComposer(screen, limitHeadOf);
+// 글을 넣는 경로(자동 계속 1회 재개·`--nudge`·비서 깨움)가 모두 이 값을 쓴다. 그래서 입력 한 번이면 이어가는 멈춤 줄은 울타리 줄을 홀짝으로만
+// 세어도 울타리 밖일 때만 돌려준다: 접힌 우편을 닫힌 것으로 보는 추정(fenceTracker)만으로 자동 입력 대상을 넓히지 않는다(검수 74a82ac8-2).
+// alert: true는 경보만 내는 판독(currentStopPhrases)이다. 접힌 우편 아래의 멈춤 줄도 돌려준다.
+export function claudeLimitLine(screen, { alert = false } = {}) {
+  const found = lineAboveComposer(screen, limitHeadOf);
+  if (alert || !found || !isResumeStopLine(found.line)) return found;
+  const fences = screen.split("\n").slice(0, found.at).filter((line) => FENCE.test(line)).length;
+  return fences % 2 === 0 ? found : null;
+}
 
 // 같은 자리(빈 입력창 바로 위)의 경보만 내는 줄. 경보(currentStopPhrases)만 부른다. 없으면 null.
 // 한도·멈춤 줄도 함께 훑는 까닭은 바로 위의 `⏺ Usage limit reached …` 배너를 AI 응답으로 잘못 보지 않기 위해서다.
@@ -320,10 +328,12 @@ export function claudeLimitFooter(screen) {
   return footer[0].trim();
 }
 
-// 열린 코드 울타리 추적. 선택 창(choice-dialog.mjs)·한도 줄(이 파일)·현재 오류 덩어리(watch-stop-phrases.mjs)가 같은 규칙을 쓴다(KDN-TODO-555).
+// 열린 코드 울타리 추적. 선택 창(choice-dialog.mjs)·한도 줄(이 파일)·현재 오류 덩어리(watch-stop-phrases.mjs)가 함께 쓴다(KDN-TODO-555).
 // 화면 위에서 아래로 한 번 훑는다: 줄을 차례로 넣으면 그 줄까지 본 뒤 열려 있는 울타리를 돌려준다(없으면 null).
 // 대화 덩어리는 줄 맨 앞 머리표로 시작한다: 응답·도구 `⏺`(리눅스·agy는 `●`), 작업 결과 `✻`, 사용자 입력·우편 `❯ 글`. 응답·사용자 입력 안의 울타리 줄은
-// 들여 쓰이므로, 들여쓴 울타리(indent > 0)는 다음 맨 앞 머리표에서 이미 지난 글이 된다. 줄 맨 앞(0칸) 울타리는 Codex 코드 블록처럼
+// 들여 쓰이므로, headCloses(선택 창)면 들여쓴 울타리(indent > 0)는 다음 맨 앞 머리표에서 이미 지난 글이 된다. 한도·멈춤 줄 판독은 이 추정을 쓰지 않는다:
+// 들여쓴 코드 블록에 첫 칸 대화 예시를 붙여 넣으면 닫는 줄이 새 시작으로 뒤집혀 그 아래 진짜 멈춤을 가리고, 인용한 멈춤 줄에 글을 넣게 된다(검수 74a82ac8-2).
+// 줄 맨 앞(0칸) 울타리는 Codex 코드 블록처럼
 // 다른 실행기의 글이거나 인용이라 머리표로 깨지 않고 닫는 울타리로만 닫는다. 또 사용자 입력 덩어리(`❯ 글`) 안의 들여쓴 울타리는
 // Claude가 긴 본문을 `… +N lines`로 접으면 닫는 울타리가 화면에서 사라지므로 그 접힘 줄에서 닫힌 것으로 본다(2026-12-10 실측:
 // 우편 본문의 열린 울타리 때문에 화면 끝 계정 창이 6시간 무경보). `⏺` 응답·도구 덩어리 안의 `  ```` + 접힘 줄은 닫지 않는다.
@@ -332,12 +342,13 @@ const FENCE_LINE = /^\s*(`{3,}|~{3,})(.*)$/u;
 const TRANSCRIPT_BOUNDARY = new RegExp(`^(?:[${CLAUDE_RESPONSE_HEADS}✻]\\s|❯\\s+\\S)`, "u");
 const USER_INPUT_HEAD = /^❯\s+\S/u;
 const FOLD_LINE = /^\s*… \+\d+ lines?\b/u;
-export function fenceTracker(explicit = false) {
+export function fenceTracker({ explicit = false, headCloses = false } = {}) {
   let open = null, inUserInput = false;
   return (line) => {
     if (TRANSCRIPT_BOUNDARY.test(line)) {
-      inUserInput = USER_INPUT_HEAD.test(line);
-      if (open && open.indent > 0) open = null;
+      // 열린 울타리 안의 `❯ 글`은 인용일 수 있어 사용자 입력의 시작으로 보지 않는다(그 아래 접힘 줄로 닫지 않는다).
+      inUserInput = USER_INPUT_HEAD.test(line) && (headCloses || !open || inUserInput);
+      if (headCloses && open && open.indent > 0) open = null;
       return open;
     }
     if (open && open.indent > 0 && inUserInput && FOLD_LINE.test(line)) return (open = null);
@@ -352,13 +363,13 @@ export function fenceTracker(explicit = false) {
     return open;
   };
 }
-export function openFenceAt(lines, end, explicit) {
-  const track = fenceTracker(explicit);
+export function openFenceAt(lines, end, options) {
+  const track = fenceTracker(options);
   let open = null;
   for (let i = 0; i < end; i++) open = track(lines[i]);
   return open;
 }
-const insideFence = (lines, at) => openFenceAt(lines, at, false) !== null;
+const insideFence = (lines, at) => openFenceAt(lines, at) !== null;
 
 const HAS_LEAD_SYMBOL = /^\s*[⏺⎿●✗⚠]\s+/u;
 // 기호(`[⏺⎿●✗⚠]`) 없이 들여쓰기만으로 시작하는 한도 문구가 같은 비빈줄 문단 위쪽에 사용자 입력·우편 줄(`❯ …`)을 두고 있으면
