@@ -536,6 +536,10 @@ export async function runWatch({
         // 열려 있던 작업자 죽음은 그 상태를 이어받는다. 비워 두면 여전히 죽어 있어도 첫 순회에 해소로 닫힌다(죽음은 산 것을 본 뒤에만 열린다).
         // 다시 살아 있거나, 그 사이 일부러 껐거나, 감시 대상에서 빠졌으면 이번 순회의 기존 판정이 닫는다.
         if (a.session && a.id === `death:${a.session}`) roleStates.set(a.session, {role: a.role, alive: false, deathActive: true});
+        // 열려 있던 감독 모름도 이어받는다(위 seedAlertState 결과만 쓴다. 새 원장 읽기 없음).
+        if (a.kind === '모름' && a.session && a.id === `supervisor-health:${a.session}`) {
+          supervisorHealth.seedUnknown(a.session);
+        }
         if (a.id.startsWith('hold-working:')) holdWorkingAlerted.add(a.id.slice('hold-working:'.length));
         // 열려 있던 대기 시간 상한 경보는 재시작 뒤 처음 본 화면을 기준으로 이어 둔다(첫 순회에 닫혔다가 1시간 뒤 다시 울리지 않게).
         if (a.id.startsWith('waiting-cap:')) waitingCapStates.set(a.id, {digest:null, stillMs:0, clockText:null, alert:a});

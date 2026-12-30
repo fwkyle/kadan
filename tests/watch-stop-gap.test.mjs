@@ -508,3 +508,35 @@ test('자기 세션을 끄는 명령은 복원 잠금을 쥐지 않은 채 넘�
   assert.equal(rig.run({selfStop: null}).ok, true);
   assert.deepEqual([atStop, held(rig.lock), rig.recorded()], [true, false, 1]);
 });
+
+// ======== KDN-TODO-513: 감시기를 다시 켠 뒤의 감독 '모름'(빈 화면) ========
+const openUnknown = {kind: 'alert', id: HEALTH, alertKind: '모름', level: 'AMBER', role: BOSS, session: sessionOf(BOSS),
+  recipient: TOP, delivered: true, by: 'watch', t: stamp(0)};
+test('513: 열린 모름을 이어받은 감시기는 감독 화면이 계속 비어 있으면 닫지도 다시 알리지도 않는다', async () => {
+  for (const screen of ['', '  \n ']) {
+    const blank = {...live(BOSS), screen};
+    // 다시 켜기 전: 3순회째에 한 번 열린다.
+    opensAt(await watch(BOSS, minute => (minute < AT ? live(BOSS) : blank)), AT + 2, '모름', '열림');
+    assert.deepEqual(await watch(BOSS, () => blank, {seeded: [openUnknown]}), quiet);
+  }
+});
+
+test('513: 다시 켠 뒤 화면이 돌아와 있으면 첫 순회에 닫고, 빈 화면 뒤에 돌아오면 그 순회에 닫는다', async () => {
+  const closed = minute => ({alerts: [`${minute}분 ${HEALTH} 모름 해소`], sent: [], popups: 0});
+  assert.deepEqual(await watch(BOSS, () => live(BOSS), {seeded: [openUnknown]}), closed(0));
+  assert.deepEqual(await watch(BOSS, minute => ({...live(BOSS), ...(minute < 2 ? {screen: ''} : {})}), {seeded: [openUnknown]}), closed(2));
+});
+
+test('513: 닫힌 뒤의 빈 화면과, 열린 모름이 없던 재시작은 지금처럼 3순회째에 연다', async () => {
+  const again = await watch(BOSS, minute => ({...live(BOSS), ...(minute >= 2 ? {screen: ''} : {})}), {seeded: [openUnknown]});
+  assert.deepEqual(again.alerts, [`0분 ${HEALTH} 모름 해소`, `4분 ${HEALTH} 모름`]);
+  opensAt(await watch(BOSS, () => ({...live(BOSS), screen: ''})), 2, '모름', '열린 모름 없음');
+  opensAt(await watch(BOSS, () => ({...live(BOSS), screen: ''}), {seeded: [openUnknown, {...openUnknown, resolved: true}]}), 2, '모름', '이미 닫힘');
+});
+
+test('513: 읽기 실패·PID 불일치로 열린 모름도 닫혔다 다시 열리지 않고, 세션이 사라지면 그대로 이어진다', async () => {
+  const blind = {...live(BOSS), screen: new Error('화면 읽기 실패(시험)')};
+  for (const state of [blind, {...alive, pid: '999'}]) assert.deepEqual(await watch(BOSS, () => state, {seeded: [openUnknown]}), quiet);
+  const mixed = await watch(BOSS, minute => (minute === 1 ? blind : {...live(BOSS), screen: ''}), {seeded: [openUnknown]});
+  assert.deepEqual(mixed, quiet);
+});

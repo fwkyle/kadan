@@ -1,11 +1,14 @@
 import {findDoneMarkers} from './done-marker.mjs';
 import {securityFilterNotice} from './watch-security-filter.mjs';
-import { WORKER_PHRASES, phraseKinds, phraseOfLine, currentStopPhrases } from "./watch-stop-phrases.mjs";
+import {
+  WORKER_PHRASES, anyStopWordInBottom, phraseKinds, phraseOfLine, currentStopPhrases,
+} from "./watch-stop-phrases.mjs";
 import {taskIdentity,taskConnectionError} from './task-identity.mjs';
 import { hierarchyRoute } from "./hierarchy.mjs";
 import { boardFromRole, supervisorForBoard } from "./board.mjs";
 import { holdPosts } from "./notify-policy.mjs";
 import { statusProgress, withoutWorkingResumeStops } from "./watch-status-line.mjs";
+import { TOOL_TIMEOUT_GRACE_MS, readToolTimeout } from "./watch-tool-timeout.mjs";
 import { ACCOUNT_USER_ALERT_ID } from "./watch-choice-dialog.mjs";
 import { chainSuper, bundleSuper, lastKnownSuper, SUPER_FIRST_BASIS } from "./watch-super-first.mjs";
 import {watchCardEntries, watchLedgerHandle} from './watch-ledger-handle.mjs';
@@ -258,6 +261,15 @@ export function assessRoles(
       stallCount = (previous.stallCount ?? 0) + 1;
     }
 
+    // 시간 상한이 적힌 도구 줄(`Running… (… · timeout T)`)이 보이는 동안은 스피너 시계가 멈춰도 T(최대 60분) + 1분까지 정체를
+    // 내지 않는다(감독 정기 확인과 같은 판독). 셈(stallCount·unchangedMs)은 그대로 쌓여 상한이 지나면 바로 정체다.
+    // 시간은 같은 화면에서 그 도구를 처음 본 뒤부터 센다. 오류 낱말이 아래쪽에 있는 화면은 가리지 않는다.
+    const toolSeen = alive && screen != null && !anyStopWordInBottom(screen) ? readToolTimeout(screen) : null;
+    const toolNow = unread ? previous.tool ?? null : toolSeen;
+    const sameTool = (unread || sameDigest) && toolNow != null && previous.tool?.key === toolNow.key;
+    const tool = toolNow && { ...toolNow, seenMs: sameTool ? previous.tool.seenMs + elapsedMs : 0 };
+    const inToolTimeout = tool != null && tool.seenMs < tool.timeoutMs + TOOL_TIMEOUT_GRACE_MS;
+
     // 일부러 끈 세션(stoppedOnPurpose: 마지막 수명 사건이 restart 아닌 stop)은 죽음이 아니다. 러너가 죽은 세션에만 붙인다.
     // 재시작 틈(restarting: 러너가 근거를 확인한 세션에만 붙인다)은 살아 있는 것을 본 바로 다음 순회 한 번만 봐준다.
     // 그다음 순회에도 돌아오지 않았으면 근거가 남아 있어도 죽음이다(실패한 재시작을 가리지 않는다).
@@ -275,6 +287,7 @@ export function assessRoles(
       unchangedMs,
       workClock: unread ? previous.workClock ?? null : status?.kind === "working" ? status.clockSec : null,
       workingMoving,
+      tool,
       deathActive,
       restartGap,
       disconnects: [...disconnects],
@@ -322,7 +335,7 @@ export function assessRoles(
         taskId: doneMarker.taskId,
         result: doneMarker.result,
       });
-    } else if (alive && stallCount >= stallN && !(unread && openAlertIds && !openAlertIds.has(`stall:${session}`))) {
+    } else if (alive && stallCount >= stallN && !inToolTimeout && !(unread && openAlertIds && !openAlertIds.has(`stall:${session}`))) {
       alerts.push({
         id: `stall:${session}`,
         kind: "정체",

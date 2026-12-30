@@ -5,7 +5,7 @@ import {TURN_DONE, claudeCancelledLine} from './claude-limit-line.mjs';
 import {SUPERVISOR_ERROR_PATTERN, currentStopPhrases, currentUsageLimit, phraseOfLine} from './watch-stop-phrases.mjs';
 import {SECRETARY} from './mailbox.mjs';
 import {statusProgress, withoutWorkingResumeStops} from './watch-status-line.mjs';
-import {readToolTimeout} from './watch-tool-timeout.mjs';
+import {TOOL_TIMEOUT_GRACE_MS, readToolTimeout} from './watch-tool-timeout.mjs';
 import {changeDigest} from './watch-roles.mjs';
 import {decisionFields} from './watch-waits.mjs';
 import {resultOfDispatch} from './watch-scope.mjs';
@@ -21,7 +21,7 @@ export const SUPERVISOR_STILL_MS = 5 * 60_000;
 // 같은 화면 재사용: 원장의 마지막 요청 뒤 이 시간이 지나면 같은 화면이어도 정기 확인을 한 번 부른다(재시작해도 유지).
 export const SUPERVISOR_REUSE_MS = 4 * 60 * 60_000;
 // 도구 줄 `Running… (… · timeout T)`이 화면 끝 상태 구역에 있는 동안, 처음 본 시각 + T(최대 60분) + 이 여유까지는 정기 후보를 내지 않는다.
-export const SUPERVISOR_TOOL_GRACE_MS = 60_000;
+export const SUPERVISOR_TOOL_GRACE_MS = TOOL_TIMEOUT_GRACE_MS;
 const REUSABLE_VERDICTS = new Set(['입력대기', '실행완료']);
 const errorPattern = SUPERVISOR_ERROR_PATTERN; // 작업자 감시와 같은 목록(watch-stop-phrases.mjs)
 // 자동 계속이 취소돼 혼자 이어가지 않는 화면인가(KDN-TODO-1146). 낱말이 아니라 작업자 경보와 같은 자리 판정으로 읽는다:
@@ -157,6 +157,9 @@ export class SupervisorHealth {
     state.lastCheck=now;state.at=now;state.screen=screen.slice(-8000);
     if(state.errorSince!=null)state.errorChecked=true;
   }
+  // 감시기를 다시 켰을 때 이미 열려 있던 모름을 이어받는다(watch-runner.mjs의 이어받기 구간). 셈을 0부터 다시 하면 화면이 계속 비어 있어도
+  // 첫 순회에 닫혔다가 3순회째에 다시 열려 같은 편지가 한 통 더 간다. 화면이 돌아와 있으면 첫 순회에 지금처럼 닫힌다.
+  seedUnknown(session) { this.blankStreaks.set(session, MAX_LIMIT_CARRY_CYCLES); }
   // ownTurn: 본인 차례 항목이 있는 감독 역할 집합(놀고 있음 계산 결과). null이면 모르는 것이라 거르지 않는다.
   // excludedSessions: 사용 한도·선택 창처럼 감시sh가 이미 결정식으로 잡은 세션. 후보를 내지 않고 다른 감독의 확인 자리를 막지 않는다.
   // restartGaps: 방금까지 살아 있다가 재시작·끄기 도중에 걸린 세션(감시기가 근거를 확인한다). 이번 순회의 죽음·모름만 내지 않는다.

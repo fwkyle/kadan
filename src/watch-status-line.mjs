@@ -37,13 +37,14 @@ const CLAUDE_TOOL_RUNNING = /^\s*⎿\s+Running(?:…|\.\.\.)\s*\(([^()·]*)[·)]
 const CODEX_INPUT = /^\s*›\s*(?:Ask Codex to do anything\s*)?$/u;
 // 백그라운드 셸 표시(감시AI 관찰 자료의 실제 화면에서 확인한 모양만 둔다. 추측으로 넣지 않는다).
 // 표시는 실행기가 상태를 찍는 자리에서만 읽는다. 답 본문·인용·예시에 같은 글자가 있어도 표시가 아니다(애매하면 표시가 아닌 쪽 = 지금처럼 멈춤).
-// claude: 끝난 턴 요약 줄 `✻ Cooked for 24s · done 7:41 PM · 3 shells still running`. 줄 첫 칸에서 시작하고(답 본문은 들여 쓴다)
+// claude: 끝난 턴 요약 줄 `✻ Cooked for 24s · done 7:41 PM · 3 shells still running`(화면 감시를 켜 두면 `1 monitor still running`).
+//         줄 첫 칸에서 시작하고(답 본문은 들여 쓴다)
 //         `· done …` 구간이 있으며, 그 줄과 입력 줄 사이에는 빈 줄·가로줄만 있다(지금 턴의 요약 줄이다).
 // codex: 입력칸 바로 위의 단독 상태 줄 `  2 background terminals running · /ps to view · /stop to close`(숫자로 시작, 꼬리가 `· /ps`로 이어짐,
 //        입력 줄까지 빈 줄뿐), 또는 줄 첫 칸의 상태 머리줄 `• Waiting for background terminal (5m 12s • esc to interrupt) · 1 background terminal running · …`
 //        (경과 시계 괄호 바로 뒤에 표시가 붙고, 그 아래에 다른 `•` 줄이 없다).
 // 실행기 문구가 바뀌어 못 읽으면 표시 없음으로 본다(지금처럼 멈춤이 나는 쪽).
-const CLAUDE_BACKGROUND = /^[✻✶✳✢✽]\s+\S+\s+for\s[^·]+·\s*done\s[^·]*·\s*(\d+)\s+shells?\s+still\s+running\s*$/u;
+const CLAUDE_BACKGROUND = /^[✻✶✳✢✽]\s+\S+\s+for\s[^·]+·\s*done\s[^·]*·\s*(\d+)\s+(?:shells?|monitors?)\s+still\s+running\s*$/u;
 // 실제 화면의 단독 줄은 모두 빈 줄 아래, 들여쓰기 2칸, 꼬리 전체였다. 그 모양만 읽는다(답 본문에 이어 적은 인용·잘린 인용은 표시가 아니다).
 const CODEX_BACKGROUND_LINE = /^ {2}(\d+)\s+background\s+terminals?\s+running\s+·\s+\/ps to view\s+·\s+\/stop to close\s*$/u;
 const CODEX_BACKGROUND_HEADER = /^•\s+\S.*\((?:\d+h\s+)?(?:\d+m\s+)?\d+s\s*•\s*esc to interrupt\)\s*·\s*(\d+)\s+background\s+terminals?\s+running\b/iu;
@@ -187,7 +188,7 @@ export function backgroundMarker(screenText) {
 }
 
 // 좁은 창에서 여러 줄로 접힌 표시(빈칸·줄바꿈을 모두 뺀 꼴). 낱말 중간에서 접혀도 같다. 앞뒤를 고정해 답 본문 인용은 걸리지 않는다.
-const FOLDED_CLAUDE = /^[✻✶✳✢✽][^·]+·done[^·]*·\d+shells?stillrunning$/u;
+const FOLDED_CLAUDE = /^[✻✶✳✢✽][^·]+·done[^·]*·\d+(?:shells?|monitors?)stillrunning$/u;
 const FOLDED_CODEX_LINE = /^\d+backgroundterminals?running·\/pstoview·\/stoptoclose$/u;
 const FOLDED_CODEX_HEADER = /^•[^•]+\((?:\d+h)?(?:\d+m)?\d+s•esctointerrupt\)·\d+backgroundterminals?running/iu;
 
