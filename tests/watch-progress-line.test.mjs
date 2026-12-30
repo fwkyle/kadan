@@ -152,6 +152,9 @@ test('시계 없는 진행 줄: 4분 멈춤은 내지 않고, 글이 그대로�
     const frozen = run(() => box(rows));
     assert.deepEqual([frozen.idle, frozen.sent, frozen.stops[0]], [0, 1, STOPPED_AFTER_MS / minute], name);
   }
+  // 회전 기호가 도는 화면은 바뀐 화면이라 30분 멈춤이 아니다(살아서 일하는 좁은 창). 기호까지 얼어붙은 위 화면만 잡힌다.
+  const spun = run(n => box([`${'✻✶✳✢✽·'[n % 6]} Fixing the login bug…`]));
+  assert.deepEqual([spun.idle, spun.sent, spun.stops], [0, 0, []]);
   // 시계가 보이다가 좁아져 사라진 채 얼어붙으면 사라진 순회부터 30분이다.
   assert.equal(run(n => box([n < 5 ? `· Grooving… (${n + 1}s)` : '· Grooving…'])).stops[0], 5 + STOPPED_AFTER_MS / minute);
   // 진행 글이 바뀌면 일하는 중이라 30분을 다시 센다.

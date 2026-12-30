@@ -193,21 +193,24 @@ test('TODO-879 관찰에서 한 순회 빠졌다 돌아온 같은 429는 재개 
   assert.deepEqual([entries.at(-1).action,entries.at(-1).attempt,entries.at(-1).dueAt],['scheduled',1,1290000],`solo=${solo}`);
  }
 });
-test('TODO-879 감시 루프: 429 예약 중 선택 창이 한 순회 뜨면 취소되고, 닫힌 뒤 같은 429에는 보내지 않는다',async()=>{
+test('TODO-879 감시 루프: 429 예약 중 선택 창이 한 순회 뜨면 취소되고, 닫힌 뒤 같은 429에는 보내지 않지만 감독에게 한도 경보가 간다',async()=>{
  const {runWatch}=await import('../src/watch-runner.mjs');
  const {genericDialog,accountDialog}=await import('./fixtures/choice-dialog-screens.mjs');
  for(const [name,dialog] of [['계정 창',accountDialog()],['일반 선택 창',genericDialog()],['창 없음',null]]){
   const controller=new AbortController();let now=0,cycle=0;
-  const role='worker',session='kadan-worker',records=[],resumes=[];
-  const entries=[{kind:'start',role,session,panePid:1,t:new Date(0).toISOString()},
-   {kind:'send',role,taskId:'task',t:new Date(0).toISOString()}];
-  await runWatch({floor:{list:()=>[{session,pid:1,alive:true}],read:()=>dialog&&cycle===1?dialog:screen(1)},
+  const role='worker',session='kadan-worker',records=[],resumes=[],told=[];
+  const entries=[{kind:'start',role,session,panePid:1,t:new Date(0).toISOString()},{kind:'start',role:'boss',session:'kadan-boss',panePid:2,t:new Date(0).toISOString()},
+   {kind:'send',role,taskId:'task',by:'boss',t:new Date(0).toISOString()}];
+  await runWatch({floor:{list:()=>[{session,pid:1,alive:true},{session:'kadan-boss',pid:2,alive:true}],
+    read:name=>name!==session?'›\n kimi/k3[1m] max':dialog&&cycle===1?dialog:screen(1)},parents:new Map([[role,'boss'],['boss','@user']]),
    readEntries:()=>[...entries],readCards:()=>[{id:'task',key:'repo/task',role,status:'assigned',workType:'execution'}],readWorks:()=>[],
    record:e=>{records.push(e);entries.push({...e,t:new Date(now).toISOString()});},
-   resume429:(...args)=>resumes.push(args),sendAlert:()=>{},intervalMs:60000,stallN:100,routes:new Map(),superRole:'boss',
-   now:()=>now,spawn:()=>({status:0,stdout:String(process.pid)}),signal:controller.signal,print:()=>{},
+   resume429:(...args)=>resumes.push(args),sendAlert:(to,text)=>told.push([now/60000,to,text]),intervalMs:60000,stallN:100,
+   routes:new Map(),superRole:'boss',now:()=>now,spawn:()=>({status:0,stdout:String(process.pid)}),signal:controller.signal,print:()=>{},
    sleep:async()=>{now+=60000;if(++cycle===8)controller.abort();}});
   const rows=records.filter(e=>e.kind==='rate-limit-retry').map(e=>e.reason??e.action);
   assert.deepEqual([rows,resumes.length],dialog?[['scheduled','no-active-owner'],0]:[['scheduled','attempt'],1],name);
+  // 창이 닫힌 첫 순회(2분)에 멈춘 429 줄이 감독에게 `한도` 경보로 한 번 간다. 재개를 놓쳐도 조용히 멈춰 있지 않는다.
+  if(dialog)assert.deepEqual(told.filter(([,,text])=>/exceeded retry limit/u.test(text)).map(([minute,to])=>[minute,to]),[[2,'boss']],name+JSON.stringify(told));
  }
 });

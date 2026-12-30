@@ -1,5 +1,5 @@
 {
- "_comment": "Claude Code 2.1.358 실제 화면(격리 tmux, 폭 32~120, 2026-12-28). rows는 진행 줄(또는 끝난 턴 줄)과 그 아래 3줄까지의 실측 원문이고, rest는 rows에서 잘린 안내 글의 나머지다. 입력칸은 시험이 붙인다. before는 시계 없는 진행 줄을 읽기 전의 판정이다.",
+ "_comment": "Claude Code 2.1.358 실제 화면(격리 tmux, 폭 32~120, 2026-12-28). rows는 진행 줄(또는 끝난 턴 줄)과 그 아래 3줄까지의 실측 원문이고, rest는 rows에서 잘린 안내 글의 나머지를 다른 폭의 원문으로 이어 적은 재구성이다. 입력칸은 시험이 붙인다. before는 시계 없는 진행 줄을 읽기 전의 판정이다.",
  "screens": [
   {"n":1,"width":32,"expect":"working","clockSec":null,"before":"idle","rows":["· Fixing the login bug in the","  parser…","","────────────────────────────────"]},
   {"n":2,"width":32,"expect":"working","clockSec":null,"before":"idle","rows":["· Fixing the login bug in the …","  parser","","────────────────────────────────"]},
