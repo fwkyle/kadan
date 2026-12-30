@@ -343,7 +343,7 @@ export async function runWatch({
       throw error;
     }
   }}) : null;
-  const queueResume = new QueueResume({record, sendEnter:sendQueueEnter, sleep,
+  const queueResume = new QueueResume({record, sendEnter:sendQueueEnter, sleep, print,
     readScreen: session => { try { return readText(floor.read(session)); } catch { return null; } }});
   const choiceWatch = new ChoiceDialogWatch({record, copy:accountCopy, home:homeNow, now, print,
     sleep:ms=>sleep(ms,signal)});
@@ -816,7 +816,7 @@ export async function runWatch({
           if(current.screenError!=null || unreadableScreen(current.screen))return 'error';
           return queuedInputBanner(current.screen)?.fingerprint===fingerprint;
         // 확인 중 오류는 상태 변경(false)과 다르다: Enter도 기록도 없이 다음 순회에 다시 본다(watch-queue-resume.mjs).
-        } catch { return 'error'; }
+        } catch (error) { return {error: error?.name}; }
       },
     });
     lap('queueResume');

@@ -4,6 +4,7 @@ import {taskIdentity} from './task-identity.mjs';
 import {taskSend} from './ledger-domains.mjs';
 import {activeWaitUntil, expiredWaitUntil} from './wait-until.mjs';
 import {shellQuote} from './mail-instructions.mjs';
+import {isUserActor} from './actors.mjs';
 import {isNotificationHold} from './notification-guard.mjs';
 import {addMiss, resting} from './watch-notice-misses.mjs';
 
@@ -72,11 +73,12 @@ export function assignedSince(card) {
 // 이번 훑기의 후보. 카드·업무만 보고 가린다.
 // 대상: 열린(open) 업무에 연결된 실행 중 assigned + 담당 역할 있음 + 배정 뒤 NOT_SENT_MS 초과.
 // draft·보류·닫힌 업무·닫힌 카드·시각 대기(waitUntil) 중인 업무는 제외. 배정 뒤에 끝난 대기는 끝난 시각부터 센다.
+// 책임 감독이 사용자 행위자(사람 등)인 업무도 제외: 사용자가 직접 연 업무라 대시보드의 발령 상태로 본다(2026-12-30).
 function candidates(cards, works, now) {
   const byKey = new Map(cards.map(c => [c.key, c]));
   const out = [];
   for (const work of works ?? []) {
-    if (work.status !== 'open' || activeWaitUntil(work, now) !== null) continue;
+    if (work.status !== 'open' || isUserActor(work.owner) || activeWaitUntil(work, now) !== null) continue;
     const waited = expiredWaitUntil(work, now) ?? -Infinity;
     for (const link of work.executions ?? []) {
       const card = byKey.get(link.key);

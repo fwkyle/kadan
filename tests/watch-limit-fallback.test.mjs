@@ -187,11 +187,37 @@ test('작업자 안내도 막은 후보를 건너뛰고 그다음 후보를 본�
   assert.match(at(h, s([OPUS, GPT2], [block(OPUS, ['worker-hard'])])), /--fallback 2 /);
   // 폴백 1번으로 뜬 세션: 막힌 2번을 건너뛰고 3번.
   assert.match(at(start('w', GPT2, {roleProfile: 'worker', fallbackIndex: 1}), s([GPT2, OPUS, SONNET], [block(OPUS)])), /--fallback 3 /);
-  // 남은 후보가 모두 막혔거나, 건너뛴 다음 후보가 지금 세션과 같은 모델이면 붙이지 않는다.
+  // 남은 후보가 모두 막혔거나 지금 세션과 같은 모델뿐이면 붙이지 않는다.
   for (const entry of [w, h]) {
     assert.equal(at(entry, s([OPUS], [block(OPUS)])), null);
     assert.equal(at(entry, s([OPUS, GPT2], [block(OPUS), block(GPT2)])), null);
     assert.equal(at(entry, s([OPUS, GPT], [block(OPUS)])), null);
+  }
+});
+
+test('TODO-944 작업자 안내도 지금 세션과 같은 실행기·모델과 명령을 못 읽는 후보를 건너뛰고, 쓸 후보가 없을 때만 붙이지 않는다', () => {
+  const broken = {runner: '없는-실행기', model: 'x', effort: 'high'};
+  const at = (extra, list, blocked = []) => limitFallbackLine({alert: alertOf('w'), ocx: STILL,
+    entries: [start('w', GPT, {roleProfile: 'worker', ...extra})],
+    settings: {...settings({roles: {'worker-hard': GPT}, fallback: {worker: list, 'worker-hard': list}}),
+      blocked: blocked.map(value => ({model: value.model, reason: '시험 차단'}))}});
+  const numberOf = line => line === null ? null : Number(/--fallback (\d+) /.exec(line)[1]);
+  for (const [name, extra] of [['작업자', {}], ['어려운 일 작업자', {difficulty: 'hard'}]]) {
+    for (const [label, list, blocked, want] of [
+      ['차단·현재·다른', [OPUS, GPT, SONNET], [OPUS], 3],
+      ['현재·다른', [GPT, SONNET], [], 2],
+      ['현재·차단·현재·다른', [GPT, OPUS, GPT, SONNET], [OPUS], 4],
+      ['현재(강도만 다름)·다른', [{...GPT, effort: 'low'}, SONNET], [], 2],
+      ['못 읽음·다른', [broken, SONNET], [], 2],
+      ['다른·현재(앞 후보 그대로)', [SONNET, GPT], [], 1],
+      ['현재뿐', [GPT, GPT], [], null],
+      ['차단·현재', [OPUS, GPT], [OPUS], null],
+      ['현재·차단', [GPT, OPUS], [OPUS], null],
+      ['못 읽음뿐', [broken], [], null],
+    ]) assert.equal(numberOf(at(extra, list, blocked)), want, `${name}: ${label}`);
+    // 폴백 번호로 뜬 세션은 그다음 번호부터 본다. 앞 번호로 되돌아가지 않는다.
+    assert.equal(numberOf(at({...extra, fallbackIndex: 1}, [SONNET, GPT, OPUS])), 3, name);
+    assert.equal(numberOf(at({...extra, fallbackIndex: 1}, [SONNET, GPT])), null, name);
   }
 });
 

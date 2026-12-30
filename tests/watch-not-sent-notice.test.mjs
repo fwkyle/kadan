@@ -607,6 +607,32 @@ test('N25: 받는 쪽을 모르는 실행은 한 번만 기록하고, 꺼진 감
   assert.deepEqual([off.entries.length, offState.keys.size], [0, 0]);
 });
 
+test('TODO-1000 책임 감독이 사용자 행위자인 업무는 처음부터 뺀다: 원장 읽기·기록·전송·꺼짐 셈이 모두 0이다', t => {
+  const before = process.env.KADAN_USER_NAMES;
+  process.env.KADAN_USER_NAMES = '시험사용자';
+  t.after(() => { if (before === undefined) delete process.env.KADAN_USER_NAMES; else process.env.KADAN_USER_NAMES = before; });
+  const none = {sent: 0, unknownRecipient: 0, failed: 0, held: 0, offline: 0};
+  const untouchable = new Proxy([], {get() { throw new Error('원장을 읽으면 안 된다'); }});
+  for (const owner of ['사람', '사용자', '@user', '시험사용자']) {
+    const state = notSentState(), works = [work('w1', owner, ['e1'])];
+    const args = {cards: [card('e1')], works, entries: untouchable, state};
+    assert.deepEqual(planNotSentNotices({...args, now: T0 + min(31)}), [], owner);
+    for (const liveSessions of [null, new Set(), new Set([`kadan-${owner}`])]) for (const n of [6, 7, 600]) {
+      assert.deepEqual(runNotSentNotices({...args, now: T0 + min(n), liveSessions,
+        record: () => assert.fail('기록하면 안 됨'), send: () => assert.fail('보내면 안 됨')}), none, owner);
+    }
+    assert.deepEqual([state.seeded, state.keys.size], [false, 0], owner);
+  }
+  // 같은 순회의 다른 업무는 그대로 안내하고, 책임 감독을 모르는 업무도 지금처럼 기록한다.
+  const l = ledger(), sent = [];
+  const out = runNotSentNotices({cards: [card('e1'), card('e2'), card('e3')], entries: [], record: l.record,
+    works: [work('w1', '사람', ['e1']), work('w2', '감독-A', ['e2']), work('w3', '', ['e3'])],
+    now: T0 + min(31), send: (role, text) => sent.push([role, text])});
+  assert.deepEqual([out.sent, out.unknownRecipient, sent.map(([role]) => role)], [1, 1, ['감독-A']]);
+  assert.ok(!sent[0][1].includes('repo/e1'));
+  assert.ok(!l.entries.some(e => e.executionKeys.includes('repo/e1')));
+});
+
 test('N26: 특이 발령 기록이 있는 원장도 발령을 한 번 확인한 실행은 다음 순회에 다시 조회하지 않는다', async t => {
   t.mock.timers.enable({apis: ['Date'], now: T0});
   const f = await realFixture();

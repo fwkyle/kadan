@@ -78,12 +78,13 @@ export function limitFallbackLine({ alert, entries, settings, ocx }) {
         && (!reviewFor || (item.family && item.family !== reviewFor.family))) found = item;
     }
   } else {
-    // 이 자리에서 막은 모델과 강도가 빈 후보를 건너뛴 첫 후보 하나만 본다. 지금 세션과 같은 실행기·모델이면 붙이지 않는다.
-    // 차단·빈 강도는 이미 받은 settings만 보고 거른다(명령을 만드는 pick은 예전처럼 한 번만 부른다).
-    let n = first;
-    while (n <= count && (findBlocked(settings, slot, list[n - 1]?.model) || noEffort(n))) n++;
-    const item = n <= count ? pick(n) : null;
-    if (item && !same(item.got)) found = item;
+    // 이 자리에서 막은 모델, 강도가 빈 후보, 명령을 못 읽는 후보, 지금 세션과 같은 실행기·모델은 건너뛰고 다음 후보를 본다.
+    // 차단·빈 강도는 이미 받은 settings만 보고 먼저 거른다.
+    for (let n = first; n <= count && !found; n++) {
+      if (findBlocked(settings, slot, list[n - 1]?.model) || noEffort(n)) continue;
+      const item = pick(n);
+      if (item && !same(item.got)) found = item;
+    }
   }
   if (!found) return null;
   const command = `cd <선임 작업 폴더> && kadan start <새 이름> --profile ${profile}${hard ? " --difficulty hard" : ""}`
