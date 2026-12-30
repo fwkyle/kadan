@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { currentRottieWindow, planRestore, runRestore } from "../src/restore.mjs";
-import { buildRottieCreateArgv, showRottieWindow } from "../src/floor-tmux.mjs";
+import { buildRottieCreateArgv, openWindow, showRottieWindow } from "../src/floor-tmux.mjs";
 
 const start = (session, extra = {}) => ({ kind: "start", session, role: session.slice(6), cwd: "/w", ...extra });
 
@@ -148,4 +148,66 @@ test('숨김 역할에 붙인 Rottie 탭은 같은 pane 세대의 window 기록�
   assert.equal(currentRottieWindow(entries, 'kadan-a'), null);
   entries.push({kind: 'window', session: 'kadan-a', panePid: '20', rottieTerminalId: 'attached'});
   assert.equal(currentRottieWindow(entries, 'kadan-a').rottieTerminalId, 'attached');
+});
+
+// 창 폴더: 살아 있는 역할에 다른 폴더에서 kadan start를 다시 치면 명령 없는 start가 붙고 폴더는 다시 친 쪽이다.
+const launched = (extra = {}) => start("kadan-a", { cmd: "sleep 120", cwd: "/work", panePid: 10, ...extra });
+const again = (extra = {}) => start("kadan-a", { cwd: "/other", panePid: 10, ...extra });
+const attached = { kind: "window", session: "kadan-a", panePid: "10", rottieTerminalId: "t2" };
+const stopped = { kind: "stop", session: "kadan-a", role: "a" };
+
+// 죽은 탭을 되살리는 길을 끝까지 돌리고, 가짜 로티가 받은 --workspace와 새 창 기록을 돌려준다(실제 로티는 부르지 않는다).
+function restoredWorkspace(entries, pid = "10") {
+  const { items, error } = planRestore({
+    sessions: [{ session: "kadan-a", pid }], entries, show: () => ({ ok: false, code: "ROTTIE_TERMINAL_NOT_FOUND" }),
+  });
+  assert.equal(error, undefined);
+  const calls = [];
+  const records = [];
+  const { failed } = runRestore({
+    items,
+    open: (item) => openWindow(item.session, "darwin", {
+      choice: { kind: "rottie" }, rottieBin: "/fake/rottie", waitForClient: () => true,
+      role: item.role, cwd: item.cwd, panePid: item.pid, idempotencyKey: item.idempotencyKey,
+      spawnFn: (bin, argv) => {
+        calls.push(argv);
+        return { status: 0, stdout: JSON.stringify({ ok: true, result: { terminal: { id: "t-new", pid: 1 } } }) };
+      },
+    }),
+    remove: () => assert.fail("이미 없는 탭은 지우지 않는다"),
+    record: (entry) => records.push(entry),
+    print: () => {},
+  });
+  assert.equal(failed, 0);
+  assert.equal(calls.length, 1);
+  return { workspace: calls[0][calls[0].indexOf("--workspace") + 1], restoredFrom: records[0].restoredFrom };
+}
+
+test("창 폴더: 로티 탭 역할에 다른 폴더에서 start를 다시 쳐도 그 세대를 띄운 폴더로 되살린다", () => {
+  const entries = [launched({ rottieTerminalId: "t1" }), again({ rottieTerminalId: "t1b" })];
+  assert.deepEqual(currentRottieWindow(entries, "kadan-a"), { role: "a", cwd: "/work", rottieTerminalId: "t1b" });
+  assert.deepEqual(restoredWorkspace(entries), { workspace: "/work", restoredFrom: "t1b" });
+});
+
+test("창 폴더: 숨김 시작 → 다른 폴더에서 다시 start → attach 뒤에도 그 세대를 띄운 폴더로 되살린다", () => {
+  const entries = [launched({ window: "hidden" }), again({ window: "hidden" }), attached];
+  assert.deepEqual(currentRottieWindow(entries, "kadan-a"), { role: "a", cwd: "/work", rottieTerminalId: "t2" });
+  assert.deepEqual(restoredWorkspace(entries), { workspace: "/work", restoredFrom: "t2" });
+});
+
+test("창 폴더: stop 뒤 다른 폴더에서 새로 띄운 세대는 새 폴더를 쓴다", () => {
+  const before = [launched({ rottieTerminalId: "t1" }), stopped];
+  const relaunched = [...before, launched({ cwd: "/other", panePid: 11, rottieTerminalId: "t3" })];
+  assert.deepEqual(restoredWorkspace(relaunched, "11"), { workspace: "/other", restoredFrom: "t3" });
+  // 명령을 모르는 새 세대는 PID가 우연히 같아도 끈 세대의 폴더를 빌리지 않는다.
+  const unknownCmd = [...before, again({ rottieTerminalId: "t3" })];
+  assert.equal(currentRottieWindow(unknownCmd, "kadan-a").cwd, "/other");
+});
+
+test("창 폴더: 띄운 기록이 안 보이면 마지막 start의 폴더를 쓰고, 탭·숨김 판정은 마지막 start 그대로다", () => {
+  const tail = [again({ rottieTerminalId: "t1" })];
+  assert.equal(currentRottieWindow(tail, "kadan-a").cwd, "/other");
+  const hiddenAgain = [launched({ rottieTerminalId: "t1" }), again({ window: "hidden" })];
+  assert.equal(currentRottieWindow(hiddenAgain, "kadan-a"), null);
+  assert.equal(currentRottieWindow([...hiddenAgain, { ...attached, panePid: "99" }], "kadan-a"), null);
 });
