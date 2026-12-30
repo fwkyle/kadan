@@ -6,11 +6,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { reparentStartedRole } from "../src/hierarchy-register.mjs";
 import { appendLedger } from "../src/ledger.mjs";
 
 const tmuxOk = spawnSync("tmux", ["-V"]).status === 0;
-const cli = new URL("../src/cli.mjs", import.meta.url).pathname;
+const cli = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
 
 function makeHome(table) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "kadan-reparent-"));

@@ -5,13 +5,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {acquireReviveLock} from '../src/revive.mjs';
 import {pidReused, PID_REUSE_MARGIN_MS} from '../src/pid-alive.mjs';
 
 // revive 잠금은 symlink 하나다: 만들기와 주인 기록이 한 번에 되므로 '주인 없는 잠금' 틈이 없다. 가짜 값만 쓴다.
 // 옛 폴더+pid 구조의 6d(쓰기 전 빼앗김)·6e(다시 읽기 불일치)·6g(어린 빈 폴더)는 그 순서가 더는 없다:
 // 링크가 생기는 순간 주인이 적혀 있다. 같은 목적(되찾기 경쟁에서 둘 다 못 얻음/둘 다 얻음 방지)은 6d·6e로 옮겼다.
-const CHILD = new URL('./helpers/revive-lock-child.mjs', import.meta.url).pathname;
+const CHILD = fileURLToPath(new URL('./helpers/revive-lock-child.mjs', import.meta.url));
 const ROUNDS = Number(process.env.KADAN_LOCK_RACE_ROUNDS ?? 50);
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-lockrace-'));
 const lockOf = home => path.join(home, 'revive.lock2');

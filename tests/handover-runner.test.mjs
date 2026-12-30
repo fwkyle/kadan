@@ -6,6 +6,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { Handover } from '../src/handover.mjs';
 import { HandoverRunner } from '../src/handover-runner.mjs';
 import { guardedSend } from '../src/cli.mjs';
@@ -256,7 +257,7 @@ test('spawn error는 동기 main을 기다리게 하지 않고 실패 파일/통
   assert.equal(result.failureStage,'launch');
   assert.equal(f.notifications.length,1);assert.equal(f.stopped.length,0);
   const file=f.runner.paths(f.s.id).result,before=fs.readFileSync(file);
-  const duplicate=spawnSync(process.execPath,[new URL('../src/handover-runner.mjs',import.meta.url).pathname,f.s.id],
+  const duplicate=spawnSync(process.execPath,[fileURLToPath(new URL('../src/handover-runner.mjs',import.meta.url)),f.s.id],
     {env:{PATH:process.env.PATH,HOME:process.env.HOME,TMPDIR:process.env.TMPDIR,TMUX_TMPDIR:process.env.TMUX_TMPDIR,KADAN_NOTIFY:process.env.KADAN_NOTIFY,KADAN_HOME:f.home,KADAN_SOCKET:path.basename(f.home),KADAN_WINDOW:'none',KADAN_FLOOR:'tmux'},encoding:'utf8'});
   assert.equal(duplicate.status,1);assert.deepEqual(fs.readFileSync(file),before);
 });

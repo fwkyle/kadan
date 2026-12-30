@@ -5,11 +5,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {MailWatch} from '../src/watch-mail.mjs';
 import {MAIL_RULE} from '../src/mail-rule.mjs';
 
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const hasTmux = spawnSync('tmux', ['-V']).status === 0;
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 

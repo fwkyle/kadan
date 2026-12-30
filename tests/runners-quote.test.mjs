@@ -7,13 +7,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {autopilotGuard, guardedReason} from '../src/autopilot-guard.mjs';
 import {blockModel, initSettings} from '../src/runner-settings.mjs';
 import {runnersCommand} from '../src/runners-command.mjs';
 
-const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
-const example = new URL('../skills/kadan-conductor/references/agent-runners.example.json', import.meta.url).pathname;
+const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
+const example = fileURLToPath(new URL('../skills/kadan-conductor/references/agent-runners.example.json', import.meta.url));
 const QUOTE = '실행 모델 설정을 fast 프리셋으로 만들어 줘';
 
 function makeHome({on = true} = {}) {

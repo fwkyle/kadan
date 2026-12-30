@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {PassThrough} from 'node:stream';
 import {spawn, spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {NAME_RETRIES, SOLO_USAGE, cmdSolo, soloMenu} from '../src/commands/solo.mjs';
 import {SESSION_EXISTS, cmdStart, isDuplicateSessionFailure} from '../src/commands/start.mjs';
 import {nextSoloName, soloNameBase} from '../src/solo-name.mjs';
@@ -19,7 +20,7 @@ import {appendLedger, ledgerHome, readLedger} from '../src/ledger.mjs';
 import {floor} from '../src/floor.mjs';
 import {sleepStop} from '../src/lifecycle-tail.mjs';
 
-const cliPath = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cliPath = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const tmp = name => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `ksolo-${name}-`)));
 const git = (cwd, ...args) => {
   const who = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid'];

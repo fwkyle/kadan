@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {createWallServer} from '../src/wall.mjs';
 import {DEFAULT_FAMILIES, readSettings} from '../src/runner-settings.mjs';
 import {exportPreset, MAX_UPLOAD_BYTES} from '../src/runner-export.mjs';
@@ -86,7 +87,7 @@ test('내보내기: CLI export와 같은 내용(createdAt만 다름), 읽기만 
     assert.equal(res.status, 200);
     const {result} = await res.json();
     assert.equal(result.filename, 'kadan-preset-A.json');
-    const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+    const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
     const out = spawnSync(process.execPath, [cli, 'runners', 'export', 'A'], {env: {...process.env, KADAN_HOME: home}, encoding: 'utf8'});
     assert.equal(out.status, 0, out.stderr);
     const strip = ({createdAt, ...rest}) => rest;

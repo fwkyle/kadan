@@ -9,12 +9,13 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
 import {once} from 'node:events';
+import {fileURLToPath} from 'node:url';
 import {attachHuman} from './helpers/human-client.mjs';
 import {ownership, sweepRun} from './helpers/run-sweep.mjs';
 
 delete process.env.TMUX;
 delete process.env.TMUX_PANE;
-const runner = new URL('./run.mjs', import.meta.url).pathname;
+const runner = fileURLToPath(new URL('./run.mjs', import.meta.url));
 const humanClient = new URL('./helpers/human-client.mjs', import.meta.url).href;
 const has = (cmd, flag) => spawnSync(cmd, [flag]).status === 0;
 const skip = !has('tmux', '-V') || !has('python3', '--version')

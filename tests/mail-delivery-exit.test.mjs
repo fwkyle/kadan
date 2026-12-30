@@ -5,13 +5,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {appendLedger} from '../src/ledger.mjs';
 import {
   MAIL_DELIVERY_EXIT_ENV, MAIL_EXIT_NOT_SENT, MAIL_EXIT_SENT, MAIL_EXIT_UNKNOWN, mailFailureExitCode, mailDeliveryOf,
 } from '../src/mail-delivery-exit.mjs';
 import {sendAutopilotMail} from '../src/autopilot.mjs';
 
-const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
+const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const ON = {[MAIL_DELIVERY_EXIT_ENV]: '1'};
 
 test('mailFailureExitCode: 켠 쪽만 not-sent=3·sent=4·unknown=5, 표시 없는 실패는 전송 전이면 3·뒤면 5, 켜지 않은 호출자는 예전 그대로', () => {

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {readStream} from '../src/storage.mjs';
 import {WorkStore} from '../src/work-store.mjs';
@@ -313,7 +314,7 @@ test('(5b) 진행 알림은 실제 게시 정책을 지나 새 글로 나가고,
   resetDiscordBlock();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-autopilot-full-hook-'));
   const logFile = path.join(dir, 'requests.jsonl');
-  const helper = new URL('./helpers/fake-webhook.mjs', import.meta.url).pathname;
+  const helper = fileURLToPath(new URL('./helpers/fake-webhook.mjs', import.meta.url));
   const child = spawn(process.execPath, [helper, logFile, JSON.stringify([{status: 200, body: {id: 'D1', channel_id: 'C1'}}])], {stdio: ['ignore', 'pipe', 'inherit']});
   try {
     const port = await new Promise(resolve => child.stdout.once('data', d => resolve(Number(String(d).match(/PORT (\d+)/)[1]))));
@@ -572,7 +573,7 @@ test('R2-F1 평소 결정(--reversible·선언 없음)은 기준과 같고, CLI 
   const plain = w.request({reversible: undefined, question: '표시 없는 질문입니다'});
   assert.equal('reversible' in plain || 'notProhibited' in plain, false);
   const { spawnSync } = await import('node:child_process');
-  const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
   const env = {...process.env, KADAN_HOME: w.home, KADAN_NOTIFY: 'off', KADAN_ROLE: SUPER};
   const run = extra => spawnSync(process.execPath, [cli, 'decision', 'request', '--chat', '--work', 'a/w1', '--question', '이 순서로 갈까요?', '--option', '예', '--option', '아니오', '--recommend', '예', '--reason', '- 확인 경로 없음: 시험', '--reversible', '브랜치를 지운다', ...extra], {env, encoding: 'utf8'});
   const refused = run([]);

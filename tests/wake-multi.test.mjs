@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {reopenRole} from '../src/reopen.mjs';
 import {wakeRoles, wakeOne, wakeOrder, wakeExitCode, tabReason, reopenDeps} from '../src/commands/reopen.mjs';
 import {startDigest, recoveryLockPath} from '../src/secretary-resume.mjs';
@@ -472,7 +473,7 @@ test('[T7] 실제 의존성: 탭을 열기 직전 연결 확인이 실패하면 
 });
 
 // 실제 CLI(세션을 만들지 않는 갈래만): stdout이 JSON 한 덩어리인지와 종료 코드.
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const kadan = (args, env = {}) => spawnSync(process.execPath, [cli, ...args], {encoding: 'utf8',
   env: {...process.env, KADAN_WINDOW: 'none', KADAN_FLOOR: 'tmux', KADAN_ROLE: '',
     KADAN_SOCKET: `wake-multi-${process.pid}`, ...env}});

@@ -5,11 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
 import {createDatabase,writeStorageMarker} from '../src/storage.mjs';
 import {readLedger,readMailBody} from '../src/ledger.mjs';
 import {sendTmux} from '../src/floor-tmux.mjs';
 
-const cli=new URL('../src/cli.mjs',import.meta.url).pathname;
+const cli=fileURLToPath(new URL('../src/cli.mjs',import.meta.url));
 test('격리 실제 tmux: 정상 CLI·복사모드·사용자 미제출 입력·paste 뒤 경합',()=>{
  const home=fs.mkdtempSync(path.join(os.tmpdir(),'scm-test-cli-'));
  createDatabase(home);writeStorageMarker(home,'sqlite');

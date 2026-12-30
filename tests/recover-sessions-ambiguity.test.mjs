@@ -6,10 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {DatabaseSync} from 'node:sqlite';
+import {fileURLToPath} from 'node:url';
 
 const id = '00000000-0000-4000-8000-000000000001';
 const otherId = '00000000-0000-4000-8000-000000000002';
-const script = new URL('../scripts/recover-sessions.mjs', import.meta.url).pathname;
+const script = fileURLToPath(new URL('../scripts/recover-sessions.mjs', import.meta.url));
 const options = '--model fixture-model -c \'model_reasoning_effort="high"\' ' +
   '--dangerously-bypass-approvals-and-sandbox';
 

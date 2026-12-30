@@ -6,13 +6,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {
   addPreset, blockModel, initSettings, launchForFallback, readSettings, setRole, setRunnerModel,
 } from '../src/runner-settings.mjs';
 import {exportPreset, importPreset} from '../src/runner-export.mjs';
 import {runnersCommand} from '../src/runners-command.mjs';
 
-const example = new URL('../skills/kadan-conductor/references/agent-runners.example.json', import.meta.url).pathname;
+const example = fileURLToPath(new URL('../skills/kadan-conductor/references/agent-runners.example.json', import.meta.url));
 const levels = names => names.map(effort => ({effort}));
 const readCodexModels = () => ({models: [
   {slug: 'fake-model-1', visibility: 'list', default_reasoning_level: 'medium', supported_reasoning_levels: levels(['low', 'medium', 'high'])},

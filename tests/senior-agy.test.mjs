@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {execFileSync, spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {SESSION_TIMING, askSeat, keepSeat, killOwn, listSeniorSessions, openSeats, passGate, readRecord, seniorSocket,
   seniorTmux} from '../src/senior-session.mjs';
 import {AGY_WORKDIR, agyArgv, agyAskLine, askSeatAgy, prepareAgyWorkdir} from '../src/senior-agy.mjs';
@@ -14,7 +15,7 @@ import {markerOf, markerParts} from '../src/senior-screen.mjs';
 
 // 시니어 agy 대화창 갈래(설계 2026-11-18 v2.1): 진짜 agy 없이 가짜 대화창 화면(tests/helpers/fake-agy-tui.mjs)을 격리 소켓에 띄운다.
 // 모델·네트워크·사용자 agy 설정·운영 tmux·로티는 쓰지 않는다. 가짜 화면의 신뢰 목록은 시험 폴더의 파일이다.
-const FAKE = new URL('./helpers/fake-agy-tui.mjs', import.meta.url).pathname;
+const FAKE = fileURLToPath(new URL('./helpers/fake-agy-tui.mjs', import.meta.url));
 const REAL_TMUX = spawnSync('which', ['tmux'], {encoding: 'utf8'}).stdout.trim();
 const skip = !REAL_TMUX;
 const TIMING = {...SESSION_TIMING, pollMs: 100, settleMs: 50, startupMs: 30_000, submitGraceMs: 4000, keyGapS: '0.3'};

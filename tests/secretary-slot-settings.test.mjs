@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {createWallServer} from '../src/wall.mjs';
 import {DEFAULT_FAMILIES, OPTIONAL_ROLES, PROFILE_ROLES, SETTINGS_ROLES, launchFor, readSettings, secretaryRunnerProblem,
   secretaryRunners} from '../src/runner-settings.mjs';
@@ -18,7 +19,7 @@ import {replaceModelOptions} from '../src/codex-option-merge.mjs';
 import {readLedger} from '../src/ledger.mjs';
 import {TABLE} from './helpers/runner-table.mjs';
 
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const SOL = {runner: 'codex', model: 'gpt-6-sol', effort: 'medium'};
 
 function makeHome() {

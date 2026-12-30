@@ -9,6 +9,7 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { Handover } from '../src/handover.mjs';
 import { HandoverRunner } from '../src/handover-runner.mjs';
 import { openTaskIds, effectiveWorkOwnership } from '../src/handover-state.mjs';
@@ -354,7 +355,7 @@ test('소비처: 인계보다 먼저 시작한 후임의 자기 우편·발령·
 test('실제 CLI(표 1·5·7·8): 떠 있는 슈퍼감독 후임으로 인계하면 후임 pane은 그대로이고 선임만 꺼진다',
   { skip: spawnSync('tmux', ['-V']).status !== 0, timeout: 60000 }, () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-handover-existing-cli-'));
-  const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
   const env = { ...process.env, KADAN_HOME: home, KADAN_SOCKET: path.basename(home), KADAN_WINDOW: 'none', KADAN_FLOOR: 'tmux' };
   const call = (args, role = '비서') => spawnSync(process.execPath, [cli, ...args],
     { env: { ...env, KADAN_ROLE: role }, cwd: os.tmpdir(), encoding: 'utf8' });
@@ -421,7 +422,7 @@ const MALFORMED = {
 test('실제 CLI(표 2): --existing이 반복되거나 값이 붙으면 사용법 오류로 거절하고 없는 후임을 띄우지 않는다',
   { skip: spawnSync('tmux', ['-V']).status !== 0, timeout: 60000 }, () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-handover-existing-flag-'));
-  const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
   const env = { ...process.env, KADAN_HOME: home, KADAN_SOCKET: path.basename(home), KADAN_WINDOW: 'none', KADAN_FLOOR: 'tmux', KADAN_ROLE: '비서' };
   const call = args => spawnSync(process.execPath, [cli, ...args], { env, cwd: os.tmpdir(), encoding: 'utf8' });
   const tmux = args => spawnSync('tmux', ['-L', env.KADAN_SOCKET, ...args], { encoding: 'utf8' });

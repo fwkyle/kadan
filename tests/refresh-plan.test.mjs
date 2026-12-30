@@ -10,6 +10,7 @@ import {isSupervisorActor} from '../src/actors.mjs';
 import {readSettings} from '../src/runner-settings.mjs';
 import {createHandoverRunner, handoverStartArgs} from '../src/commands/handover.mjs';
 import {spawn, spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {COMMANDS, LEGACY_ALIASES, WINDOW_NOTICE_COMMANDS} from '../src/cli.mjs';
 import {appendLedger} from '../src/ledger.mjs';
 import {watchProcessName} from '../src/watch-system.mjs';
@@ -219,7 +220,7 @@ test('CLI: refresh는 정식 최상위 명령, swap·handover는 그대로', () 
 });
 
 // ---- 실물 CLI(격리 홈·가짜 레포·창 없음). 인계는 시작하지 않는다 ----
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 function sandbox() {
   const base = tmp();
   const repo = path.join(base, 'sample-repo');

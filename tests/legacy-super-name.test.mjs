@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {planSuper} from '../src/commands/super.mjs';
 import {planTake} from '../src/take-plan.mjs';
 import {canonicalRoleName} from '../src/cli-basics.mjs';
@@ -49,7 +50,7 @@ test('super: 이름이 다른 폴더(qa-app)는 옛 qa.app의 이름을 물려�
 });
 
 // ---- 실제 CLI + 격리 tmux ----
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const ID = '0197aaaa-1111-4222-8333-444455556666';
 const wait = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const until = (check, what) => { for (let i = 0; i < 400 && !check(); i++) wait(50); assert.ok(check(), `기다렸지만 되지 않음: ${what}`); };

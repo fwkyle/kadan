@@ -7,10 +7,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {appendLedger, readLedger, readMailBody} from '../src/ledger.mjs';
 import {stdinBodyConflict, stdinOffset} from '../src/stdin-body.mjs';
 
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const hasTmux = spawnSync('tmux', ['-V']).status === 0;
 const REJECT = /본문이 두 곳에 있다/;
 const HINT = /<\/dev\/null/;

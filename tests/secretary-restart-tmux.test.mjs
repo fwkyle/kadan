@@ -6,11 +6,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {ledgerHome, appendLedger, readLedger} from '../src/ledger.mjs';
 import {tmuxFloor, tmux} from '../src/floor-tmux.mjs';
 import {DEFAULT_FAMILIES} from '../src/runner-settings.mjs';
 
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const skip = spawnSync('tmux', ['-V']).status !== 0;
 const SESSION = 'kadan-비서';
 // 가짜 실행기는 부모(창 안 프로세스)가 사라지면 스스로 끝난다(창을 끄는 쪽이 못 끄면 고아로 남는다).

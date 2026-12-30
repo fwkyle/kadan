@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {ADOPT_USAGE} from '../src/adopt.mjs';
 import {CONDUCTOR_USAGE, cmdConductor, planConductor} from '../src/commands/conductor.mjs';
 import {SESSION_EXISTS} from '../src/commands/start.mjs';
@@ -146,7 +147,7 @@ test('배선: 잘못된 인자·옵션은 원장을 읽기 전에 사용법과 �
 });
 
 // ---- 실제 CLI + 격리 tmux(-L 소켓, TMUX 제거, 창 none, 알림 off) ----
-const CLI = new URL('../src/cli.mjs', import.meta.url).pathname;
+const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const skip = spawnSync('tmux', ['-V']).status !== 0;
 
 function rig(t, name, {parents = null} = {}) {

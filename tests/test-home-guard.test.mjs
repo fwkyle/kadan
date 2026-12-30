@@ -5,9 +5,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {assertTestHome,underTest} from '../src/test-home-guard.mjs';
 
-const src = new URL('../src/', import.meta.url).pathname;
+const src = fileURLToPath(new URL('../src/', import.meta.url));
 const CLI = '/home/u/Dev/kadan/src/cli.mjs'; // 운영 주 스크립트(process.argv[1]) 모양
 
 // 저장 관문을 지나는 쓰기 5가지를 해 보고 이름별 결과를 한 줄 JSON으로 찍는 스크립트.

@@ -9,6 +9,7 @@ import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {Readable} from 'node:stream';
 import {setTimeout as sleep} from 'node:timers/promises';
+import {fileURLToPath} from 'node:url';
 import {stopChild} from './helpers/child-cleanup.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {createCenterHandler} from '../src/center-wall.mjs';
@@ -17,7 +18,7 @@ import {readThreads} from '../src/notify-threads.mjs';
 import {NOTIFY_LOG_FILE} from '../src/user-notify.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 
-const helper = new URL('./helpers/fake-forum-bot.mjs', import.meta.url).pathname;
+const helper = fileURLToPath(new URL('./helpers/fake-forum-bot.mjs', import.meta.url));
 const BOT_TOKEN = 'FAKE-BOT-TOKEN-zz99', HOOK_TOKEN = 'HOOKTOKEN', WORK = 'kadan/work-x';
 const savedEnv = {...process.env}, children = [], servers = [];
 afterEach(async () => {

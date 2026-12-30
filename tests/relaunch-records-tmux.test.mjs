@@ -6,13 +6,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {ledgerHome, readLedger} from '../src/ledger.mjs';
 import {tmuxFloor, tmux} from '../src/floor-tmux.mjs';
 import {startDigest} from '../src/secretary-resume.mjs';
 import {settingsWith} from './helpers/runner-table.mjs';
 import {relaunchRecord} from './helpers/relaunch-record.mjs';
 
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const skip = spawnSync('tmux', ['-V']).status !== 0;
 const ID = '0197aaaa-1111-4222-8333-444455556666';
 // 가짜 실행기는 부모(창 안 프로세스)가 사라지면 스스로 끝난다.

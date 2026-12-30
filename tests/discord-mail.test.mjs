@@ -7,6 +7,7 @@ import path from 'node:path';
 import net from 'node:net';
 import {spawnSync} from 'node:child_process';
 import {performance} from 'node:perf_hooks';
+import {fileURLToPath} from 'node:url';
 import {createDatabase, writeStorageMarker, transaction, appendRow} from '../src/storage.mjs';
 import {findMailBySourceKey} from '../src/ledger.mjs';
 import {startFakeDiscord, FAKE} from './helpers/fake-discord-api.mjs';
@@ -204,7 +205,7 @@ test('8 격리 tmux: kadan up이 비밀값 있을 때만 다리 세션 1개를 �
   const botFile = path.join(home, 'bot.env'), hookFile = path.join(home, 'hook.env');
   const env = {...process.env, KADAN_HOME: home, KADAN_SOCKET: socket, KADAN_FLOOR: 'tmux', KADAN_WINDOW: 'none', KADAN_NOTIFY: 'off', KADAN_DISCORD_API_BASE: fake.base};
   delete env.KADAN_SECRET_DISCORD_BOT_FILE; delete env.KADAN_SECRET_DISCORD_FILE;
-  const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
   const up = () => spawnSync(process.execPath, [cli, 'up', '--cmd', 'sh', '--port', String(port), '--hidden', '--no-prompt'], {env, encoding: 'utf8', timeout: 60000});
   const sessions = () => spawnSync('tmux', ['-u', '-L', socket, 'list-sessions', '-F', '#{session_name}'], {encoding: 'utf8'}).stdout.split('\n').filter(s => s === 'kadan-디코');
   try {
@@ -273,7 +274,7 @@ test('10 격리 tmux: kadan-디코에 stdout 받기가 살아 있으면 up이 �
   fs.writeFileSync(hookFile, `DISCORD_USER_ID=${FAKE.userId}\nDISCORD_WEBHOOK_URL_SECRETARY=https://discord.com/api/webhooks/${FAKE.hookId}/${FAKE.hookToken}\n`, {mode: 0o600});
   const env = {...process.env, KADAN_HOME: home, KADAN_SOCKET: socket, KADAN_FLOOR: 'tmux', KADAN_WINDOW: 'none', KADAN_NOTIFY: 'off',
     KADAN_DISCORD_API_BASE: fake.base, KADAN_SECRET_DISCORD_BOT_FILE: botFile, KADAN_SECRET_DISCORD_FILE: hookFile};
-  const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
   const tm = (...a) => spawnSync('tmux', ['-u', '-L', socket, ...a], {encoding: 'utf8'});
   const up = () => spawnSync(process.execPath, [cli, 'up', '--cmd', 'sh', '--port', String(port), '--hidden', '--no-prompt'], {env, encoding: 'utf8', timeout: 60000});
   try {

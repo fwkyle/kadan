@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {ADOPT_PROFILES, ADOPT_USAGE, TAKE_PROFILES, runAdopt, soloAdoptPrompt} from '../src/adopt.mjs';
 import {acceptTransfer, prepareTransfer, transferStatus} from '../src/adopt-transfer.mjs';
 import {notifyAdoption} from '../src/adopt-notice.mjs';
@@ -215,7 +216,7 @@ test('비서 확인 요청은 자유 세션을 새 감독이라고 부르지 않
 });
 
 // ---- 실물 CLI ----
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const wait = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const A = '0197aaaa-1111-4222-8333-444455556666', B = '0197bbbb-1111-4222-8333-444455556666';
 

@@ -5,10 +5,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {blockModel, editFallback, initSettings, launchForFallback, parseFallbackSpec, readSettings, setFallback, setFavorites, setRole, setRunnerModel, watchJudgeChain, WATCH_MAX_ATTEMPTS} from '../src/runner-settings.mjs';
 import {readLedger} from '../src/ledger.mjs';
 
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const codexModels = [
   {slug:'xai/grok-4.7-build-fast', supported_reasoning_levels:['low','medium','high','xhigh'].map(effort=>({effort}))},
   {slug:'gpt-6-sol', supported_reasoning_levels:['low','medium','high'].map(effort=>({effort}))},

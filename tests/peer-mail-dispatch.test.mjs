@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {appendLedger, readLedger, readTaskLedger} from '../src/ledger.mjs';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {CardStore} from '../src/card-store.mjs';
@@ -37,7 +38,7 @@ for (const backend of ['sqlite']) {
     const tasks = readTaskLedger(home);
     const scope = () => [...buildWatchScope(store.list(), readLedger(home)).sessions];
     assert.deepEqual(scope(), []);
-    const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+    const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
     const call = (...args) => spawnSync(process.execPath, [cli, ...args], {
       env: {...process.env, KADAN_HOME: home, KADAN_ROLE: 'r-super', KADAN_FLOOR: 'herdr',
         KADAN_HERDR_SOCKET: path.join(home, 'nonexistent.sock'), KADAN_NOTIFY: 'off'},

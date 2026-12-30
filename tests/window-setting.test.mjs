@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {
   adoptMachineWindow, describeWindowSetting, effectiveWindow, readWindowSetting,
   setWindowSetting, unsetWindowSetting, windowSettingPath,
@@ -14,7 +15,7 @@ import {runnersData} from '../src/dashboard/settings.mjs';
 
 const home = () => fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-window-setting-'));
 const BIN = '/apps/Rottie/Contents/MacOS/rottie';
-const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 // TMPDIR·TMUX_TMPDIR도 넘긴다: 빠지면 자식 CLI가 기본 tmux 폴더를 써서 시험의 tmux 조회와 소켓이 갈린다.
 // KADAN_ALT_CHECK_MS(화면 대기 끔)·KADAN_NOTIFY(알림 끔)만 더 넘긴다: 빠지면 start마다 기본 2초를 기다린다.
 // KADAN_WINDOW·KADAN_SOCKET은 이 시험이 정한 값만 쓰므로 부모 env에서 상속하지 않는다.

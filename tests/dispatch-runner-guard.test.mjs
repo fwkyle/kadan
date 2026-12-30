@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {readLedger} from '../src/ledger.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {WorkStore} from '../src/work-store.mjs';
@@ -15,7 +16,7 @@ import {withStopHook,writeClaudeSettings} from '../src/stop-hook-settings.mjs';
 // 2026-09-29: 작업자·검수자 기본값이 바뀐 뒤에도 옛 실행기·모델로 떠 있던 세션에 새 카드가 갔다(9/23, 9/29).
 // 카드 발령(guardedSend의 taskId 경로)은 세션의 실제 실행 명령과 그 역할 프로필의 지금 기본값을 대조한다.
 // 실행기·모델 다름=거절, 강도·실행 인자만 다름=경고, --allow-old-runner "<이유>"=예외 통과.
-const cli=new URL('../src/cli.mjs',import.meta.url).pathname;
+const cli=fileURLToPath(new URL('../src/cli.mjs',import.meta.url));
 const pause=ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms);
 const hasTmux=spawnSync('tmux',['-V']).status===0;
 const rally={rallyId:'rally',rallyTitle:'묶음',rallyRound:'1',rallyStep:'implementation'};

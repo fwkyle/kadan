@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {createDatabase,writeStorageMarker} from '../src/storage.mjs';
 import {appendLedger,readLedger,readMailBody} from '../src/ledger.mjs';
 import {digest,findDoneMarkers,extractCardPath,collectCardFiles,buildTree} from '../src/cli.mjs';
@@ -13,7 +14,7 @@ import {ROLE_PROFILES} from '../src/role-instructions.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {assessMissingStartReports} from '../src/watch-start-report.mjs';
 
-const cli=new URL('../src/cli.mjs',import.meta.url).pathname;
+const cli=fileURLToPath(new URL('../src/cli.mjs',import.meta.url));
 const quote=s=>"'"+s.replaceAll("'","'\\''")+"'";
 const pause=()=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10);
 

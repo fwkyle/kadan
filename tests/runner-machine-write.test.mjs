@@ -7,6 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {RUNNER_SLOTS_LEVEL} from '../src/runner-slots.mjs';
 import {captureRuntimeVersion} from '../src/runtime-version.mjs';
 import {MACHINE, c, homeWith, machineShaped, opsShaped} from './helpers/runner-slots-fixture.mjs';
@@ -72,7 +73,7 @@ test('F2 machine 있는 파일: 다섯 자리에 --preset을 붙이면 거절하
 });
 
 test('F2·F3 실제 CLI: machine 있는 파일에서 runners set·fallback watch는 machine에 쓰고, --preset을 붙이면 종료 코드 1과 거절 글이다', () => {
-  const cli = new URL('../src/cli.mjs', import.meta.url).pathname;
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
   const home = machineHome(), before = presetsText(home);
   const run = (...args) => spawnSync(process.execPath, [cli, 'runners', ...args, '--revision', String(fileJson(home).revision), '--reason', '시험'],
     {env: {...process.env, KADAN_HOME: home, KADAN_ROLE: ''}, encoding: 'utf8', timeout: 20000});

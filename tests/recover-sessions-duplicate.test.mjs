@@ -7,8 +7,9 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {DatabaseSync} from 'node:sqlite';
+import {fileURLToPath} from 'node:url';
 
-const script = new URL('../scripts/recover-sessions.mjs', import.meta.url).pathname;
+const script = fileURLToPath(new URL('../scripts/recover-sessions.mjs', import.meta.url));
 const ID = '00000000-0000-4000-8000-000000000001', OTHER = '00000000-0000-4000-8000-000000000002';
 const NEW = 'codex --model fixture-model', RESUME = `codex resume ${ID} --model fixture-model`;
 
