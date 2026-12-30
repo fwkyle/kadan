@@ -61,7 +61,7 @@ export function useResource<T>(path: string, options: UseOptions = {}) {
   return { ...snapshot, refresh: resource.refresh };
 }
 // 화면을 그리기 전에 조회를 먼저 보낸다. 서버는 요청을 온 순서대로 하나씩 처리하므로, 가벼운 조회(session·runners)를
-// 무거운 조회(summary·autopilot/repos)보다 앞에 세우려는 것이다. 나중에 같은 주소를 구독하면 이 조회를 그대로 이어 쓴다.
+// 무거운 조회(summary)보다 앞에 세우려는 것이다. 나중에 같은 주소를 구독하면 이 조회를 그대로 이어 쓴다.
 // 옵션은 그 주소의 useResource와 같게 준다(먼저 만든 쪽의 옵션이 쓰인다).
 export function prime(path: string, options: UseOptions = {}) {
   void resourceFor(path, options).refresh();

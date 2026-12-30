@@ -113,7 +113,7 @@ export default function Status({url}: {url: URL}) {
   const repo = url.searchParams.get("repo") || null;
   const resource = useStatus<StatusData>(repo), data = resource.data;
   const autopilotRes = useAutopilotRepos();
-  // '새로 읽기'는 현황을 다 읽은 뒤에 저장소별 정책을 읽는다. 서버는 한 번에 하나씩 처리해서, 함께 보내면 현황이 정책만큼(1~2.7초) 늦는다.
+  // '새로 읽기'는 현황을 다 읽은 뒤에 저장소별 정책을 읽는다.
   // 현황의 다시 읽기가 서버에 남은 응답을 이미 비우므로 정책은 보통 조회로 새 값을 받는다(강제로 읽으면 방금 만든 수집까지 버린다).
   const rereadAll = (force?: boolean) => void resource.refresh(force).then(() => autopilotRes.refresh());
   const skin = useSkin(), [flowMore, setFlowMore] = useState(false);
