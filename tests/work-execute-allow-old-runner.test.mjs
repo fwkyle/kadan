@@ -19,6 +19,8 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const cli = path.join(root, 'src/cli.mjs');
 const hasTmux = spawnSync('tmux', ['-V']).status === 0;
 const KEY = 'repo-a/work-allow';
+// --dispatch 없이 --assign만 비었을 때의 문구(KDN-TODO-069). 쓰지 않은 --dispatch를 가리키지 않는다.
+const ASSIGN_ONLY = /--assign에는 역할 이름이 필요하다\(실행은 만들지 않았다\): --assign <역할>/;
 
 const RUNNERS = {
   claude: {spawn: 'claude --model {model} --effort {effort} --dangerously-skip-permissions'},
@@ -161,7 +163,7 @@ test('workCommand: --dispatch·--assign 누락/빈 값/값 없음과 빈 예외 
   for (const badAssignOnly of ['', '   ', true, ['a', 'b']]) {
     assert.throws(
       () => workCommand(['execute', KEY], {...base, assign: badAssignOnly}, ctx),
-      err => err?.exitCode === 2 && /--dispatch는 --assign <역할>과 함께 쓴다/.test(err.message),
+      err => err?.exitCode === 2 && ASSIGN_ONLY.test(err.message) && !/--dispatch/.test(err.message),
       String(badAssignOnly),
     );
   }
@@ -330,7 +332,11 @@ test('실제 CLI+격리 tmux: work execute --allow-old-runner 통과·거절 및
       );
       assert.equal(res.status, 2, `${extra.join(' ')}: ${res.stdout}${res.stderr}`);
       assert.equal(res.stdout, '');
-      assert.match(res.stderr, /--dispatch는 --assign <역할>과 함께 쓴다/);
+      if (extra.includes('--dispatch')) assert.match(res.stderr, /--dispatch는 --assign <역할>과 함께 쓴다/);
+      else {
+        assert.match(res.stderr, ASSIGN_ONLY);
+        assert.doesNotMatch(res.stderr, /--dispatch/);
+      }
     }
 
     assert.equal(new WorkStore(home).get(KEY).revision, beforeRev);
@@ -430,6 +436,31 @@ test('실제 CLI+격리 tmux: work execute --allow-old-runner 통과·거절 및
     const redone = spawnSync('sh', ['-c', redo], {env, cwd: os.tmpdir(), encoding: 'utf8', timeout: 15000});
     assert.equal(redone.status, 0, redone.stderr);
     assert.deepEqual([rows('plan'), rows('send')], [1, 1]);
+
+    // KDN-TODO-124: 배정 저장이 실패하면 초안으로 남고, 안내한 한 줄(배정 → plan → 전송)을 그대로 치면 전달까지 끝난다.
+    const block = openDatabase(home);
+    block.exec(`CREATE TRIGGER fail_assign BEFORE INSERT ON events WHEN NEW.stream LIKE 'cards/%'
+      AND json_extract(NEW.payload,'$.status')='assigned' BEGIN SELECT RAISE(ABORT, '가짜 배정 실패'); END`);
+    const before124 = new Set(new CardStore(home).list().map(c => c.key));
+    const unassigned = call(
+      'work', 'execute', KEY, '--revision', String(new WorkStore(home).get(KEY).revision), '--phase', 'review',
+      '--round', '4', '--title', '검수 4라운드', '--body-file', bodyFile, '--note', '배정 실패',
+      '--assign', 'rev-alt', '--dispatch', '검수 지시', '--allow-old-runner', '의도한 자리',
+    );
+    block.exec('DROP TRIGGER fail_assign');
+    block.close();
+    assert.notEqual(unassigned.status, 0);
+    const draft = new CardStore(home).list().find(c => !before124.has(c.key));
+    const rows124 = kind => readLedger(home).filter(e => e.kind === kind && e.executionKey === draft.key).length;
+    assert.deepEqual([draft.status, rows124('plan'), rows124('send')], ['draft', 0, 0]);
+    const resume = unassigned.stderr.trimEnd().split('\n').at(-1);
+    assert.ok(resume.startsWith(`오류: 배정 안 됨 — 카드 ${draft.key}는 초안(draft)으로 남음(rev-alt 일을 받지 못함). 이어가기: `), resume);
+    const resumeLine = resume.split('이어가기: ')[1].replace('"<이유>"', "'의도한 자리'").replace("'<지시>'", "'검수 지시'")
+      .replaceAll('kadan ', `'${process.execPath}' '${cli}' `);
+    const resumed = spawnSync('bash', ['-c', resumeLine], {env, cwd: os.tmpdir(), encoding: 'utf8', timeout: 15000});
+    assert.equal(resumed.status, 0, resumed.stderr);
+    assert.equal(new CardStore(home).get(draft.key).status, 'assigned');
+    assert.deepEqual([rows124('plan'), rows124('send')], [1, 1]);
   } finally {
     for (const s of started) tmux('kill-session', '-t', s);
   }

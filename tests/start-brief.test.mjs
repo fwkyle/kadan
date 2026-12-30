@@ -302,6 +302,28 @@ test('보류 재시도: 슈퍼감독은 2분 보호가 지나기 전에는 보�
   assert.equal(c.at(), 120_000, '2분이 지난 뒤에야 다시 보냈다');
 });
 
+test('KDN-TODO-557: 대기 상한을 120초 아래로 줄이면 슈퍼감독 첫 안내는 늦는 것이 아니라 아예 가지 않는다', () => {
+  for (const [budget, sends] of [[undefined, 2], [115_000, 1]]) {
+    const c = clock(), s = holdThen(1);
+    const floor = {assertHumanIdle: (_s, {humanIdleMs}) => { if (c.at() < humanIdleMs) throw held(); }};
+    const run = () => sendBriefWithHoldRetry({send: s.send, session: 'x', floor, roleProfile: 'super', isCurrent: () => true,
+      now: c.now, sleep: c.sleep, retryBudgetMs: budget});
+    if (sends === 2) assert.equal(run().mailId, 'm'); else assert.throws(run, e => e.code === 'KADAN_HUMAN_ACTIVE');
+    assert.equal(s.calls.length, sends, `상한 ${budget ?? '기본'}`);
+  }
+});
+
+test('KDN-TODO-557: 보류 안내는 부른 쪽 시간 제한과 끊겼을 때 할 일을 기다리기 전에 알린다', () => {
+  for (const [profile, seconds] of [['super', 125], ['worker', 35]]) {
+    const c = clock(), s = holdThen(1), warns = [];
+    const floor = {assertHumanIdle: (_s, {humanIdleMs}) => { if (c.at() < humanIdleMs) throw held(); }};
+    sendBriefWithHoldRetry({send: s.send, session: 'x', floor, roleProfile: profile, isCurrent: () => true, now: c.now,
+      sleep: ms => { assert.equal(warns.length, 1, '기다리기 전에 알린다'); c.sleep(ms); }, warn: line => warns.push(line)});
+    assert.match(warns[0], new RegExp(`최대 ${seconds}초`));
+    assert.match(warns[0], /부른 쪽 시간 제한.*끊기면 전송 전에 멈춘 것이 확인될 때만 kadan send.*불명확하면 다시 보내지 않는다/);
+  }
+});
+
 test('보류 재시도: 다시 보내지 않는 오류 — 본문이 붙었을 수 있음(unknown·Enter 보류)과 보류 외 코드', () => {
   const cases = [held({delivery: 'unknown'}), held({delivery: 'unknown', enterWithheld: true}), held({enterWithheld: true}), held({delivery: undefined}),
     ...['KADAN_HUMAN_ACTIVITY_UNKNOWN', 'KADAN_TRUST_PROMPT', 'KADAN_QUESTION_DIALOG', 'KADAN_PANE_IN_MODE', 'KADAN_PID_MISMATCH']

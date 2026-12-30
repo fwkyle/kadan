@@ -103,18 +103,27 @@ for (const how of ['unlink', 'move']) {
 }
 
 // 주소를 확인한 뒤 화면에 넣기 전에 연결이 바뀌는 순서를 고정 입력으로 만든다(가짜 화면). 던지면 오류 글, 아니면 null을 준다.
-function sendToScreen(f, {role, by, mailContext}) {
+// onPid: 지침 조립이 끝나고 받는 세대의 PID를 확인하는 순간에 부른다.
+function sendToScreen(f, {role, by, mailContext, raw = false, onPid = () => {}}) {
   const session = `kadan-${role}`, before = readMailLedger(f.home).filter(e => e.kind === 'send').length;
   appendLedger({kind: 'start', role, session, floor: 'fake', panePid: '4321', roleProfile: 'worker'}, f.home);
-  let sends = 0, failure = null;
-  const floor = {name: 'fake', alive: () => true, pid: () => '4321', send: () => { sends++; return {}; }};
+  let sends = 0, failure = null, screen = null;
+  const floor = {name: 'fake', alive: () => true, pid: () => { onPid(); return '4321'; }, send: (_session, message) => { sends++; screen = message; return {}; }};
   try {
-    guardedSend({role, session, mailContext, message: '본문', floor, recordedPid: '4321', env: {KADAN_HOME: f.home, KADAN_ROLE: by},
+    guardedSend({role, session, mailContext, raw, message: '본문', floor, recordedPid: '4321', env: {KADAN_HOME: f.home, KADAN_ROLE: by},
       readEntries: () => readLedger(f.home), record: e => appendLedger(e, f.home), saveBody: (d, b) => saveMailBody(d, b, f.home)});
   } catch (error) { failure = error.message; }
   const rows = readMailLedger(f.home).filter(e => e.kind === 'send');
-  return {sends, stored: rows.length - before, failure, last: rows.at(-1)};
+  return {sends, stored: rows.length - before, failure, screen, last: rows.at(-1)};
 }
+
+test('KDN-TODO-766 --raw 새 우편: 연결이 그대로면 원문 그대로 전송·저장된다', () => {
+  const f = linkedQuestion();
+  const mailContext = resolveWorkMail(f.home, {workKey: f.work.key, executionKey: f.exec.key, role: '작업자', by: '감독'});
+  const {sends, stored, failure, screen, last} = sendToScreen(f, {role: '작업자', by: '감독', mailContext, raw: true});
+  assert.deepEqual({sends, stored, failure, screen}, {sends: 1, stored: 1, failure: null, screen: '본문'});
+  assert.deepEqual([last.workKey, last.executionKey, last.roleInstructions.reason], [f.work.key, f.exec.key, 'explicit-raw']);
+});
 
 for (const how of ['unlink', 'move']) {
   test(`새 우편(${how}): 주소 확인 뒤 전송 전에 연결이 바뀌면 보내지도 저장하지도 않는다`, () => {
@@ -124,6 +133,20 @@ for (const how of ['unlink', 'move']) {
     const {sends, stored, failure} = sendToScreen(f, {role: '작업자', by: '감독', mailContext});
     assert.deepEqual({sends, stored, failure}, {sends: 0, stored: 0, failure: '역할 지침: 업무와 실행 연결 불일치'});
   });
+  test(`KDN-TODO-766 --raw 새 우편(${how}): 주소 확인 뒤 연결이 바뀌면 보내지도 저장하지도 않는다`, () => {
+    const f = linkedQuestion();
+    const mailContext = resolveWorkMail(f.home, {workKey: f.work.key, executionKey: f.exec.key, role: '작업자', by: '감독'});
+    f[how]();
+    const {sends, stored, failure} = sendToScreen(f, {role: '작업자', by: '감독', mailContext, raw: true});
+    assert.deepEqual({sends, stored, failure}, {sends: 0, stored: 0, failure: '업무와 실행 연결 불일치'});
+  });
+  test(`KDN-TODO-766 --raw 답장(${how}): 질문 시점의 연결로 원문 그대로 전송된다`, () => {
+    const f = linkedQuestion();
+    f[how]();
+    const mailContext = resolveWorkMail(f.home, {replyTo: f.q.mailId, role: '작업자', by: '감독', replyFinal: true});
+    const {sends, stored, failure, screen} = sendToScreen(f, {role: '작업자', by: '감독', mailContext, raw: true});
+    assert.deepEqual({sends, stored, failure, screen}, {sends: 1, stored: 1, failure: null, screen: '본문'});
+  });
   test(`연결 바뀐 질문(${how}): 화면 답장은 전송되고 원본 연결로 저장된다`, () => {
     const f = linkedQuestion();
     f[how]();
@@ -131,6 +154,19 @@ for (const how of ['unlink', 'move']) {
     const {sends, stored, failure, last} = sendToScreen(f, {role: '작업자', by: '감독', mailContext});
     assert.deepEqual({sends, stored, failure}, {sends: 1, stored: 1, failure: null});
     assert.deepEqual([last.replyTo, last.workKey, last.executionKey, last.taskId], [f.q.mailId, f.work.key, f.exec.key, undefined]);
+  });
+}
+
+for (const [how, expected] of [['unlink', /^업무와 실행 연결 불일치$/], ['move', /^업무와 실행 연결 불일치$/],
+  ['카드 읽기 실패', /연결 확인 불가: 시험용 읽기 실패/], ['업무 읽기 실패', /연결 확인 불가: 시험용 읽기 실패/]]) {
+  test(`KDN-TODO-766 --raw 새 우편(PID 확인 중 ${how}): 보내지도 저장하지도 않는다`, t => {
+    const f = linkedQuestion();
+    const mailContext = resolveWorkMail(f.home, {workKey: f.work.key, executionKey: f.exec.key, role: '작업자', by: '감독'});
+    const Store = {'카드 읽기 실패': CardStore, '업무 읽기 실패': WorkStore}[how];
+    const onPid = Store ? () => t.mock.method(Store.prototype, 'get', () => { throw new Error('시험용 읽기 실패'); }) : f[how];
+    const {sends, stored, failure} = sendToScreen(f, {role: '작업자', by: '감독', mailContext, raw: true, onPid});
+    assert.deepEqual({sends, stored}, {sends: 0, stored: 0});
+    assert.match(failure, expected);
   });
 }
 

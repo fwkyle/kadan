@@ -499,9 +499,11 @@ test('인계와 무관한 이름과 인계 뒤에 다시 적은 이름은 바꾸
   f.expect([A, A], '다시 지정한 뒤 다른 칸을 고침');
 });
 
-for (const [name, act, owner] of CASES) test(`work show effectiveOwner ${name} → ${owner}, owner 원문은 그대로`, t => {
+for (const [name, act, owner] of CASES) test(`work show·list effectiveOwner ${name} → ${owner}, owner 원문은 그대로`, t => {
   const f = stage(t);
   act(f);
   const show = workCommand(['show', WORK], {}, {home: f.home, by: '사람'});
   assert.deepEqual([show.owner, show.effectiveOwner], [A, owner]);
+  const [row] = workCommand(['list'], {}, {home: f.home, by: '사람'});
+  assert.deepEqual([row.owner, row.effectiveOwner], [A, owner], 'work list');
 });
