@@ -90,7 +90,7 @@ export class WorkStore {
  // list().filter(match)와 같은 업무를 같은 순서로 준다. 현재값(heads)으로 먼저 거르고, 고른 업무만 이력 전체를 검증해 읽는다.
  // 모든 업무에서 확인하는 것: 현재값의 주소·순번·실행 목록·우편 목록, 이력 마지막 줄의 순번·내용과 같은지(기본키로 한 줄).
  // 확인하지 않는 것은 하나다: 걸러진 업무의 이력 중간 손상. list()는 다른 업무 하나가 깨져도 멈추지만 여기서는 멈추지 않는다.
- // work list와 work create(열린 업무 수), 실행 만들기·연결(다른 업무에 이미 연결됐는지)이 쓴다.
+ // work list와 work create(열린 업무 수), 실행 연결(다른 업무에 이미 연결됐는지)이 쓴다.
  // 업무가 10배면: 현재값 읽기만 업무 수에 비례하고, 이력 읽기는 고른 업무에만 비례한다.
  listMatching(match){return storageSnapshot(this.home,db=>{
   if(!db)return [];
@@ -248,8 +248,8 @@ export class WorkStore {
     if(!Object.hasOwn(workPhases,fields.phase)||!/^([1-9]\d*)$/.test(String(fields.round))||Number(fields.round)>999)throw new Error('실행 단계와 라운드(1~999)를 확인하세요');
     const store=new CardStore(this.home);
     let executionKey=fields.execution;
-    // 이 실행을 이미 연결한 다른 업무. 새로 만드는 실행은 아직 주소가 없어 늘 비지만, 업무 현재값 확인은 카드를 만들기 전에 한다.
-    const [other]=this.listMatching(w=>w.key!==key&&action==='link'&&w.executions.some(x=>x.key===executionKey));
+    // 이 실행을 이미 연결한 다른 업무. 새로 만드는 실행은 아직 주소가 없어 겹칠 수 없으므로 찾지 않는다.
+    const [other]=action==='link'?this.listMatching(w=>w.key!==key&&w.executions.some(x=>x.key===executionKey)):[];
     if(action==='execute'){
      required(fields.title,'실행 제목',200);required(fields.body,'실행 지시');
      if(checkDifficulty(fields.difficulty)&&fields.phase==='review')throw new Error('검수 실행에는 난이도 hard를 둘 수 없다 — 작업자 단계(implementation·fix·research) 실행에만 뜻이 있다');
@@ -279,6 +279,9 @@ export class WorkStore {
      next.status='open';next.result='';next.turnOwner=effectiveWorkOwner(current,ledgerOnce());delete next.waitUntil;delete next.waitUntilSetAt;delete next.waiting;next.turnAt=next.at;next.turnBy=by;
     }else{
      const cards=readers.readCards(),entries=ledgerOnce();
+     // 이 업무의 실행 카드는 본문까지 열어 본다. 본문 파일(card.md)이 없으면 그 카드를 닫지 못하므로 업무도 마감하지 않는다.
+     const store=new CardStore(this.home),known=new Set(cards.map(c=>c.key));
+     for(const x of old.executions)if(known.has(x.key))store.get(x.key);
      const center=buildCardCenter({cards,entries,tree:[],runtimeKnown:false});
      const unresolved=old.executions.filter(x=>{const card=center.cards.find(c=>c.key===x.key);return !card||card.ambiguous||!closableExecution(card);});
      if(unresolved.length)throw new Error(`끝나지 않은 실행 ${unresolved.length}건: ${unresolved.slice(0,3).map(x=>remainingText(x,center.cards.find(c=>c.key===x.key))).join(', ')}${unresolved.length>3?` 외 ${unresolved.length-3}건`:''}. 실행을 마치거나 취소하고, 담당을 바꿨다면 명시 인계 또는 완료 확정(kadan done)을 한 뒤 업무 결과를 확인하세요`);

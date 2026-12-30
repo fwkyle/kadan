@@ -1,8 +1,10 @@
 // Why: 감시 보고 저장과 업무 마감이 쓰기 잠금을 쥔 채 원장·카드·업무를 처음부터 읽어, 바쁠 때 다른 쓰기가 대기 한도(15초)를 넘겨
 // 실패할 수 있었다(TODO:KDN-TODO-259·484). 이제 잠금 전에 한 번 읽어 두고 잠금 안에서는 그 뒤에 붙은 줄만 읽는다. 여기서 보는 것:
-// (1) 잠금 안에서 읽는 줄 수가 원장·카드·업무 크기와 상관없다, (2) 읽어 둔 뒤 잠금 전에 끼어든 기록도 처음부터 읽은 것과 같은 판정을 낸다,
+// (1) 잠금 안에서 읽는 이력(events) 줄 수가 원장·카드·업무 크기와 상관없고 그 표를 처음부터 훑는 조회도 없다,
+// (2) 읽어 둔 뒤 잠금 전에 끼어든 기록도 처음부터 읽은 것과 같은 판정을 낸다,
 // (3) 손상은 예전과 같은 오류이고 아무것도 기록하지 않는다, (4) 곧 거절될 요청은 큰 읽기를 하지 않는다.
 // 방법: 제품 코드에 시험용 고리를 두지 않는다. 첫 BEGIN IMMEDIATE 직전에 줄을 붙이고, 잠금 안에서 events 표에서 넘어온 줄을 센다.
+// 카드·업무의 현재값(heads)은 카드·업무마다 한 줄씩 읽으므로 그 수에 비례한다. 여기서는 세지 않는다.
 import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -29,15 +31,21 @@ const tick = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 
 // fn을 돌리며 첫 쓰기 잠금 직전에 gap을 한 번 부른다.
 // inLock: 첫 쓰기 잠금 안에서 events 표에서 넘어온 줄 수. whole: 원장 영역 하나를 처음부터 읽은 횟수(잠금 안·밖 따로).
 // 업무마다 현재값(heads) 한 줄을 이력 끝줄과 대조하는 조회(work-store.mjs listMatching)는 이력을 넘겨주지 않으므로 current로 따로 센다.
+// scans: 그 잠금 안에서 events 표를 처음부터 훑는 조회. 한 줄만 돌려줘도 표 크기만큼 걸리므로 줄 수로는 보이지 않는다.
 const CURRENT = /\bFROM heads h WHERE h\.stream>='works\/'/;
 function watchLock(t, fn, gap = null) {
   const {exec, prepare} = DatabaseSync.prototype, {all, iterate, get} = StatementSync.prototype;
-  const sqlOf = new WeakMap(), out = {inLock: 0, current: 0, whole: {inside: 0, outside: 0}, locks: 0};
+  const sqlOf = new WeakMap(), dbOf = new WeakMap();
+  const out = {inLock: 0, current: 0, scans: [], whole: {inside: 0, outside: 0}, locks: 0};
   let pending = gap, locked = false, muted = false;
   const seen = (statement, args, rows) => {
     const sql = sqlOf.get(statement) ?? '';
     if (muted || !/\bevents\b/.test(sql)) return;
-    if (locked && out.locks === 1) out[CURRENT.test(sql) ? 'current' : 'inLock'] += rows;
+    if (locked && out.locks === 1) {
+      out[CURRENT.test(sql) ? 'current' : 'inLock'] += rows;
+      const plan = all.call(prepare.call(dbOf.get(statement), `EXPLAIN QUERY PLAN ${sql}`));
+      if (plan.some(step => /^SCAN (events|e)\b/.test(step.detail))) out.scans.push(sql);
+    }
     if (rows !== null && /FROM events WHERE stream=\? ORDER BY seq/.test(sql) && LEDGER.includes(args.at(-1))) {
       out.whole[locked ? 'inside' : 'outside']++;
     }
@@ -53,7 +61,9 @@ function watchLock(t, fn, gap = null) {
     return exec.call(this, sql);
   });
   t.mock.method(DatabaseSync.prototype, 'prepare', function (sql, ...rest) {
-    const statement = prepare.call(this, sql, ...rest); sqlOf.set(statement, sql); return statement;
+    const statement = prepare.call(this, sql, ...rest);
+    sqlOf.set(statement, sql); dbOf.set(statement, this);
+    return statement;
   });
   t.mock.method(StatementSync.prototype, 'all', function (...args) {
     const rows = all.apply(this, args); seen(this, args, rows.length); return rows;
@@ -151,15 +161,16 @@ const ACTIONS = {
     check: value => assert.equal(value.executions.length, 2)},
 };
 for (const [name, {prepare, run, check}] of Object.entries(ACTIONS)) {
-  test(`${name}: 쓰기 잠금 안에서 원장을 처음부터 읽지 않고, 읽는 줄 수가 원장·카드·업무 수와 상관없다`, t => {
+  test(`${name}: 쓰기 잠금 안에서 원장을 처음부터 읽지 않고, 읽는 이력 줄 수가 원장·카드·업무 수와 상관없다`, t => {
     const [small, large] = [2, 12].map(size => {
-      const works = size + 1, perWork = ['실행 만들기', '실행 연결'].includes(name) ? 1 : 0;
+      const works = size + 1, perWork = name === '실행 연결' ? 1 : 0;
       const f = fixture({size});
       prepare(f);
       const out = watchLock(t, () => run(f));
       assert.ifError(out.error);
       check(out.value, f);
       assert.equal(out.whole.inside, 0, '잠금 안에서 원장 영역을 처음부터 읽은 횟수');
+      assert.deepEqual(out.scans, [], '잠금 안에서 events 표를 처음부터 훑는 조회');
       assert.equal(out.current, works * perWork, '업무 현재값은 필요한 변경에서만 업무마다 한 줄');
       return out.inLock;
     });
