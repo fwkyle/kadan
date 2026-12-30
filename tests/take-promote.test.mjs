@@ -6,16 +6,22 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {ADOPT_USAGE, adoptPrompt, runAdopt} from '../src/adopt.mjs';
 import {TAKE_FLAGS, TAKE_USAGE, planTake, resolveTake, takeNoticeRole} from '../src/take-plan.mjs';
 import {PROMOTE_HARNESSES, fixSoloSource, promoteInherit, promoteModel, promoteRequest, soloSourceRecheck, soloUnreadCount, stopPromotedSolo}
   from '../src/solo-promote.mjs';
 import {checkLaunchPermissions} from '../src/adopt-process.mjs';
+import {readConversationPermissions} from '../src/adopt-permissions.mjs';
+import {prepareTransfer} from '../src/adopt-transfer.mjs';
 import {soloTakeConflict} from '../src/solo-guard.mjs';
 import {stopRole} from '../src/role-stop.mjs';
 import {confirmIdleScreen} from '../src/commands/restart.mjs';
 import {startDigest} from '../src/secretary-resume.mjs';
 import {appendLedger, ledgerHome, readLedger} from '../src/ledger.mjs';
+import {ledgerStreams} from '../src/ledger-domains.mjs';
+import {appendStream, createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {backgroundMarker, readStatusLine} from '../src/watch-status-line.mjs';
 import {asSettings} from './helpers/start-as-fixture.mjs';
 
@@ -522,4 +528,91 @@ test('끈 직후 같은 이름으로 새 세대가 떠도 로티 탭은 끄기 �
   // 그래서 옛 탭 정리는 미완료로 남는다(세션은 꺼졌다).
   assert.equal(result.source, 'solo-window-incomplete', JSON.stringify(result));
   assert.equal(result.rottieTerminalId, 'old-tab');
+});
+
+// 이 시험 파일의 홈 안에 따로 만든 원장(다른 시험의 줄과 섞이지 않는다).
+function newHome(name) {
+  const home = fs.mkdtempSync(path.join(ledgerHome(), name));
+  createDatabase(home); writeStorageMarker(home, 'sqlite');
+  return home;
+}
+
+test('끄기 직전 재대조의 기본 읽기는 start·stop만 읽고, 세대·프로필·종료 판정은 전체 읽기와 같다', () => {
+  const session = sessionName(SOLO), start = soloStart(), stop = {kind: 'stop', role: SOLO, session};
+  const mail = {kind: 'send', role: SOLO, by: 'lead', session}, alert = {kind: 'alert', role: SOLO, session};
+  const judge = (home, extra = {}) => {
+    const live = world();
+    // 끄기 함수 자리는 가짜다: 진짜 stopRole은 재대조 전에 원장 전체를 스스로 한 번 읽는다.
+    const fake = ({beforeStop}) => { try { beforeStop(); } catch (error) { return {ok: false, message: error.message}; } return {ok: true, windowIncomplete: false}; };
+    const soloSource = {...world().fix().soloSource, startDigest: startDigest(readLedger(home).find(entry => entry.kind === 'start'))};
+    return () => stopPromotedSolo({home, request: {role: LEAD, soloSource}, floor: live.floor, stop: fake,
+      confirmIdle: confirmIdleScreen, readSettings: () => live.settings, lookup: live.lookup, ...extra});
+  };
+  for (const [name, rows, source, reason] of [
+    ['같은 세대', [mail, start, alert, mail], 'solo-stopped'],
+    ['다시 연 기록(명령 없음, 같은 PID)', [start, alert, soloStart({cmd: undefined})], 'solo-stopped'],
+    ['다른 역할의 기록이 뒤에 있음', [start, soloStart({role: OTHER, session: sessionName(OTHER)}), {...stop, role: OTHER, session: sessionName(OTHER)}], 'solo-stopped'],
+    ['종료됨', [start, mail, stop], 'solo-retained', /다른 세대/u],
+    ['새 세대', [start, stop, alert, soloStart({outputLog: '/h/out/gen-2/output.log'})], 'solo-retained', /다른 세대/u],
+    ['프로필이 solo가 아님', [soloStart({roleProfile: 'conductor'}), mail], 'solo-retained', /자유 세션\(solo\)이 아님/u],
+  ]) {
+    const home = newHome('narrow-');
+    for (const row of rows) appendLedger(row, home);
+    const narrow = judge(home)();
+    assert.equal(narrow.source, source, `${name}: ${JSON.stringify(narrow)}`);
+    if (reason) assert.match(narrow.reason, reason, name);
+    assert.deepEqual(narrow, judge(home, {read: () => readLedger(home)})(), `${name}: 전체 읽기와 같은 판정`);
+  }
+  // 전체 읽기만 거절하는 줄(순번이 빈 경보)을 넣는다. 기본 읽기가 전체 읽기로 돌아가면 여기서 원본을 남기게 된다.
+  const home = newHome('narrow-gap-');
+  appendLedger(start, home);
+  const run = judge(home), full = judge(home, {read: () => readLedger(home)});
+  appendStream(home, ledgerStreams.system, {...alert, _ledgerOrder: 9});
+  assert.match(full().reason, /순번 누락/u, '전제: 전체 읽기는 이 원장을 거절한다');
+  assert.equal(run().source, 'solo-stopped');
+});
+
+test('같은 세대에서 로티 탭만 다시 열렸으면(window 기록) 다시 연 탭을 정리 대상으로 고른다', () => {
+  // 로티 실행 파일이 없고 자동 연결도 꺼져 있어(tests/run.mjs 기본값) 실제 로티에는 닿지 않는다.
+  assert.deepEqual([process.env.KADAN_ROTTIE_BIN, process.env.KADAN_ROTTIE_AUTO_ATTACH], [undefined, 'off']);
+  const home = newHome('tab-'), session = sessionName(SOLO);
+  appendLedger(soloStart({rottieTerminalId: 'old-tab'}), home);
+  const live = world({entries: readLedger(home)});
+  const {soloSource} = live.fix(); // 요청은 탭이 다시 열리기 전에 고정했다
+  appendLedger({kind: 'window', role: SOLO, session, panePid: '100', rottieTerminalId: 'restored-tab', restoredFrom: 'old-tab'}, home);
+  const result = stopPromotedSolo({home, request: {role: LEAD, soloSource}, floor: live.floor, stop: stopRole,
+    confirmIdle: confirmIdleScreen, readSettings: () => live.settings, lookup: live.lookup});
+  assert.deepEqual(live.calls, [`stop:${session}`], '탭이 바뀐 것은 다른 세대가 아니다');
+  const stop = readLedger(home).at(-1);
+  assert.deepEqual([stop.kind, stop.rottieTerminalId, stop.rottieWindowError, stop.rottieBinSwitched],
+    ['stop', 'restored-tab', 'KADAN_ROTTIE_BIN 없음', undefined]);
+  assert.deepEqual([result.source, result.rottieTerminalId], ['solo-window-incomplete', 'restored-tab']);
+});
+
+test('CLI: kadan take accept가 실제 끄기 함수까지 이어져 있고, 재대조에서 어긋나면 끄지 않는다', () => {
+  // cli.mjs의 COMMANDS.take가 stopRole을 넘기지 않으면 이유가 '연결되지 않음'이 된다.
+  const home = newHome('cli-'), codexHome = path.join(home, 'codex'), sessions = path.join(codexHome, 'sessions'), bin = path.join(home, 'bin');
+  for (const dir of [sessions, bin]) fs.mkdirSync(dir, {recursive: true});
+  const transcript = id => path.join(sessions, `rollout-2026-11-10T01-02-03-${id}.jsonl`);
+  for (const id of [A, B]) fs.writeFileSync(transcript(id), [{type: 'session_meta', payload: {id, cwd: CWD}},
+    {type: 'turn_context', payload: {approval_policy: 'never', sandbox_policy: {type: 'danger-full-access'}}}].map(row => JSON.stringify(row)).join('\n'));
+  // 가짜 tmux: 새 감독의 pane은 이 시험 프로세스(아래 CLI의 조상)이고, 원본 solo의 pane PID는 시작 기록과 같다. 받은 명령을 적는다.
+  const calls = path.join(home, 'tmux-calls');
+  fs.writeFileSync(path.join(bin, 'tmux'), `#!${process.execPath}
+const args = process.argv.slice(2);
+require('node:fs').appendFileSync(${JSON.stringify(calls)}, args.join(' ') + '\\n');
+if (args.includes('#{pane_pid}')) console.log(args.some(arg => arg.includes(${JSON.stringify(sessionName(LEAD))})) ? ${process.pid} : 100);\n`, {mode: 0o755});
+  appendLedger(soloStart(), home);
+  const soloSource = {...world().fix().soloSource, startDigest: 'd'.repeat(64)}; // 요청 때의 세대가 지금과 다르다
+  const {id} = prepareTransfer({home, role: LEAD, session: sessionName(LEAD), floor: {alive: () => true, pid: () => String(process.pid)},
+    conversation: {harness: 'codex', id: A, cwd: CWD, file: transcript(A)}, permissions: readConversationPermissions(transcript(A), 'codex'),
+    source: null, soloSource});
+  const env = {...process.env, KADAN_HOME: home, KADAN_FLOOR: 'tmux', KADAN_ROLE: LEAD, CODEX_HOME: codexHome, CODEX_THREAD_ID: B,
+    PATH: `${bin}${path.delimiter}${process.env.PATH}`};
+  const run = spawnSync(process.execPath, [fileURLToPath(new URL('../src/cli.mjs', import.meta.url)), 'take', 'accept', id, '--summary', '하던 일을 이어간다'],
+    {env, encoding: 'utf8', timeout: 20_000});
+  assert.equal(run.status, 0, run.stderr);
+  const result = JSON.parse(run.stdout);
+  assert.deepEqual([result.source, result.reason], ['solo-retained', '요청 때와 다른 세대(시작 기록이 바뀜)']);
+  assert.doesNotMatch(fs.readFileSync(calls, 'utf8'), /kill-session/u);
 });
