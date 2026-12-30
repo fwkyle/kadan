@@ -301,7 +301,7 @@ export function cmdStart(argv, flags, { createOnly = false, unusedOnly = false }
       // --as와 함께면 프리셋의 검수자 후보를 훑지 않고 지정한 값 하나만 본다(프리셋에 검수자 값이 없어도 된다).
       if (asChoice) asLaunch = reviewerLaunchAs({...picking, entries: readEntries(), choice: asChoice});
       // --as가 없으면 검수자 1은 프리셋 후보, 둘째 이상(<판>-검수자-2…)은 추가 검수자 목록에서 고른다(extra-reviewer-picks.mjs).
-      else reviewSelection = pickReviewerLaunch({...picking, home: ledgerHome(), role, floor, preset: explicitPreset, readEntries});
+      else reviewSelection = pickReviewerLaunch({...picking, home: ledgerHome(), role, floor, preset: explicitPreset, readEntries, seen: startEntries.length});
     } catch (error) { die(error.message, 2); }
   }
   // --as: 고른 값을 검사하고 명령을 만든다. 그 자리의 설정 명령이 있으면 기록에 함께 남긴다(무엇 대신 띄웠는지).

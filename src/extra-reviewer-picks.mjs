@@ -85,16 +85,17 @@ export function reserveExtraReviewerPick({home, role, workerRole, board, pick, n
 // 둘을 동시에 띄우면 서로의 시작 기록이 아직 없어 같은 모델을 골랐다(KDN-TODO-090).
 // 검수자 1은 함께 뜨는 둘째 이상 검수자의 모델만 피한다: 살아 있는 예약과, 첫 읽기 뒤에 시작 기록을 남기고 예약을 푼 것.
 // 첫 읽기 전부터 떠 있던 검수자의 모델은 지금처럼 보지 않는다(차례로 띄울 때의 값이 바뀌지 않는다).
+// seen은 명령이 원장을 처음 읽었을 때의 길이다(start.mjs). 여기서 다시 읽기 전에 뜬 검수자도 함께 뜬 것으로 본다. 없으면 여기의 첫 읽기가 기준이다.
 // readEntries는 이어 읽는 읽개여야 한다(read-ahead.mjs): 잠금 전에 한 번 읽어 두고 잠금 안에서는 그 뒤에 붙은 줄만 읽는다(KDN-TODO-092).
-export function pickReviewerLaunch({home, role, settings, readEntries, floor, workerRole, workerSession, currentPid, preset}) {
+export function pickReviewerLaunch({home, role, settings, readEntries, floor, workerRole, workerSession, currentPid, preset, seen}) {
   const picking = {settings, workerRole, workerSession, currentPid, preset}, board = reviewerBoard(role);
-  const before = readEntries(), seen = before.length;
+  const before = readEntries(), known = seen ?? before.length;
   if (!(settings?.extraReviewers?.length > 0)) return reviewerLaunch({...picking, entries: before});
   const active = entries => activeReviewerModels({entries, selfRole: role, board, workerRole, identityOf: floorIdentityOf(floor)});
   return reserveExtraReviewerPick({home, role, workerRole, board, pick: reserved => {
     const entries = readEntries();
     if (!isExtraReviewerRole(role)) {
-      const joining = [...active(entries.slice(seen)), ...reserved].filter(([, by]) => isExtraReviewerRole(by));
+      const joining = [...active(entries.slice(known)), ...reserved].filter(([, by]) => isExtraReviewerRole(by));
       return reviewerLaunch({...picking, entries, reservedModels: new Map(joining)});
     }
     const usedModels = active(entries);

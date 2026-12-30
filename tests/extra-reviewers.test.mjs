@@ -8,6 +8,8 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
+import {cmdStart} from '../src/commands/start.mjs';
+import {floor} from '../src/floor.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {createReadAhead} from '../src/read-ahead.mjs';
 import {inspectCardSendIdentity} from '../src/ai-identity.mjs';
@@ -616,6 +618,37 @@ test('11240458-4: 검수자 1이 원장을 읽고 잠금을 얻는 사이 검수
   // 피할 다른 후보가 없으면 거절하지 않는다.
   const only = overlap(); only.presets.A.fallback.reviewer = [];
   assert.equal(race(pickRig(only), startSecond).model, 'gpt-t-a');
+});
+
+// 실제 cmdStart를 가짜 바닥에서 돌린다. 검수자 1의 명령은 원장을 읽은 뒤 작업자 PID를 조회하고 나서 모델을 고른다.
+test('3ca6e468-1: 검수자 1의 명령이 원장을 처음 읽은 뒤 뜬 검수자-2는 피하고, 명령 전부터 떠 있던 검수자-2는 보지 않는다', () => {
+  const launched = order => {
+    const home = homeWith(overlap()), first = 't-검수자', second = 't-검수자-2', worker = `kadan-${WORKER}`;
+    const pids = new Map([[worker, '41']]);
+    const env = {KADAN_HOME: home, KADAN_SOCKET: `extra-reviewers-none-${process.pid}`, KADAN_WINDOW: 'none', KADAN_ALT_CHECK_MS: '0',
+      KADAN_ROLE: undefined, TMUX: undefined, TMUX_PANE: undefined};
+    const before = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+    const setEnv = values => { for (const [key, value] of Object.entries(values)) value === undefined ? delete process.env[key] : process.env[key] = value; };
+    const saved = {...floor}, unexpected = () => { throw new Error('부르지 않아야 할 바닥 호출'); };
+    const start = role => cmdStart([role], {profile: 'reviewer', for: WORKER, hidden: true, 'no-prompt': true});
+    let pending = order === 'during';
+    appendLedger(workerStart(), home);
+    try {
+      setEnv(env);
+      Object.assign(floor, {alive: session => pids.has(session), list: () => [...pids.keys()].map(session => ({session, alive: true})),
+        pid: session => {
+          if (pending && session === worker) { pending = false; start(second); }
+          return pids.get(session);
+        },
+        create: ({role, session}) => { pids.set(session, role === first ? '42' : '43'); return {panePid: pids.get(session)}; },
+        send: unexpected, sendEnter: unexpected, stop: unexpected, read: unexpected});
+      if (order === 'before') start(second);
+      start(first);
+    } finally { Object.assign(floor, saved); setEnv(before); releaseExtraReviewerPicks(); }
+    return readLedger(home).filter(entry => entry.kind === 'start' && entry.roleProfile === 'reviewer').map(entry => [entry.role, entry.model]);
+  };
+  assert.deepEqual(launched('during'), [['t-검수자-2', 'gpt-t-a'], ['t-검수자', 'gpt-t-b']]);
+  assert.deepEqual(launched('before'), [['t-검수자-2', 'gpt-t-a'], ['t-검수자', 'gpt-t-a']]);
 });
 
 test('KDN-TODO-092: 원장은 예약 잠금 전에 읽어 두고, 잠금 안에서는 그 뒤에 붙은 줄만 이어 읽는다', () => {
