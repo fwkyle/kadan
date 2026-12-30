@@ -413,6 +413,13 @@ test('로그인 만료 줄: 목록 항목은 로그인 시간 초과와 같은 �
   const [expired, timeout] = ['claude-login-expired', 'claude-login-timeout'].map(id => STOP_PHRASES.find(p => p.id === id));
   for (const key of ['kind', 'action', 'scope', 'notice']) assert.deepEqual(expired[key], timeout[key], key);
   assert.deepEqual([expired.resume, timeout.resume], [undefined, true]);
+  // 활성 한도 바닥글이 같이 보이면 로그인 시간 초과와 같이 새 줄이 이긴다(로그인하지 않으면 한도가 풀려도 이어지지 않는다). 전송은 0건이다.
+  const footer = [RULE, '❯ ', RULE, '  ⚠ Usage limit reached · limit resets 4pm', '  Continuing automatically at 4pm · Esc to cancel'];
+  for (const line of [EXPIRED, 'Login reached its time limit · Please run /login']) {
+    const both = ['❯ 계속', '', `⏺ ${line}`, '', ...footer].join('\n');
+    assert.deepEqual([...screenDisconnects(both).values()], [`⏺ ${line}`]);
+    assert.equal(line === EXPIRED ? run(both).sends.length : 0, 0);
+  }
   const text = screen(TOOL, `⏺ ${EXPIRED}`, '', composer());
   assert.equal(SUPERVISOR_ERROR_PATTERN.test(text), false);
   assert.equal(new RegExp(WORKER_SIGNATURES.source, 'iu').test(text), false);
