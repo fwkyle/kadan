@@ -170,18 +170,6 @@ function limitHeadAt(lines, at, headOf = limitHeadOf) {
   return wrapped ? { line: joined.line, head: wrapped, end: joined.end } : null;
 }
 
-// lines[last]에서 끝나는 접힌 한도·멈춤 줄. 이어진 줄을 거슬러 올라가 만난 머리표 줄에서 이은 끝이 last일 때만 준다.
-// 한도 줄은 첫 줄만으로 머리가 맞으므로, 초기화 시각까지 이어 붙인 끝으로 본다.
-function foldedHeadEndingAt(lines, last, headOf) {
-  let at = last;
-  while (at > 0 && last - at < JOINED_ROWS && CONTINUED_ROW.test(lines[at])) at--;
-  const found = at < last ? limitHeadAt(lines, at, headOf) : null;
-  if (!found) return null;
-  const detail = found.end === at ? joinNoticeRows(lines, at) : null;
-  const end = detail && resetDone(detail.line) ? detail.end : found.end;
-  return end === last ? { line: found.line, head: found.head, at } : null;
-}
-
 // 한도 줄 찾기. 마지막 빈 입력창(또는 그 위 턴 끝 줄) 위쪽에서, 입력창과의 사이에 빈 줄·가로선·턴 끝 줄·들여쓴 이어진 줄만 있는
 // 첫 한도 줄을 돌려준다. 확정할 수 없으면 null(놓치는 쪽으로 기울인다 — 오검출은 곧 엉뚱한 세션 재시작이다).
 // 버리는 경우: 사이에 다른 응답 문단(`⏺ `)·사용자 입력 줄·들여쓰지 않은 다른 글이 있음, 코드 울타리 안,
@@ -211,9 +199,8 @@ function lineAboveComposer(screen, headOf) {
       while (at >= 0 && (RULE_OR_BLANK.test(above[at]) || TURN_DONE.test(above[at]))) at--;
       const line = above[at];
       const head = line == null || quotedStop(above, at, line) ? null : headOf(line);
-      const found = head ? { line: line.trim(), head, at } : foldedHeadEndingAt(above, at, headOf);
       // 실제 메뉴와 정확한 명령이 바로 뒤따른 한도는 앞선 도구 응답의 들여쓰기 문맥과 구분한다.
-      return found && !insideFence(above, found.at) ? found : null;
+      return head && !insideFence(above, at) ? { line: line.trim(), head, at } : null;
     }
     return lineAboveComposer(above.join('\n') + '\n❯', headOf);
   }

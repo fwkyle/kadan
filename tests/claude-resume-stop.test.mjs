@@ -278,24 +278,28 @@ test('자동 계속 취소 줄: 작업자·대기중정지 끊김 경보 1건이
   }
 });
 
-// 실제 한도 메뉴(3·4지선다) 바로 위의 `❯ /rate-limit-options` 앞에서 접힌 줄. 메뉴 경로는 한때 마지막 한 줄만 봤다.
-test('한도 메뉴 명령 바로 위의 접힌 취소·멈춤 줄도 경보 1건이고, 같은 자리의 인용은 0건이다', () => {
+// 메뉴를 닫으면(Escape) 빈 입력창이 나오는 가짜 바닥. 누른 키와 보낸 글을 센다.
+function runOnMenu(text) {
+  const w = floorOf(text), keys = [], sends = [];
+  let current = text, clock = 0;
+  w.floor.read = () => current;
+  runNudge({entriesOf: () => w.entries, floor: w.floor, pendingCards: () => [], self: 'me', intervalSec: 2,
+    sleep: ms => { clock += ms; }, now: () => clock,
+    pressKey: (session, key, options) => { options.beforeKey(); keys.push(key); current = screen(composer()); },
+    send: ({message}) => { sends.push(message); return {keyDelivery: 'sent', inputAcceptance: 'unconfirmed'}; }});
+  return [keys.length, sends.length];
+}
+
+// 메뉴 앞에서는 마지막 한 줄만 본다. 접힌 줄을 이어 읽으면 상세 줄 아래의 일반 글까지 한도로 읽어 메뉴를 닫고 글을 보낸다.
+test('한도 메뉴 명령 위에서 접힌 상세 줄 아래에 일반 글이 붙으면 한도로 읽지 않고, Escape도 전송도 없다', () => {
   const real = JSON.parse(fs.readFileSync(new URL('./fixtures/claude-real-limit-menu.json', import.meta.url), 'utf8'));
-  for (const key of ['threeOptions', 'fourOptions']) for (const head of ['∷', '⏺', '●', '◈']) {
+  for (const key of ['threeOptions', 'fourOptions']) {
     const menu = real[key].slice(real[key].indexOf('❯ /rate-limit-options'));
-    const fold = [`${head} Automatic continue`, '  cancelled · Claude Code relaunched', '  during the wait'];
-    const stop = [`${head} Automatic continue`, '  stopped · your login changed'];
-    const text = screen('❯ 계속', '', ...fold, '', menu), label = `${key} ${head}`;
-    assert.deepEqual([...stopAlerts(text), ...waitingAlerts(text)].map(a => a.kind), ['끊김', '대기중정지'], label);
-    assert.equal(claudeLimitLine(text), null, label);
-    assert.equal(claudeLimitLine(screen('❯ 계속', '', ...stop, '', menu))?.line, `${head} Automatic continue stopped · your login changed`, label);
-    for (const rows of [fold, stop]) for (const [name, quoted] of Object.entries({
-      접힌입력: ['❯ 이 화면을 봐 줘', ...rows], 우편: [...MAIL_TOP, ...rows.map(row => `  ${row}`)], 울타리: ['⏺ 예:', '```', '', ...rows],
-    })) {
-      const copy = screen(...quoted, '', menu);
-      assert.equal(stopAlerts(copy).length + waitingAlerts(copy).length, 0, `${label} ${name}`);
-      assert.equal(claudeLimitLine(copy), null, `${label} ${name}`);
-    }
+    const prose = screen("  ⎿  You've hit", '     your weekly limit · resets 4pm', '     다음 일정은 5pm', '', menu);
+    assert.equal(claudeLimitLine(prose), null, key);
+    assert.equal(currentUsageLimit(prose), null, key);
+    assert.deepEqual(runOnMenu(prose), [0, 0], key);
+    assert.deepEqual(runOnMenu(screen("  ⎿  You've hit your weekly limit · resets 4pm", '', menu)), [1, 1], `${key}: 한 줄 상세는 그대로 깨운다`);
   }
 });
 

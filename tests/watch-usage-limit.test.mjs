@@ -368,16 +368,6 @@ test('끝난 상세 줄 아래의 다른 글에 든 시각은 배너와 짝짓�
   }
 });
 
-test('한도 메뉴 명령 바로 위에서 접힌 한도 상세 줄도 한도 1건이고, 상세 줄 아래에 다른 글이 붙으면 읽지 않는다', () => {
-  const real = JSON.parse(fs.readFileSync(new URL('./fixtures/claude-real-limit-menu.json', import.meta.url), 'utf8'));
-  for (const key of ['threeOptions', 'fourOptions']) {
-    const menu = real[key].slice(real[key].indexOf('❯ /rate-limit-options'));
-    const rows = ['❯ 계속', "  ⎿  You've hit your weekly limit ·", '     resets Oct 27 at 4pm (Asia/Seoul)'];
-    assert.deepEqual(kinds([...rows, '', menu].join('\n')), ['한도'], key);
-    assert.equal(currentUsageLimit([...rows, '     다른 글', '', menu].join('\n')), null, key);
-  }
-});
-
 test('배너만 있는 화면·배너 위가 맨 문구이거나 다른 문단이 낀 화면은 한도로 올리지 않는다(예전 동작 유지)', () => {
   for (const name of ['neg-banner-only', 'neg-banner-after-bare-detail', 'neg-banner-detail-separated'])
     assert.equal(screenDisconnects(incident[name]).size, 0, name);
