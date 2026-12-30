@@ -12,7 +12,7 @@
 // 구조로 판정하는 항목(detect)은 마지막 입력창 주변 덩어리만 본다 — 인용·설명·오래된 스크롤 줄을 멈춤으로 읽지 않는다.
 import { terminal429, USAGE_LIMIT_LINE } from "./watch-rate-limit.mjs";
 import { securityFilterNotice } from "./watch-security-filter.mjs";
-import { claudeLimitLine, claudeLimitFooter, CLAUDE_AUTO_CONTINUE_STOPPED, CLAUDE_LOGIN_TIMEOUT } from "./claude-limit-line.mjs";
+import { claudeLimitLine, claudeLimitFooter, joinNoticeRows, APOSTROPHE, DOT, NOTICE_HEAD, CLAUDE_AUTO_CONTINUE_STOPPED, CLAUDE_LOGIN_TIMEOUT } from "./claude-limit-line.mjs";
 import { CLAUDE_RESPONSE_HEADS, RESPONSE_HEADS } from "./done-marker.mjs";
 import { accountSwitchDialog, genericChoiceDialog } from "./choice-dialog.mjs";
 
@@ -72,7 +72,7 @@ export const STOP_PHRASES = [
   // 화면에 띄워도 오류로 읽히지 않고, 도구 timeout 억제(#463)가 꺼지지 않는다.
   { id: "claude-auto-continue-stopped", kind: "끊김", action: "alert-supervisor", scope: ["worker"],
     pattern: CLAUDE_AUTO_CONTINUE_STOPPED, resume: true,
-    sample: "claude `⏺ Automatic continue stopped · your login changed or ended · send a prompt to continue` (tests/claude-resume-stop.test.mjs, 2026-11-23 실측 줄)" },
+    sample: "claude `⏺ Automatic continue stopped · your login changed or ended · send a prompt to continue` (tests/claude-resume-stop.test.mjs, 2026-11-23 실측 줄. 2026-12-29 실측은 머리표가 `∷`)" },
   { id: "claude-login-timeout", kind: "끊김", action: "alert-supervisor", scope: ["worker"],
     pattern: CLAUDE_LOGIN_TIMEOUT, resume: true,
     sample: "없음(TODO 원문 `Login reached its time limit · Please run /login`로 재구성, tests/claude-resume-stop.test.mjs)" },
@@ -123,46 +123,72 @@ export const SUPERVISOR_ERROR_PATTERN = new RegExp(
 const SLEEP_SIGNATURE = new RegExp(STOP_PHRASES.find((p) => p.id === "sleep-interrupted").pattern.source, "giu");
 const USAGE_SIGNATURE = new RegExp(USAGE_LIMIT_LINE.source, "giu");
 // 실측 Claude 한도 줄 꼴: `⎿  You've hit your session limit · resets 12:40pm (Asia/Seoul)`, `… Fable limit · resets Nov 17 at 4pm (Asia/Seoul)`.
-const CLAUDE_LIMIT_SHAPE = /^(?:[⏺⎿●✗⚠]\s+)?You['’]ve hit your (?:[\w-]+ ){0,2}limit\s+·\s+resets\s+[^·()]{1,40}?(?:\s+\([\w/+-]+\))?\s*$/u;
+// 머리표는 예전 기호 또는 첫 칸의 알림 머리표(NOTICE_HEAD)다. 좁은 창에서 접힌 줄은 이어 붙여(joinNoticeRows) 같은 식으로 본다.
+const LEAD = `^(?:(?:[⏺⎿●✗⚠]|${NOTICE_HEAD})\\s+)?`;
+const HIT_LIMIT = `${LEAD}You${APOSTROPHE}ve\\s+hit\\s+your\\s+(?:[\\w-]+\\s+){0,2}limit`;
+const CLAUDE_LIMIT_SHAPE = new RegExp(`${HIT_LIMIT}\\s+${DOT}\\s+resets\\s+(?=\\S)[^·()]{1,40}?(?:\\s+\\([\\w/+-]+\\))?\\s*$`, "u");
 // 초기화 시각이 없는 맨 한도 줄은 바로 아래에 슬래시 안내 줄(`  /upgrade to increase your usage limit.`·`  /usage-credits to …`)이 붙을 때만 받는다.
 // 도구 출력 안의 맨 문구(known-f5)·설명 문장(known-f7)에는 그 안내가 없다.
-const CLAUDE_LIMIT_BARE = /^(?:[⏺⎿●✗⚠]\s+)?You['’]ve hit your (?:[\w-]+ ){0,2}limit\.?\s*$/u;
+const CLAUDE_LIMIT_BARE = new RegExp(`${HIT_LIMIT}\\.?\\s*$`, "u");
 const SLASH_HINT = /^\s+\/[\w-]+\b/u;
 
 // 또는 바로 위(빈 줄·가로선 건너뜀)가 턴 끝 줄(`✻ Baked for 10s · done …`)이라 턴이 끝난 뒤 처음 나온 시스템 줄일 때.
 // 요약 배너(`⏺ Usage limit reached · continuing automatically at …`)는 한도 줄이 아니라 안내다. claudeLimitLine이 입력창 바로 위의 이 배너를 고르면
-// (배너가 상세 줄보다 아래인 순서 — 2026-11-18 실제 화면), 배너 바로 위(빈 줄·가로선만 건너뜀)의 실측 꼴 상세 줄(`⎿ You've hit your Fable limit · resets …`)을
+// (배너가 상세 줄보다 아래인 순서 — 2026-11-18 실제 화면), 배너 바로 위(빈 줄·가로선과 상세 줄에 붙은 `/` 안내 줄만 건너뜀)의 실측 꼴 상세 줄(`⎿ You've hit your Fable limit · resets …`)을
 // 한도 줄로 쓴다(복귀 시각이 같을 때만 — 아래). 상세 줄이 없거나 실측 꼴이 아니거나 시각이 다르면 배너 그대로 돌려줘 예전과 같이 한도로 올리지 않는다(배너만 있는 화면은 정체 경로).
-const CLAUDE_BANNER = /^(?:[⏺⎿●✗⚠]\s+)?Usage limit reached\b/u;
-const LEAD_SYMBOL = /^(?:[⏺⎿●✗⚠]\s+)?/u;
+const CLAUDE_BANNER = new RegExp(`${LEAD}Usage\\s+limit\\s+reached\\b`, "u");
+const LEAD_SYMBOL = new RegExp(LEAD, "u");
 const clockKey = (clock, meridiem) => `${clock}${meridiem}`.toLowerCase();
 const CLOCK_TIME = /\b(\d{1,2}(?::\d{2})?)\s*([ap]m)\b/giu;
-const CONTINUING_AT = /(?:continuing|set to continue) automatically at\s+(\d{1,2}(?::\d{2})?)\s*([ap]m)\b/giu;
+const CONTINUING_AT = /(?:continuing|set\s+to\s+continue)\s+automatically\s+at\s+(\d{1,2}(?::\d{2})?)\s*([ap]m)\b/giu;
 // 문자열 안 마지막 시각(`Nov 17 at 4pm` → `4pm`). 날짜 부분은 비교하지 않는다.
 const lastClockTime = (text) => { let last = null; for (const m of text.matchAll(CLOCK_TIME)) last = clockKey(m[1], m[2]); return last; };
+// lines[last]에서 끝나는 알림 줄: 그 줄 그대로이거나, 접혔으면 위쪽 머리표 줄부터 이어 붙인 한 줄({line, at}).
+// 들여쓴 새 머리표 줄은 인용이라 읽지 않는다.
+function noticeEndingAt(lines, last) {
+  const whole = (at, line) => (INDENTED_NOTICE.test(lines[at]) ? { line: "", at } : { line, at });
+  for (let at = last; at >= 0 && last - at < 9 && !RULE_OR_BLANK.test(lines[at]); at--) {
+    const joined = at < last && joinNoticeRows(lines, at);
+    if (joined) return joined.end === last ? whole(at, joined.line) : whole(last, lines[last].trim());
+  }
+  return last >= 0 ? whole(last, lines[last].trim()) : { line: "", at: last };
+}
+const INDENTED_NOTICE = new RegExp(`^\\s+${NOTICE_HEAD}\\s`, "u");
 function claudeLimitDetail(screen, found) {
   if (!CLAUDE_BANNER.test(found.line)) return found;
   const lines = screen.split("\n");
-  let above = found.at - 1;
-  while (above >= 0 && (RULE_OR_BLANK.test(lines[above]) || CLAUDE_BANNER.test(lines[above].trim()))) above--;
-  const line = above >= 0 ? lines[above].trim() : "";
+  let above = found.at - 1, detail;
+  for (;;) {
+    while (above >= 0 && RULE_OR_BLANK.test(lines[above])) above--;
+    detail = noticeEndingAt(lines, above);
+    if (above < 0 || !CLAUDE_BANNER.test(detail.line)) break;
+    above = detail.at - 1;
+  }
+  // 상세 줄 바로 아래에 붙은 `/` 안내 줄(`     /usage-credits to …`, 여러 줄 가능)만 건너뛴다. 안내 줄 위가 빈 줄·배너·다른 글이면 읽지 않는다.
+  const hint = above;
+  while (above >= 0 && SLASH_HINT.test(lines[above])) above--;
+  if (above < hint) detail = noticeEndingAt(lines, above);
+  const { line } = detail;
   if (!CLAUDE_LIMIT_SHAPE.test(line)) return found;
   // 짝짓기 조건: 상세 줄의 복귀 시각(`resets 11pm`)이 배너 줄과 그 아래 화면(자동 계속 안내 포함)의 `continuing|set to continue automatically at 11pm`과 같을 때만.
   // 응답·도구 출력에 인용된 옛 상세 줄(다른 시각)이 무관한 배너와 짝지어 오탐을 만들지 않게 한다. 비교할 시각이 없거나 다르면 짝짓지 않는다.
   const detailTime = lastClockTime(line.split(/\bresets\s+/iu)[1] ?? "");
   if (!detailTime) return found;
   const resumes = new Set([...lines.slice(found.at).join("\n").matchAll(CONTINUING_AT)].map((m) => clockKey(m[1], m[2])));
-  return resumes.has(detailTime) ? { line, head: line.replace(LEAD_SYMBOL, ""), at: above } : found;
+  return resumes.has(detailTime) ? { line, head: line.replace(LEAD_SYMBOL, ""), at: detail.at } : found;
 }
 
+// 실측 꼴이면 그 한도 줄(접혔으면 이어 붙인 줄)을, 아니면 null을 준다.
 function claudeLimitShape(screen, found) {
-  if (CLAUDE_LIMIT_SHAPE.test(found.line)) return true;
-  if (!CLAUDE_LIMIT_BARE.test(found.line)) return false;
+  if (CLAUDE_LIMIT_SHAPE.test(found.line)) return found;
   const lines = screen.split("\n");
-  if (SLASH_HINT.test(lines[found.at + 1] ?? "")) return true;
+  const joined = joinNoticeRows(lines, found.at);
+  if (joined && CLAUDE_LIMIT_SHAPE.test(joined.line)) return { line: joined.line, head: joined.line.replace(LEAD_SYMBOL, ""), at: found.at };
+  if (!CLAUDE_LIMIT_BARE.test(found.line)) return null;
+  if (SLASH_HINT.test(lines[found.at + 1] ?? "")) return found;
   let above = found.at - 1;
   while (above >= 0 && RULE_OR_BLANK.test(lines[above])) above--;
-  return above >= 0 && TURN_DONE.test(lines[above]);
+  return above >= 0 && TURN_DONE.test(lines[above]) ? found : null;
 }
 
 // 입력 한 번이면 이어가는 멈춤 줄(`resume`)이면 경보에 붙일 안내 한 줄. 아니면 null. 이 함수는 사람이 실행할 명령만 알린다
@@ -392,9 +418,9 @@ export function currentStopPhrases(screen) {
   // 멈춤 줄 둘(자동 계속 멈춤·로그인 시간 초과)도 같은 자리(빈 입력창 바로 위 응답 줄)에서 읽는다. 위에 한도 배너가 있어도 새 줄이 이긴다.
   const isResume = Boolean(picked && phraseOfLine(picked.line)?.resume);
   if (isResume) found.set(lineKey(picked.head.slice(0, 40), picked.line), picked.line);
-  const claude = !isResume && picked && claudeLimitDetail(screen, picked);
+  const claude = !isResume && picked && claudeLimitShape(screen, claudeLimitDetail(screen, picked));
   let claudeMatched = false;
-  if (claude && claudeLimitShape(screen, claude) && phraseOfLine(claude.line)?.id === "usage-limit") {
+  if (claude && phraseOfLine(claude.line)?.id === "usage-limit") {
     found.set(lineKey(claude.head.slice(0, 40), claude.line), claude.line);
     claudeMatched = true;
   }
