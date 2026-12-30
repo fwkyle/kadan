@@ -99,13 +99,14 @@ function workAt(home,key){
 // given: 대시보드 목록이 캐시 잠금 안에서 넘긴 상태표 행({rows}). 호출자가 원장 상태(ledgerState)를 주면 그것을 쓴다.
 // ledgerState가 null이면 부르는 쪽이 이미 읽기에 실패한 것이다(tree-wall). 다시 읽지 않고 모름으로 닫는다.
 // narrowLedger: 단발 CLI(work list·show)만 켠다. 이 업무들에 연결된 줄만 원본에서 읽는다. 아무것도 없으면 전체 읽기다.
+// readLinked: 그 줄을 읽는 방법. work show만 넘긴다(최근 통과 검수와 원장을 한 번에 읽는다).
 function readFollowupSources(home,works,snapshot,given=null){
  const sources={cards:[],ledgerState:null,ledgerRows:null,decisions:[],error:null};
  try{
   sources.cards=snapshot.cards??heads(home,'cards');
   if(given)sources.ledgerRows=given.rows;
   else if(snapshot.ledgerState===null)throw new Error(corruptLedger);
-  else if(snapshot.narrowLedger)sources.ledgerRows=readLinkedLedgerRows(home,works,sources.cards);
+  else if(snapshot.narrowLedger)sources.ledgerRows=readLinkedLedgerRows(home,works,sources.cards,snapshot.readLinked);
   else sources.ledgerState=snapshot.ledgerState??readLedgerState(home);
   if(snapshot.decisionError)throw new Error(snapshot.decisionError);
   sources.decisions=snapshot.decisions??new DecisionStore(home).readList({dashboard:true}).decisions;

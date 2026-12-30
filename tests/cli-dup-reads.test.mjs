@@ -261,7 +261,7 @@ for (const [name, damageHome] of Object.entries(brokenLinks)) {
     assert.throws(() => readLinkedLedgerRows(home, all, []), error => error.message === corruptLedger && error.status === 503);
     assert.deepEqual(plain(narrowWay(home, all)), plain(oldWay(home, all)));
     for (const work of workCommand(['list'], {}, {home})) assert.equal(work.followup.state, 'unknown', work.key);
-    // show는 이어지는 머지 확인이 원장 전체를 따로 읽어 예전부터 오류로 멈춘다.
+    // show는 최근 통과 검수가 같은 손상을 그대로 던져 예전부터 오류로 멈춘다.
     assert.throws(() => workCommand(['show', 'r/w1'], {}, {home}), /도메인 원장/);
   });
 }
