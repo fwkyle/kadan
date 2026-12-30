@@ -698,6 +698,22 @@ export function blockModel(home, {model, roles, ...meta}) {
   });
 }
 
+// 막은 범위(roles, 비우면 모든 역할) 안에서 그 모델을 쓰는 자리의 안내 줄. 없으면 빈 목록이다. 범위는 시작 거절과 같은 판정(blocks)으로 본다.
+// 모든 프리셋을 보고, 기계 공통 자리는 machine으로 적는다(kadan runners show의 scope 이름). 프리셋에 남아 쓰이지 않는 옛 값은 뺀다.
+export function blockedUseLines(settings, model, roles) {
+  const list = String(roles ?? '').split(',').map(v => v.trim()).filter(Boolean);
+  const entry = {model, ...(list.length ? {roles: list} : {})};
+  const homes = [...Object.entries(settings.presets).map(([name, preset]) => [name, presetSlotsOnly(settings, preset)]),
+    ...(hasMachine(settings) ? [['machine', settings.machine]] : [])];
+  const uses = homes.flatMap(([name, {roles: values, fallback}]) => [
+    ...Object.entries(values ?? {}).filter(([role, value]) => [].concat(value).some(v => blocks(entry, role, v?.model)))
+      .map(([role]) => `${name} ${role} 설정값`),
+    ...Object.entries(fallback ?? {}).flatMap(([role, items]) => [].concat(items)
+      .flatMap((item, i) => blocks(entry, role, item?.model) ? [`${name} ${role} 폴백 ${i + 1}번`] : [])),
+  ]);
+  return uses.length ? [...uses.map(use => `이 모델을 쓰는 자리: ${use}`), '이 자리로 새로 시작하면 거절된다'] : [];
+}
+
 // 정책 차단을 푼다. roles를 안 주면(null) 통째로, 주면 그 역할만 푼다. 남는 차단은 막은 이유를 그대로 두고, 푼 이유는 원장 사건에 남는다.
 // 전체 차단에서 일부만 풀면 나머지 역할을 모두 적은 항목이 되고, 자유 세션(solo)이 함께 풀리지 않게 fromGlobal 표식을 남긴다
 // (이어서 더 풀어도 유지, TODO:KDN-TODO-846). 빈 --roles는 전체 해제로 읽지 않고 거절한다.
