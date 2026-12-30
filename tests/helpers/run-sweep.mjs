@@ -50,10 +50,12 @@ export function findSockets(root) {
 }
 
 // 모든 프로세스의 작업 폴더(cwd)를 한 번에 읽는다(lsof 한 번, 약 0.4초). 실패하면 빈 표 — cwd 근거 없이 판정한다.
-function lsofCwds() {
-  const result = spawnSync('lsof', ['-a', '-d', 'cwd', '-Fpn'],
+// 시간 초과·출력 넘침(ENOBUFS)이면 받은 데까지만 온다. 끝에서 잘린 경로는 다른 폴더로 읽힐 수 있어 앞부분도 쓰지 않는다.
+export function lsofCwds(run = spawnSync) {
+  const result = run('lsof', ['-a', '-d', 'cwd', '-Fpn'],
     {encoding: 'utf8', timeout: 5000, maxBuffer: 16 * 1024 * 1024});
   const cwds = new Map();
+  if (result.error || result.signal || result.status !== 0) return cwds;
   let pid = null;
   for (const line of (result.stdout ?? '').split('\n')) {
     if (line.startsWith('p')) pid = Number(line.slice(1));

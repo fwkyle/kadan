@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
 import {stopChild} from './helpers/child-cleanup.mjs';
-import {cwdOwned, ownership, sweepRun} from './helpers/run-sweep.mjs';
+import {cwdOwned, lsofCwds, ownership, sweepRun} from './helpers/run-sweep.mjs';
 
 delete process.env.TMUX;
 delete process.env.TMUX_PANE;
@@ -40,6 +40,42 @@ test('소속 근거는 실제 cwd뿐: 명령줄·환경값·옵션·따옴표로
   }
   assert.equal(cwdOwned('relative/path', a), false);
   assert.equal(cwdOwned(path.join(a, 'missing'), a), false);
+});
+
+test('lsof가 시간 초과·출력 넘침·신호·실패로 끝나면 받은 앞부분도 쓰지 않아 소속 밖을 끄지 않는다', t => {
+  const {a} = folders(t);
+  // 실제 작업 폴더는 이름이 이어지는 옆 폴더(…-ABC)인데 출력이 …-AB에서 잘렸다. 그대로 믿으면 소속으로 읽힌다.
+  const stdout = `p900001\nn${a}`;
+  const row = {pid: 900001, identity: 'Wed Nov  4 02:22:02 2026 node helper.mjs'};
+  const sweep = result => {
+    const sent = [];
+    sweepRun(a, {list: () => [row], check: () => [row], cwds: () => lsofCwds(() => result),
+      signal: (pid, sig) => sent.push([pid, sig]), killServer: () => {}, sleep: () => {}, graceMs: 0});
+    return sent;
+  };
+  const failed = code => Object.assign(new Error(code), {code});
+  for (const [label, result] of [
+    ['시간 초과', {error: failed('ETIMEDOUT'), status: null, signal: 'SIGTERM', stdout}],
+    ['출력 넘침', {error: failed('ENOBUFS'), status: null, signal: 'SIGTERM', stdout}],
+    ['오류만 있음', {error: failed('ENOBUFS'), status: 0, signal: null, stdout}],
+    ['신호로 끝남', {status: null, signal: 'SIGKILL', stdout}],
+    ['비0 종료', {status: 1, signal: null, stdout}],
+    ['실행 파일 없음', {error: failed('ENOENT'), status: null, signal: null, stdout: null}],
+  ]) {
+    assert.equal(lsofCwds(() => result).size, 0, label);
+    assert.deepEqual(sweep(result), [], label);
+  }
+  // 대조: 같은 출력이 온전히 끝난 것이면 소속으로 읽고 끈다.
+  assert.deepEqual(sweep({status: 0, signal: null, stdout})[0], [900001, 'SIGTERM']);
+});
+
+test('실제 lsof: 온전히 끝나면 이 프로세스의 작업 폴더가 있고, 출력 상한을 넘기면 빈 표다', () => {
+  assert.equal(fs.realpathSync(lsofCwds().get(process.pid)), fs.realpathSync(process.cwd()));
+  let overflow;
+  const small = (command, args, options) => (overflow = spawnSync(command, args, {...options, maxBuffer: 64}));
+  assert.equal(lsofCwds(small).size, 0);
+  assert.equal(overflow.error?.code, 'ENOBUFS');
+  assert.match(overflow.stdout, /^p\d+/, '앞부분은 받았다');
 });
 
 test('실제 프로세스: 외부 cwd·TMPDIR 경계 반례는 보존하고 A·자식·별칭 cwd만 종료한다', async t => {

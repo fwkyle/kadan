@@ -451,6 +451,18 @@ const memoryHome = () => {
 const clock = () => { let t = 0; return {now: () => t, sleepFn: async ms => { t += ms; }}; };
 const quiet = {env: {}, log: () => {}, stdio: 'ignore'};
 const alive = pid => { try { process.kill(pid, 0); return true; } catch (error) { return error.code !== 'ESRCH'; } };
+// 신호로 끝난 손자는 부모가 먼저 사라지면 launchd·init이 거둘 때까지 좀비(ps 상태 Z)로 남고, 그동안 kill(pid, 0)은 성공한다.
+// 바쁜 CI에서 거두기가 늦으면 이미 끝난 손자를 살아 있다고 센다. 좀비는 끝난 것으로 본다.
+// 2026-12-04 CI 47165857987이 이 줄의 3초 상한에서 실패했다(종료 코드는 맞았다. 좀비였는지는 기록이 없어 추정이다).
+// 상한은 아래 손자의 수명(60초)보다 짧다: 스스로 끝나는 것을 신호로 끝난 것으로 세지 않는다.
+const processState = pid => spawnSync('ps', ['-o', 'stat=,ppid=', '-p', String(pid)], {encoding: 'utf8'}).stdout.trim();
+async function untilEnded(pid, ms = 15000) {
+  const end = Date.now() + ms;
+  while (alive(pid) && !processState(pid).startsWith('Z')) {
+    if (Date.now() > end) throw new Error(`PID ${pid}가 ${ms}ms 안에 끝나지 않음: 상태·부모 "${processState(pid)}"`);
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
 
 // 실행 중 보호 시험이 쓰는 작은 실제 프로세스: 자식 하나와 그 자식이 띄운 손자 하나. 둘 다 스스로 끝나는 상한이 있어 남지 않는다.
 // 손자는 (SIGTERM을 무시하게 했다면 처리기를 건 뒤에) 자기 PID를 파일에 적는다. 시험은 그 파일이 생긴 뒤에만 문턱을 넘긴다.
@@ -466,7 +478,7 @@ function tree(home, {ignoreTerm = false} = {}) {
   leftovers.add(pidFile);
   const grand = `${ignoreTerm ? "process.on('SIGTERM', () => {});" : ''}
     require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
-    setTimeout(() => process.exit(0), 20000);`;
+    setTimeout(() => process.exit(0), 60000);`;
   const command = node(`
     require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(grand)}], {stdio: 'ignore'});
     setTimeout(() => process.exit(3), 20000);
@@ -709,7 +721,7 @@ test('실행 중 압축 공간 85% 이상이 2번 연속이면 프로세스 그�
   // 끊기로 한 뒤에는 더 재지 않는다: 위험한 읽기는 정확히 2번이고, 재는 동안 자리는 쥐고 있었다.
   assert.equal(seen.filter(([pct]) => pct > 85).length, 2, JSON.stringify(seen));
   assert.ok(seen.every(([, locks]) => locks === 1));
-  await until(() => !alive(grandPid()), 3000); // 손자까지 끝났다
+  await untilEnded(grandPid()); // 손자까지 끝났다
   assert.equal(lockCount(home), 0);
   assert.deepEqual(logs.filter(m => /^메모리 보호/.test(m)).length, 1);
   assert.match(logs.at(-1), /^메모리 보호로 명령을 끊음\(종료 76\): 압축 공간 91\.2%\(세그먼트 91\.2%·보관 페이지 10\.0%\)·압박 정상·스왑 2\.0G\(참고\)\. 압축 공간 85% 이상이 2번 연속이라 이 명령의 프로세스 그룹을 끊는다\. 같은 명령을 바로 다시 돌리지 않는다$/);
@@ -727,7 +739,7 @@ test('SIGTERM을 무시하는 손자는 유예가 지난 뒤 그룹 SIGKILL로 �
   const took = performance.now() - stopAt;
   assert.deepEqual(outcome, {code: 76, started: true, memoryStop: true});
   assert.ok(took >= graceMs * 0.9, `유예(${graceMs}ms) 전에 끝남: ${took}ms`); // 자식이 먼저 죽어도 손자를 기다렸다
-  await until(() => !alive(grandPid()), 3000);
+  await untilEnded(grandPid());
   assert.equal(lockAtReturn, 0);
   assert.equal(residue(), before);
 });
@@ -737,7 +749,7 @@ test('압박 위급이면서 압축 공간 75% 이상이 2번 연속이어도 �
   const outcome = await runLimitedResult(home, 'build', command, {...quiet, log: m => logs.push(m),
     memory: {...MAC, pollMs: 20, graceMs: 5000, measure: () => sample(fs.existsSync(pidFile) ? 76 : 10, {pressure: fs.existsSync(pidFile) ? 4 : 1})}});
   assert.deepEqual(outcome, {code: 76, started: true, memoryStop: true});
-  await until(() => !alive(grandPid()), 3000);
+  await untilEnded(grandPid());
   assert.match(logs.at(-1), /^메모리 보호로 명령을 끊음\(종료 76\): 압축 공간 76\.0%.*압박 위급.*\. 압박 위급이면서 압축 공간 75% 이상이 2번 연속이라/);
   assert.equal(lockCount(home), 0);
 });
@@ -795,7 +807,7 @@ test('limit run이 받은 SIGINT·SIGTERM·SIGHUP은 자식 하나가 아니라 
     run.child.kill(signal);
     const result = await run.done;
     assert.equal(result.code, 128 + os.constants.signals[signal], `${signal}: ${result.stderr}`);
-    await until(() => !alive(pid), 3000);
+    await untilEnded(pid);
     assert.equal(lockCount(home), 0);
   }
 });
@@ -926,7 +938,7 @@ test('끄는 스위치가 놓인 채 시작해도 도는 중에 치우면 다음
     fs.rmSync(off);
     assert.deepEqual(await run, {code: 76, started: true, memoryStop: true});
     assert.equal(calls, 2);
-    await until(() => !alive(grandPid()), 3000);
+    await untilEnded(grandPid());
     assert.equal(lockCount(home), 0);
   } finally { if (inherited !== undefined) process.env[MEMORY_OFF_ENV] = inherited; }
 });
@@ -988,8 +1000,8 @@ test('명령이 정상으로 끝나면 같은 그룹에 손자가 남아 있어�
     const pid = Number(fs.readFileSync(pidFile, 'utf8'));
     assert.equal(alive(pid), true);
     fs.writeFileSync(stop, 'x');
-    await until(() => fs.existsSync(heard), 3000);
-    await until(() => !alive(pid), 3000);
+    await until(() => fs.existsSync(heard));
+    await untilEnded(pid);
   }
 });
 
@@ -1093,7 +1105,7 @@ test('SIGKILL 뒤에도 선두가 살아 있으면 그 종료를 기다리지 �
     assert.deepEqual(await runLimitedResult(home, 'build', node('process.exit(0)'), {...quiet, memory: {enabled: false}}), {code: 0, started: true});
   } finally {
     fs.writeFileSync(stop, 'x'); // 시험이 스스로 정리한다: 남긴 선두를 끝낸다
-    await until(() => !alive(pid), 5000);
+    await untilEnded(pid);
   }
 });
 
@@ -1131,7 +1143,7 @@ test('끝내 남은 선두를 붙들지 않는다: limit run을 부른 프로세
     assert.equal(lockCount(home), 0);
   } finally {
     fs.writeFileSync(stop, 'x');
-    await until(() => !alive(pid), 8000);
+    await untilEnded(pid);
   }
 });
 
