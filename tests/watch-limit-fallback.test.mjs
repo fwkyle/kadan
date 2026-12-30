@@ -474,6 +474,20 @@ test('runWatch: 다시 뜬 뒤 그 경보가 뜨기 훨씬 전의 기록은 같�
     {calls: 1, held: 1, usage: null, swap: false});
 });
 
+test('runWatch: 다시 뜬 뒤 세션이 시작할 때 이미 30분이 지난 기록은 누가 부른 것이든 쓰지 않는다', async t => {
+  // 세션 시작은 0분, 경보는 1분이다. 경보 행에서 33분 안이어도 시작 때 이미 나눠 쓸 수 없던 결과다. 이번 3%의 기록은 원장에 남지 못했다.
+  for (const [minutes, name] of [[-31, 'qa-other'], [-31, 'qa-worker'], [-30, 'qa-other']])
+    assert.deepEqual(await restoredCase(t, 3, {seed: [refreshRow(minutes, 98, name)], dropRefresh: true}),
+      {calls: 1, held: 1, usage: null, swap: false}, `${minutes}분 ${name}`);
+});
+
+test('runWatch: 보류 중에 세션이 새로 떠도 경보가 뜬 때의 세션 시작으로 따져 처음 결과를 쓴다', async t => {
+  // 1분에 받은 3%는 35분에 새로 뜬 세션에서 보면 34분 전이지만, 경보는 0분에 시작한 세션에서 떴다.
+  const again = start('qa-worker', GPT, {roleProfile: 'worker', panePid: 1, harness: GPT.runner, model: GPT.model, t: stampOf(35)});
+  assert.deepEqual(await restoredCase(t, 3, {restartAt: 40, heldUntil: 42, until: 45, atRestart: [again]}),
+    {calls: 1, held: 1, usage: '주간 3%', swap: false});
+});
+
 test('runWatch: 다시 뜬 뒤 30분을 거의 채워 나눠 쓴 결과도 경보 행이 늦게 찍혔다고 버리지 않는다', async t => {
   // 1분 순회 기준 29분 59초 전 결과. 4초와 기록된 최장 순회 130초만큼 늦은 경보 행.
   for (const rowDelayMs of [4000, 130_000])

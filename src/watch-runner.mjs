@@ -48,7 +48,7 @@ import {
 } from "./watch-super-first.mjs";
 import { applyWingmanRoute, WINGMAN_BASIS } from "./autopilot-wingman.mjs";
 import { runDailyHierarchyPrune } from "./watch-prune.mjs";
-import { createOcxRefresher, codexBasis, ocxAlertLine, OCX_REFRESH_INTERVAL_MS } from "./ocx-refresh.mjs";
+import { createOcxRefresher, codexBasis, generationStart, ocxAlertLine, OCX_REFRESH_INTERVAL_MS } from "./ocx-refresh.mjs";
 import { spawnSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -1423,6 +1423,9 @@ export async function runWatch({
         const openedAt=Date.parse(rows[rows.findLastIndex(e=>e.resolved)+1]?.t);
         const found=(handle?handle.kind(['ocx-refresh']):entries).findLast(e=>e?.kind==='ocx-refresh'&&Date.parse(e.t)<=openedAt);
         if(!found||!(openedAt-sinceMs(found)<OCX_REFRESH_INTERVAL_MS+ALERT_ROW_DELAY_MS))return null;
+        // 경보가 뜬 세션이 시작할 때 이미 30분이 지난 기록은 나눠 썼을 수 없다. 시작 시각을 모르면 위 기준만 쓴다.
+        const startedAt=Date.parse(generationStart(starts.filter(e=>Date.parse(e?.t)<=openedAt),a.role)?.t);
+        if(startedAt-sinceMs(found)>=OCX_REFRESH_INTERVAL_MS)return null;
         return {outcome:found.outcome,exitCode:found.exitCode??null,usage:found.usage??{},cached:true,
           ageMs:Math.max(0,cycleAt-sinceMs(found))};
       };
