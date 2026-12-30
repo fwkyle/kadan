@@ -190,14 +190,21 @@ export function cardHandovers(card, entries, cards = null) {
 
 // 결과를 등록한 뒤 카드의 범위·저장소·담당이 바뀌어 그 결과가 낡았는가(12-25 F14·F17). 재발령·재오픈은 부르는 쪽이 따로 본다.
 // 담당 차이는 등록 뒤 확정된 이 실행의 인계로 등록한 담당에서 지금 담당까지 이어질 때만 바뀐 것으로 보지 않는다.
-// 재배정은 이어지지 않는다.
+// 재배정은 이어지지 않는다. 다만 새 발령 없이 담당만 바꾼 동안에도 changes는 낡지 않는다: 재배정만으로 반대 의견이
+// 사라지면 머지 관문이 우회된다(2026-12-29 결정). 카드 단계(rallyStep)는 보지 않는다: 업무에 검수로 연결됐는데
+// 카드 단계가 구현·수정인 실행도 관문은 검수로 센다. pass·implemented 등 다른 결과는 낡는다.
 //  registered: 결과를 등록한 때의 {scope, role, repoPath}   stored: 저장된 마지막 카드
 //  role: 인계를 반영한 지금 담당   reportedAt: 등록 시각
 //  runs: 카드의 실행들(handovers = 확정 인계 [{from, to, at}], card-center)
 export function changedSinceReport({registered, stored, role, runs, reportedAt}) {
   if (!registered) return false;
   if (['scope', 'repoPath'].some(name => registered[name] !== stored[name])) return true;
-  if (registered.role === stored.role) return false;
+  if (!roleReassignedSinceReport({registered, stored, role, runs, reportedAt})) return false;
+  return stored.result?.outcome !== 'changes';
+}
+// 결과를 등록한 뒤 확정 인계 없이 담당만 바뀌었는가. 받는 값은 changedSinceReport와 같다.
+export function roleReassignedSinceReport({registered, stored, role, runs, reportedAt}) {
+  if (!registered || registered.role === stored.role) return false;
   return !(runs ?? []).some(run => {
     let holder = registered.role, moved = false;
     for (const hop of run.handovers ?? []) {

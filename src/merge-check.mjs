@@ -44,10 +44,14 @@ export function reviewsFromCenter(center, work, cardsByKey = null) {
     const s = stage(card);
     if (s.outcome !== 'pass' && s.outcome !== 'changes') continue;
     const role = typeof card.role === 'string' && card.role.trim() ? card.role.trim() : null;
+    // 새 발령·확정 인계 없이 담당만 바뀐 changes는 담당을 비워 카드별로 센다: 지금 담당으로 묶으면 다른 카드의 pass에 가려진다.
+    // 등록한 담당은 담당이 비워진 카드에서도 남긴다(커밋 없는 changes를 누가 냈는지 가릴 때 쓴다).
+    const moved = s.outcome === 'changes' && s.reassigned;
+    const reportedRole = moved ? listFactsOf(card).registered?.role?.trim() : null;
     picks.push({
       key: card.key,
-      role,
-      ...handedOver(card, role),
+      role: moved ? null : role,
+      ...(moved ? (reportedRole ? {reportedRole} : {}) : handedOver(card, role)),
       at: s.resultAt,
       outcome: s.outcome,
       index,
@@ -102,8 +106,10 @@ export function reviewRoster(work, byKey) {
   (work?.executions ?? []).forEach((link, index) => {
     const card = byKey.get(link.key);
     if (!card || (link.phase !== 'review' && card.rallyStep !== 'review') || ENDED.has(card.displayState)) return;
-    const outcome = ['pass', 'changes'].includes(stage(card).outcome) ? stage(card).outcome : null;
-    const role = typeof card.role === 'string' && card.role.trim() ? card.role.trim() : null;
+    const s = stage(card), outcome = ['pass', 'changes'].includes(s.outcome) ? s.outcome : null;
+    // 새 발령·확정 인계 없이 담당만 바뀐 changes도 담당을 비운다: 지금 담당의 판정으로 세면 그 담당의 pass·changes에 가려진다.
+    const named = !(outcome === 'changes' && s.reassigned) && typeof card.role === 'string';
+    const role = named && card.role.trim() ? card.role.trim() : null;
     // 실제 전달 시각: 원장 send 중 이 실행 키로 이 역할에 간 첫 전달. 배정·결과만 있으면 null(반박 증명이 거절된다).
     const sends = (card.runs ?? []).filter(r => r.role === role && r.taskConnection?.state === 'resolved'
       && r.executionKey === card.key).map(r => Date.parse(r.firstSentAt));
@@ -111,7 +117,7 @@ export function reviewRoster(work, byKey) {
     roster.push({
       key: card.key, role, ...(outcome ? handedOver(card, role) : {}), outcome,
       sha: outcome ? normalizeSha(card.result?.reviewedSha) : null,
-      at: outcome ? stage(card).resultAt : null, sentAt, index,
+      at: outcome ? s.resultAt : null, sentAt, index,
     });
   });
   const clashes = (a, b) => a.role === b.role && a.outcome && b.outcome && [a.outcome, b.outcome].includes('changes')

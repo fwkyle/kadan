@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import {buildRallies,countedCards} from './rallies.mjs';
 import {statusLabel} from './status-labels.mjs';
 import {listFactsOf} from './card-list-facts.mjs';
-import {changedSinceReport} from './handover-state.mjs';
+import {changedSinceReport,roleReassignedSinceReport} from './handover-state.mjs';
 
 const outcomes={implemented:'구현 결과 등록',pass:'통과',changes:'수정 필요',exception:'검수 중단',ok:'실행 완료',failed:'실행 실패'};
 const ended=new Set(['cancelled','superseded']);
@@ -11,11 +11,13 @@ const date=value=>Date.parse(value)||0;
 
 // 결과 판정과 실행 종료는 별개다. 새 발령 뒤에는 이전 결과를 현재 검수로 세지 않는다.
 // 등록 뒤 담당만 달라졌으면, 이 실행의 확정 인계로 등록한 담당에서 지금 담당까지 이어질 때만 그 결과를 유지한다(12-25 F17).
+// 예외: 인계 없이 담당만 바뀐 changes는 유지하고 reassigned로 알린다(머지 판정이 그 changes를 따로 세는 데 쓴다).
+// reassigned는 취소·대체로 닫은 카드에도 남긴다: 닫힌 유일한 구현·수정 카드도 "재검수 필요"를 판단하는 데 쓴다.
 export function stage(card){
  const result=card.result,latestSend=Math.max(0,...(card.runs||[]).map(r=>date(r.sentAt)));
  const facts=listFactsOf(card);
- const changed=changedSinceReport({registered:facts.registered,stored:card,role:card.role,runs:card.runs,
-  reportedAt:result?.at});
+ const since={registered:facts.registered,stored:card,role:card.role,runs:card.runs,reportedAt:result?.at};
+ const changed=changedSinceReport(since);
  const reopened=facts.reopenMax!==null&&facts.reopenMax>date(result?.at);
  const stale=!!result&&(!date(result.at)||latestSend>date(result.at)||changed||reopened);
  const current=!!result&&!stale&&!ended.has(card.displayState);
@@ -23,7 +25,8 @@ export function stage(card){
   state:card.displayState,stateLabel:card.displayState?statusLabel(card.displayState):'상태 모름',
   recordedOutcome:result?.outcome||null,
   outcome:current?result.outcome:null,outcomeLabel:current?(outcomes[result.outcome]||'판정 모름'):result?'이전 판정 · '+(outcomes[result.outcome]||'모름'):'결과 미등록',
-  resultAt:result?.at||null,resultBy:result?.by||null,hasResult:!!result,stale};
+  resultAt:result?.at||null,resultBy:result?.by||null,hasResult:!!result,stale,
+  reassigned:!!result&&!stale&&roleReassignedSinceReport(since)};
 }
 
 export function buildReviewFlows(cards=[]){
@@ -52,7 +55,7 @@ export function buildReviewFlows(cards=[]){
   else if(review?.outcome==='changes'){verdict='changes';label='수정 필요';}
   else if(review?.outcome==='exception'||review?.state==='failed'){verdict='exception';label='검수 중단';}
   else if(review){label=review.outcome==='ok'||review.state==='done'?'검수 판정 미기록':review.state==='running'?'검수 중':'검수 대기';}
-  if(review?.outcome==='pass'&&latest.work.some(c=>c.stale||date(c.resultAt)>date(review.resultAt))){verdict='pending';label='구현 변경 뒤 재검수 필요';}
+  if(review?.outcome==='pass'&&latest.work.some(c=>c.stale||c.reassigned||date(c.resultAt)>date(review.resultAt))){verdict='pending';label='구현 변경 뒤 재검수 필요';}
   if(warnings.length){verdict='unconfirmed';label='연결 확인 필요';}
   else if(!latest){verdict='unconfirmed';label='검수 연결 전';}
   // 뒤의 구현 결과가 아직 없으면 앞선 라운드의 PASS를 최종 판정으로 쓰지 않는다.
