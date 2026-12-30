@@ -92,7 +92,8 @@ export function buildWatchScope(cards, entries, parents = new Map(), works = [],
 
 // 아래 감독이 직속 상위에게 보내 아직 답을 못 받은 질문. 발령된 실행이 하나도 없어도 그 상위는 답할 수 있어야 한다(KDN-TODO-1132:
 // 답할 최상위 감독이 한도로 멈췄는데 점검 범위 밖이라 14시간 동안 경보가 없었다). 점검 범위에만 쓴다: 답할 책임 목록(peerResponsibilities)과
-// 놀고 있음은 바꾸지 않는다. 감독인지는 시작 기록의 프로필로 보고, 프로필이 없는 옛 역할만 관계표에서 하위를 둔 상위인지로 본다.
+// 놀고 있음 규칙은 바꾸지 않는다(업무에 붙인 질문은 원래 상위의 할 일이라, 범위에 들면 그 규칙이 그대로 적용된다).
+// 감독인지는 시작 기록의 프로필로 보고, 프로필이 없는 옛 역할만 관계표에서 하위를 둔 상위인지로 본다.
 // 업무 조건은 슈퍼 간 질문과 같다: 붙인 업무가 열려 있지 않거나, 이 우편을 받아 만든 업무가 일시정지면 뺀다.
 // 이 데이터가 10배면? 수집 때 준비한 답 대기 우편과 접힌 프로필 표만 읽는다. 남은 질문 수 × 업무 수만큼 비교하고 지난 우편 수와는 무관하다.
 function upwardQuestions(entries, parents, works) {
@@ -145,7 +146,8 @@ export function buildSupervisorScope(cards, entries, parents = new Map(), works 
       add(role, {role, taskId:`work:${work.key}`, t:opened?.at ?? null, workKey:work.key});
     }
   }
-  // 다른 일로 이미 범위에 든 감독에게는 더하지 않는다: 질문이 오갈 때마다 책임 지문(watchResponsibility)이 바뀌어 진행 중인 관찰이 버려진다.
+  // 받는 감독이 다른 일로 이미 범위에 들었으면 더하지 않는다(그때는 상위 사슬도 이미 들어 있다).
+  // 더하면 질문이 오갈 때마다 책임 지문(watchResponsibility)이 바뀌어 진행 중인 관찰이 버려진다.
   const covered = new Set(tasks.map(e => e.role));
   for (const question of upwardQuestions(entries, parents, works)) {
     if (!covered.has(question.role)) add(question.role, question);

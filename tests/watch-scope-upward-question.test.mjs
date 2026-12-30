@@ -131,7 +131,7 @@ const limitScreen = head => [`${head} Usage limit reached again · set to contin
   "  ⎿  You've hit your 5-hour limit · resets 10:30pm (Asia/Seoul)", ...PROMPT].join('\n');
 
 async function watch({question, topScreen, until = 45}) {
-  const entries = [...starts, ...(question ? [ask(BOSS, TOP)] : [])];
+  const entries = [...starts, ...(question ? [ask(BOSS, TOP, question === true ? {} : question)] : [])];
   const records = [], userNotices = [], nudges = [], sent = [];
   let minute = 2;
   const controller = new AbortController();
@@ -144,7 +144,7 @@ async function watch({question, topScreen, until = 45}) {
     resume429: () => assert.fail('자동 재개 없음'),
     sendAlert: (role, message) => sent.push({role, message}),
     sendNudge: (role, message) => nudges.push({role, message}),
-    record: e => { records.push(e); entries.push({...e, t: stamp(minute)}); },
+    record: e => { records.push({...e, minute}); entries.push({...e, t: stamp(minute)}); },
     spawn: (cmd, args) => { if (cmd === 'osascript') userNotices.push(args.join(' ')); return {status: 0, stdout: ''}; },
     print: () => {},
     sleep: async () => { if (++minute >= until) controller.abort(); },
@@ -163,7 +163,22 @@ test('runWatch: 질문을 안은 최상위 감독이 한도 화면이면 사용�
   assert.deepEqual(without.alerts, [], '질문이 없으면 전과 같이 점검 밖이다');
 });
 
-test('runWatch: 평소 화면이면 질문이 있어도 놀고 있음과 새 알림이 생기지 않는다', async () => {
+test('runWatch: 평소 화면이면 업무에 붙이지 않은 질문은 놀고 있음과 새 알림을 만들지 않는다', async () => {
   const r = await watch({question: true, topScreen: IDLE});
   assert.deepEqual([r.alerts, r.nudges, r.userNotices, r.sent], [[], [], [], []]);
+});
+
+// 놀고 있음은 원래 업무에 붙인 질문을 답할 상위의 할 일로 센다. 점검 범위에 들어 화면 시간을 재게 되면서, 발령 이력이 있는 업무와
+// 같은 기존 규칙(15분 본인, 30분 상위)이 발령 전 업무에도 적용된다(2026-12-30 감독 결정). 관찰은 2분에 시작한다.
+test('runWatch: 업무에 붙인 질문이면 기존 놀고 있음 규칙대로 15분에 본인, 30분에 상위에게 알리고, 한도 화면이면 한도만 알린다', async () => {
+  const question = {workKey: work.key};
+  const idle = await watch({question, topScreen: IDLE});
+  assert.deepEqual(idle.alerts.map(e => [e.minute - 2, e.alertKind, e.role, e.recipient]),
+    [[15, '놀고 있음', TOP, TOP], [30, '놀고 있음', TOP, '@user']]);
+  assert.deepEqual(idle.nudges.map(n => n.role), [TOP]);
+  assert.equal(idle.userNotices.length, 1);
+  const limited = await watch({question, topScreen: limitScreen('⏺')});
+  assert.deepEqual(limited.alerts.map(e => [e.alertKind, e.role, e.recipient]), [['한도', TOP, '@user']]);
+  assert.deepEqual(limited.nudges, []);
+  assert.equal(limited.userNotices.length, 1);
 });
