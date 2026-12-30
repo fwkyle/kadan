@@ -2,6 +2,7 @@
 // 저장된 상태(status)는 그대로 두고 계산한 상태(effectiveStatus)와 완료 시각(doneAt)을 더한다.
 // 판정은 대시보드의 '실행 끝·카드 열림'(card-center doneButOpen)과 같아야 한다. 카드 저장소와 원장은 진짜다.
 import './helpers/isolated-home.mjs';
+import {plantReassign} from './helpers/old-reassign.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -15,6 +16,7 @@ import {CardStore} from '../src/card-store.mjs';
 import {buildCardCenter} from '../src/card-center.mjs';
 import {cardCommand} from '../src/card-command.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
+import {openTaskIds} from '../src/handover-state.mjs';
 import {runCardChecks} from '../src/completion-checks.mjs';
 import {ledgerStreams} from '../src/ledger-domains.mjs';
 import {createWatchStoreReaders} from '../src/watch-store-cache.mjs';
@@ -222,6 +224,92 @@ for (const again of [false, true]) for (const [name, [last, act, role]] of Objec
     assertOpen(f, key, 'assigned', role);
   });
 }
+
+// 완료 전에 이미 선임에게 되돌려 놓은 카드는 완료 뒤에 바뀐 것이 없다. 그 뒤 메모가 최근 저장 시각만 바꿔도 끝난 카드다(fcd25249-1).
+const CHECKS = '\n## 완료 검사\n- file ok.txt exists\n';
+const autoMemo = async (f, key) => {
+  assert.equal((await runCardChecks(f.home, key, {by: '감독'})).recorded, 'recorded');
+};
+const report = (f, key, by) => cardCommand(['progress', key],
+  {activity: 'running', revision: f.store.get(key).revision, note: '진행'}, {home: f.home, by});
+for (const [name, {before, act = memo}] of Object.entries({
+  '일반 메모': {},
+  '자동 메모': {act: autoMemo},
+  '후임이 진행을 보고한 뒤 되돌림': {before: (f, key) => report(f, key, B)},
+})) {
+  test(`완료 전에 선임에게 되돌린 카드는 후임이 끝낸 뒤 메모로 풀리지 않는다: ${name}`, async () => {
+    const f = fixture(), key = f.add('card-a', {checks: CHECKS});
+    fs.writeFileSync(path.join(f.home, 'ok.txt'), 'ok');
+    await f.send(key); await f.handover(key); await before?.(f, key);
+    await f.update(key, {role: A}); await f.done(key, B);
+    const at = f.doneAt();
+    assertDone(f, key, at, A, '메모 전');
+    await act(f, key);
+    assertDone(f, key, at, A, '메모 뒤');
+    await f.update(key, {role: C});
+    assertOpen(f, key, 'assigned', C, '그 뒤 진짜 재배정');
+  });
+}
+
+// 완료 전에 선임에게 되돌린 뒤 한 번 더 인계한 카드. 실제 인계는 선임이 든 미완료 발령만 목록에 적는다(openTaskIds).
+for (const [name, {again, role = B}] of Object.entries({
+  '선임에게 다시 발령하고 인계': {again: true},
+  '다시 발령하지 않아 인계 목록이 빔': {role: A},
+})) {
+  test(`완료 전에 되돌렸다가 다시 인계한 카드도 후임이 끝낸 뒤 메모로 풀리지 않는다: ${name}`, async () => {
+    const f = fixture(), key = f.add();
+    await f.send(key); await f.handover(key); await f.update(key, {role: A});
+    if (again) await f.send(key);
+    const taskIds = openTaskIds(readLedger(f.home), A, f.store.list());
+    assert.equal(taskIds.length, again ? 1 : 0);
+    await f.log({kind: 'handover', phase: 'transferred', handoverId: 'h2', from: A, to: B, by: '감독', taskIds});
+    await f.done(key, B);
+    const at = f.doneAt();
+    assertDone(f, key, at, role, '메모 전');
+    await memo(f, key);
+    assertDone(f, key, at, role, '메모 뒤');
+  });
+}
+
+test('담당을 실제로 바꾼 줄에만 그 줄 번호(roleRevision)가 남는다: 메모·진행 보고·인계·결과 등록은 아니다', async () => {
+  const f = fixture(), key = f.add(), marked = [];
+  const step = async (name, act) => {
+    await act();
+    const {revision, roleRevision, role} = f.store.get(key);
+    marked.push([name, role, roleRevision === revision]);
+  };
+  await step('배정', () => {});
+  await f.send(key);
+  await step('메모', () => memo(f, key));
+  await f.handover(key);
+  await step('인계 뒤 첫 메모', () => memo(f, key));
+  await step('후임의 진행 보고', () => report(f, key, B));
+  await step('같은 담당을 다시 적음', () => f.update(key, {role: B}));
+  await step('선임에게 되돌림', () => f.update(key, {role: A}));
+  await step('담당을 비움', () => f.update(key, {status: 'ready'}));
+  await step('다시 배정', () => f.update(key, {status: 'assigned', role: A, board: 'b'}));
+  await step('결과 등록', () => {
+    fs.writeFileSync(f.store.get(key).resultPath, '# 결과\n');
+    cardCommand(['report', key], {revision: f.store.get(key).revision, outcome: 'ok'}, {home: f.home, by: A});
+  });
+  assert.deepEqual(marked, [['배정', A, true], ['메모', A, false], ['인계 뒤 첫 메모', B, false],
+    ['후임의 진행 보고', B, false], ['같은 담당을 다시 적음', B, false], ['선임에게 되돌림', A, true],
+    ['담당을 비움', null, true], ['다시 배정', A, true], ['결과 등록', A, false]]);
+});
+
+// 표시(roleRevision)가 생기기 전에 저장된 카드는 지금처럼 앞 줄과 담당을 견주고 인계 시각과 대조한다.
+test('표시가 없는 옛 카드도 메모와 재배정을 가른다', async () => {
+  const f = fixture();
+  const {key} = f.store.create({repo: 'repo', id: 'old', repoPath: f.home, body: '# 옛 카드', by: '감독'});
+  plantReassign(f.home, key, {status: 'assigned', scope: '로컬', board: 'b', role: A, ...rally}, {by: '감독'});
+  await f.send(key); await f.handover(key); await f.done(key, B);
+  const at = f.doneAt();
+  await memo(f, key);
+  assert.equal('roleRevision' in f.store.get(key), false);
+  assertDone(f, key, at, B, '인계 뒤 첫 메모');
+  plantReassign(f.home, key, {role: C}, {by: '감독'});
+  assertOpen(f, key, 'assigned', C, '재배정');
+});
 
 // 인계받은 후임에게 같은 실행을 한 번 더 발령해도 그 뒤 첫 메모는 여전히 인계를 뒤늦게 적은 줄이다.
 for (const last of [B, C]) for (const how of ['일반 메모', '자동 메모']) {

@@ -306,6 +306,9 @@ export class CardStore {
       // 닫힌 카드를 초안·보류(hold)·보관(archived)으로 바꾸면 이전 solo 담당만 비운다: 남기면 끝나지 않은 카드의 담당자로 읽혀 그 이름의 solo를 다시 띄우지 못한다.
       if(['draft','hold','archived'].includes(next.status)&&CLOSED_STATUSES.includes(current.status)&&!Object.hasOwn(patch,'role')&&next.role
         &&isSoloRole(soloStartEntries(this.home),next.role)){assertUnlocked({...next,role:null});next.role=null;}
+      // 담당을 실제로 바꾼 줄의 번호. current.role은 인계를 반영한 담당이라, 후임에서 선임으로 되돌려 앞 줄과 이름이 같은 줄도 남고
+      // 인계를 뒤늦게 적은 메모는 남지 않는다(card-history-facts).
+      if(next.role!==current.role)next.roleRevision=next.revision;
       if(Object.hasOwn(patch,'turnOwner')){
         const owner=patch.turnOwner?.trim()||null;
         if(owner&&(!slug(owner)||owner.length>160))throw new Error('현재 차례는 역할 이름 또는 사람 이름으로 적어주세요');
