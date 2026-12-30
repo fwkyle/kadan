@@ -1032,7 +1032,7 @@ export async function runWatch({
     queuedStates = queuedAssessment.states;
     lap('assess');
     // 'ai' 구간의 속 시간: 주기에서 가장 큰 구간인데 여러 일이 들어 있어 어느 것이 큰지 기록만으로 알 수 없었다.
-    // 원장에 덜 쌓이게 5분치 합계·최대(window)에만 싣는다. 모두 더하면 stages.ai다.
+    // 원장에 덜 쌓이게 5분치 합계·최대(window)에만 싣는다. 합계(sum)를 모두 더하면 stages.ai의 합계다(최대는 아니다).
     const aiParts={};let partAt=lapAt;
     const part=name=>{const at=measure();aiParts[name]=at-partAt;partAt=at;};
     // 설명 AI는 대기열에 넣기까지만 이 순회에서 하고, AI 호출은 뒤에서 따로 돈다. 실패해도 감시를 멈추지 않는다.
