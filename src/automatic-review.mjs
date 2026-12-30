@@ -47,7 +47,7 @@ export class AutomaticReview {
   // 되돌린 쓰기의 줄 번호는 다음 쓰기가 다시 쓴다. 그 안에서 읽어 둔 원장은 번호가 같아도 내용이 다르므로 버린다.
   catch(e){this.forget();throw e;}finally{this.holding=null;}
  }
- forget(){this.ledgerCache=null;this.readers=createReadAhead(this.home);}
+ forget(){this.ledgerCache=null;this.readers=createReadAhead(this.home,{checkHeads:true});}
  // 원장과 카드 요약. 앞서 읽은 뒤에 붙은 줄만 이어 읽는다. 원장의 위치를 모르면 읽은 것을 버리고 매번 처음부터 읽는다.
  ledgerRows(){if(this.ledgerAt())return this.readers.readEntries();this.forget();return readLedger(this.home);}
  cardRows(){if(this.ledgerAt())return this.readers.readCards();this.forget();return this.cards.listSummaries();}

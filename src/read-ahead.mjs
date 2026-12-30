@@ -14,7 +14,7 @@ import {readLedgerIncremental} from './ledger-incremental.mjs';
 import {createWatchStoreReaders} from './watch-store-cache.mjs';
 
 // 이어 읽기는 현재값(heads)의 순번으로 새 줄이 있는지 안다. 현재값이 이력(events)보다 뒤처진 손상에서는 새 줄을 놓치므로,
-// 읽을 때마다 그런 스트림이 있는지 본다. first는 처음 한 번(카드·업무 수만큼), next는 그 뒤 붙은 줄만 본다.
+// checkHeads를 켠 쪽은 읽을 때마다 그런 스트림이 있는지 본다. first는 처음 한 번(카드·업무 수만큼), next는 그 뒤 붙은 줄만 본다.
 // 원장은 처음에 이력을 통째로 읽어 first가 필요 없다. 카드·업무의 현재값 없는 이력은 예전 목록도 세지 않는다.
 const LEDGER = ['ledger.jsonl', ...Object.values(ledgerStreams)].map(name => `'${name}'`).join(',');
 const behindIn = kind => ({
@@ -29,12 +29,13 @@ const BEHIND = {
   readCards: behindIn('cards'), readWorks: behindIn('works'),
 };
 
-export function createReadAhead(home) {
+// checkHeads: 카드·업무 읽기의 거절을 예전 목록 읽기로 되돌려 받는 쪽만 켠다(decisions.mjs, automatic-review.mjs).
+export function createReadAhead(home, {checkHeads = false} = {}) {
   const held = new Map(), stores = createWatchStoreReaders(home), checked = new Map();
   const damaged = message => () => { throw new Error(message); };
   // behind: 현재값이 뒤처졌을 때 대신 하는 일. 원장은 이력을 처음부터 읽고, 카드·업무는 손상으로 거절한다.
   const guarded = (name, read, behind) => () => {
-    if (storageMode(home) === 'none') return read();
+    if (!checkHeads || storageMode(home) === 'none') return read();
     const identity = databaseIdentity(home), had = checked.get(name), {first, next} = BEHIND[name];
     const now = transaction(home, db => {
       const {version} = db.prepare('SELECT coalesce(max(rowid),0) AS version FROM events').get();

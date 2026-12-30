@@ -499,3 +499,19 @@ test('kadan watch-report: 판정부터 알림 전송까지 원장 전체 읽기�
   });
   assert.equal(large, small);
 });
+
+// 현재값(heads)이 이력보다 뒤처진 손상을 가리는 것은 켠 쪽(결정·자동 전달)뿐이다. 업무 마감·감시 보고·우편은 예전 그대로다.
+test('뒤처진 현재값: checkHeads를 켠 읽개만 가리고, 켜지 않은 읽개는 예전과 같다', () => {
+  const f = fixture(), plain = createReadAhead(f.home), strict = createReadAhead(f.home, {checkHeads: true});
+  const names = ['readEntries', 'readCards', 'readWorks'];
+  const before = names.map(name => plain[name]());
+  assert.deepEqual(names.map(name => strict[name]()), before);
+  raw(f.home, db => db.exec("CREATE TRIGGER stale BEFORE INSERT ON heads BEGIN SELECT RAISE(IGNORE); END"));
+  appendLedger({kind: 'alert', by: 'watch', alertKind: '뒤처짐', role: 'q'}, f.home);
+  f.works.change('r/w', 'update', {progress: '뒤처짐'}, {revision: f.works.get('r/w').revision, by: BOSS, note: '변경'});
+  assert.deepEqual(names.map(name => plain[name]()), before);
+  assert.deepEqual(strict.readEntries(), readLedger(f.home));
+  assert.equal(strict.readEntries().at(-1).alertKind, '뒤처짐');
+  assert.throws(strict.readWorks, /업무 이력 손상/);
+  assert.deepEqual(strict.readCards(), before[1], '카드에는 새 줄이 없다');
+});

@@ -115,7 +115,7 @@ export class DecisionStore {
   question,options,recommendation,reason,work,chat,reversible,notProhibited,bodyFile,replyTo,
  },by){
  // 원장·업무 전체가 필요한 요청은 잠금 전에 읽어 두고, 잠금 안에서는 그 뒤에 붙은 줄만 읽는다(read-ahead.mjs). 검사와 순서는 그대로다.
- const readers=createReadAhead(this.home),ahead=[];
+ const readers=createReadAhead(this.home,{checkHeads:true}),ahead=[];
  if(replyTo!==undefined||reversible!==undefined&&notProhibited===true&&work!==undefined)ahead.push('readEntries');
  if(chat!==true&&work===undefined)ahead.push('readWorks');
  if(ahead.length)readers.readAhead(ahead);
@@ -312,7 +312,7 @@ export class DecisionStore {
  // 결정은 닫지 않는다: 상태는 그대로 열려 있고 kyle의 늦은 답이 정상 답으로 기록된다. 이미 진행했으면 기록 없이 already를 돌려준다.
  // by는 역할 명의다(사용자 행위자가 아니다). 알림·요약 기록이 실패해도 진행 기록은 남고 경고로 드러낸다.
  // readers: 명령이 먼저 읽은 읽개. 잠금 안에서는 그 뒤에 붙은 줄만 이어 읽는다(read-ahead.mjs).
- proceed(id,{revision},by,{now,expectStartedAt,readers=createReadAhead(this.home)}){
+ proceed(id,{revision},by,{now,expectStartedAt,readers=createReadAhead(this.home,{checkHeads:true})}){
  readers.readAhead(['readEntries']);
  let already=false,at=0;const saved=this.locked(()=>{
   // 판정은 쓰기 잠금 안에서 다시 읽는다(검수 F3): Autopilot 켜짐 구간·단계·대기 시간·경과 시간·부른 쪽의 권한·업무의 보류 기록을 잠금 안의 원장에서 새로 읽고,
@@ -380,7 +380,7 @@ export function decisionCommand(args,flags,{home,by,notify,now,userNotify,announ
  },by);
  if(cmd==='proceed'){
   // 명령을 받을 때의 켜짐 구간 시작을 기억해 두고, 잠금 안에서 다시 읽은 값과 다르면 거절한다.
-  const first=(now??Date.now)(),readers=createReadAhead(home),rows=readers.readEntries();
+  const first=(now??Date.now)(),readers=createReadAhead(home,{checkHeads:true}),rows=readers.readEntries();
   if(rows.some(e=>e?.broken))throw new Error('원장 손상: 진행 자격을 확인할 수 없습니다');
   return s.proceed(key,{revision:flags.revision},by,{now:now??Date.now,readers,
    expectStartedAt:autopilotWingmanSnapshot(rows,first).startedAt});
