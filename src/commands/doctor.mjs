@@ -12,7 +12,7 @@ import { watchProcessName } from "../watch-system.mjs";
 import { readBridgeStatus } from "./quickstart.mjs";
 import { runDoctor, renderDoctor, doctorJson } from "../doctor.mjs";
 
-const USAGE = "사용법: kadan doctor [--json]  (읽기 전용 점검. 카단 데이터와 상태를 바꾸지 않는다. 막힘이 있으면 종료 코드 1)";
+const USAGE = "사용법: kadan doctor [--json]  (읽기 전용 점검. 카단 데이터와 상태를 바꾸지 않는다. 종료 코드: 막힘이 있으면 1, 막힘은 없고 확인 불가가 있으면 2)";
 
 export function cmdDoctor(argv, flags) {
   if (flags.help) { console.log(USAGE); return; }

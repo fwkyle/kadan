@@ -6,13 +6,13 @@ import os from 'node:os';
 import path from 'node:path';
 import {setImmediate} from 'node:timers/promises';
 import {runWatch} from '../src/watch-runner.mjs';
-import {createMachineMemoryWatch, readMachineMemory} from '../src/watch-machine-memory.mjs';
+import {createMachineMemoryWatch, readMachineMemory, readOngoingMachineAlert} from '../src/watch-machine-memory.mjs';
 import {seedAlertState} from '../src/watch-alert-body.mjs';
 import {openAlerts} from '../src/dashboard-band.mjs';
 import {createDashboardTodayReader} from '../src/dashboard-today.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
-import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
+import {createDatabase, openDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
 import {watchLedgerHandle} from '../src/watch-ledger-handle.mjs';
 import {QUEUE_BANNER} from '../src/watch-queue-resume.mjs';
@@ -333,17 +333,18 @@ const sysctl = pct => ['kern.memorystatus_vm_pressure_level: 1',
   `vm.compressor.segment.total: ${pct * 10}`, 'vm.compressor.segment.limit: 1000',
   'vm.compressor.pages_compressed: 200', 'vm.compressor.pages_compressed_limit: 1000'].join('\n') + '\n';
 // 맥 경로: 실제 readMachineMemory를 platform 'darwin'으로 부르고 명령 실행만 가짜로 바꾼다. 부른 명령을 센다.
-function mac(samples) {
+function mac(samples, watchOptions = {}) {
   const commands = [], notices = [];let n = 0;
   const spawn = command => {
     commands.push(command);
     return command === '/usr/sbin/sysctl' ? {status: 0, stdout: sysctl(samples[Math.min(n++, samples.length - 1)])} : {status: 0, stdout: ''};
   };
   return {commands, notices, machine: createMachineMemoryWatch({spawn, read: () => readMachineMemory(spawn, 'darwin'),
-    notify: (text, _spawn, opts) => { notices.push({text, key: opts.key}); return {via: 'system', error: null}; }})};
+    notify: (text, _spawn, opts) => { notices.push({text, key: opts.key}); return {via: 'system', error: null}; }, ...watchOptions})};
 }
-const memoryRun = async (world, samples, options = {}) => {
-  const m = mac(samples), out = await watch(world, {cycles: samples.length, judge: false, machineMemory: m.machine, ...options});
+// 앞 감시기의 기록을 찾아 주지 않는다(previousAlert 없음): 앞 알림을 확인하지 못한 재시작이다.
+const memoryRun = async (world, samples, {watchOptions, ...options} = {}) => {
+  const m = mac(samples, watchOptions), out = await watch(world, {cycles: samples.length, judge: false, machineMemory: m.machine, ...options});
   return {...out, ...m, memory: out.of('기기메모리')};
 };
 
@@ -365,7 +366,7 @@ test('F10 기기 메모리 경보가 열린 채 재시작해도 정상 관측 2�
 });
 
 for (const pct of [90, 97, 98]) {
-  test(`F10 재시작 직후 아직 ${pct}%면 첫 측정에서 한 번만 울리고, 닫혔다 다시 울리지 않는다`, async () => {
+  test(`F10 앞 알림을 확인하지 못한 재시작 직후 아직 ${pct}%면 첫 측정에서 한 번만 울리고, 닫혔다 다시 울리지 않는다`, async () => {
     const world = makeWorld();
     await memoryRun(world, [98]);
     const after = await memoryRun(world, [pct, pct, pct, 40, 40], {from: 5});
@@ -376,7 +377,7 @@ for (const pct of [90, 97, 98]) {
   });
 }
 
-test('F10 재시작 뒤 80~90% 사이에서는 닫지도 울리지도 않고, 다시 90%가 되면 첫 위급으로 한 번 울린다', async () => {
+test('F10 앞 알림을 확인하지 못한 재시작 뒤 80~90% 사이에서는 닫지도 울리지도 않고, 다시 90%가 되면 첫 위급으로 한 번 울린다', async () => {
   const world = makeWorld();
   await memoryRun(world, [98]);
   const after = await memoryRun(world, [85, 40, 85, 92, 92, 40, 40], {from: 5});
@@ -393,6 +394,145 @@ test('F10 열린 기록이 없으면 이어받지 않고, 원장을 늦게 읽�
   const late = await memoryRun(world, [40, 40, 40, 40], {from: 5,
     readEntries: () => { if (++reads <= 1) throw new Error('원장 읽기 실패'); return [...world.entries]; }});
   assert.deepEqual(late.memory, [[8, '닫힘']]);
+});
+
+// ── KDN-TODO-175 ── 앞 감시기가 이미 알린 위급이 이어지면 재시작해도 다시 울리지 않는다. 운영처럼 SQLite 원장에서 앞 기록을 찾는다.
+// 가짜 시계의 시각과 견주도록 부팅 시각은 원장의 첫 시각보다 앞으로 둔다.
+function memoryHome() {
+  const world = makeWorld(), store = stored(world);
+  const seek = (now, extra = {}) => readOngoingMachineAlert(store.home, {now, bootedAt: epoch - MIN, ...extra});
+  const start = (samples, {from = 0, watchOptions, ...options} = {}) => memoryRun(world, samples,
+    {from, ...store.options, ...options, watchOptions: {previousAlert: seek, ...watchOptions}});
+  const put = entry => { world.entries.push(entry); appendLedger(entry, store.home); };
+  return {world, home: store.home, seek, start, put};
+}
+const failedNotify = () => ({via: 'system', error: '전달 실패'});
+
+test('KDN-TODO-175 이미 알린 위급이 이어지면 재시작을 되풀이해도 다시 울리지 않고, 회복하면 앞 사고로 한 번 닫힌다', async () => {
+  const {world, start} = memoryHome();
+  const first = await start([98]);
+  assert.deepEqual([first.memory, first.notices.length], [[[0, '열림']], 1]);
+  for (const from of [5, 10, 15]) {
+    const again = await start([98, 97, 91], {from});
+    assert.deepEqual([again.memory, again.notices], [[], []], `${from}분 재시작`);
+  }
+  const closed = await start([98, 85, 92, 40, 40, 40], {from: 20});
+  assert.deepEqual([closed.memory, closed.notices], [[[24, '닫힘']], []], '80~90%를 오가도 같은 사고다');
+  const row = closed.alerts.find(a => a.id === 'machine:memory');
+  assert.deepEqual([row.since, row.stage, row.delivered], [epoch, 2, false]);
+  assert.deepEqual(openKinds(world), []);
+});
+
+test('KDN-TODO-175 이미 알린 90%가 재시작 뒤 97%로 오르면 같은 사고로 한 번 더 울리고, 그 뒤 재시작에는 조용하다', async () => {
+  const {start} = memoryHome();
+  await start([92]);
+  const raised = await start([93, 97, 98], {from: 5});
+  assert.deepEqual(raised.memory, [[6, '열림']]);
+  assert.deepEqual([raised.notices.length, raised.alerts[0].stage, raised.alerts[0].since], [1, 2, epoch]);
+  const direct = memoryHome();
+  await direct.start([92]);
+  const first = await direct.start([97], {from: 5});
+  assert.deepEqual([first.notices.length, first.alerts[0].since], [1, epoch], '재시작 첫 측정에서 올라도 바로 울린다');
+  assert.deepEqual((await start([98], {from: 10})).notices, []);
+});
+
+test('KDN-TODO-175 회복이 기록된 뒤 다시 위급해지면 재시작 첫 측정에서 새 사고로 울린다', async () => {
+  const {start} = memoryHome();
+  assert.deepEqual((await start([98, 40, 40])).memory, [[0, '열림'], [2, '닫힘']]);
+  const next = await start([90], {from: 5});
+  assert.deepEqual([next.memory, next.notices.length, next.alerts[0].since], [[[5, '열림']], 1, epoch + 5 * MIN]);
+});
+
+test('KDN-TODO-175 앞 알림을 확인하지 못하면 지금처럼 울린다', async () => {
+  const cases = {
+    '전달 실패': async m => { await m.start([98], {watchOptions: {notify: failedNotify}}); },
+    '기록 없음': async () => {},
+    '단계 없음': async m => { m.put({kind: 'alert', id: 'machine:memory', alertKind: '기기메모리', level: 'RED', by: 'watch',
+      recipient: '@user', since: epoch, delivered: true, t: new Date(epoch).toISOString()}); },
+    '원장 읽기 실패': async m => { await m.start([98]); return {previousAlert: () => { throw new Error('database is locked'); }}; },
+    '재부팅 뒤': async m => { await m.start([98]); return {previousAlert: now => m.seek(now, {bootedAt: epoch + MIN})}; },
+  };
+  for (const [label, prepare] of Object.entries(cases)) {
+    const m = memoryHome(), watchOptions = await prepare(m) ?? {};
+    const out = await m.start([98], {from: 5, watchOptions});
+    assert.deepEqual([out.memory, out.notices.length], [[[5, '열림']], 1], label);
+  }
+});
+
+test('KDN-TODO-175 감시가 15분 넘게 끊겼으면 그 사이를 모르므로 울리고, 최근까지 돌았으면 오래된 알림도 이어진다', async () => {
+  const stopped = memoryHome();
+  await stopped.start([98]);
+  assert.equal((await stopped.start([98], {from: 16})).notices.length, 1);
+  const running = memoryHome();
+  await running.start(Array(120).fill(98)); // 2시간 전에 한 번 울리고 5분마다 순회 기록만 남았다
+  assert.deepEqual((await running.start([98], {from: 125})).notices, []);
+});
+
+test('KDN-TODO-175 한 번 15분 넘게 끊긴 사고는 그 뒤 순회 기록이 생겨도 다시 이어지지 않는다 (986dce8a-1)', async () => {
+  const early = memoryHome();
+  await early.start([98]);
+  assert.deepEqual((await early.start([85], {from: 16})).notices, []);
+  assert.deepEqual([early.seek(epoch + 17 * MIN), (await early.start([98], {from: 17})).notices.length], [null, 1]);
+  const middle = memoryHome();
+  await middle.start(Array(6).fill(98)); // 0분에 울리고 0·5분에 순회 기록
+  await middle.start([85], {from: 22});
+  assert.deepEqual([middle.seek(epoch + 23 * MIN), (await middle.start([98], {from: 23})).notices.length], [null, 1]);
+  // 다시 울린 뒤에는 그 알림이 새 기준이라 재시작에 조용하다.
+  assert.deepEqual((await middle.start([98], {from: 28})).notices, []);
+});
+
+test('KDN-TODO-175 순회 기록의 시각을 읽지 못하면 이어졌는지 모르므로 없음으로 본다 (986dce8a-1)', async () => {
+  const m = memoryHome();
+  await m.start([98]);
+  m.put({kind: 'watch-cycle', by: 'watch', t: '깨진 시각'});
+  m.put({kind: 'watch-cycle', by: 'watch', t: new Date(epoch + 5 * MIN).toISOString()});
+  assert.equal(m.seek(epoch + 6 * MIN), null);
+});
+
+test('KDN-TODO-175 시각이 거꾸로 기록됐으면 이어졌다는 증거가 아니므로 울리고, 같은 시각과 15분 경계는 이어진다 (603a8bb3-1)', async () => {
+  const at = minute => new Date(epoch + minute * MIN).toISOString();
+  const prepare = (alertAt, cycles) => {
+    const m = memoryHome();
+    m.put({kind: 'alert', id: 'machine:memory', alertKind: '기기메모리', level: 'RED', by: 'watch', recipient: '@user',
+      since: epoch, stage: 2, delivered: true, t: at(alertAt)});
+    for (const minute of cycles) m.put({kind: 'watch-cycle', by: 'watch', t: at(minute)});
+    return m;
+  };
+  const cases = [
+    ['알림·순회 60분 → 현재 1분', 60, [60], 1, 1],
+    ['알림·순회 60분 → 순회 0분 → 현재 1분', 60, [60, 0], 1, 1],
+    ['알림 0분 → 순회 10분 → 5분 → 현재 11분', 0, [10, 5], 11, 1],
+    ['모두 같은 시각', 0, [0, 0], 0, 0],
+    ['정확히 15분 간격', 0, [15, 30], 45, 0],
+  ];
+  const seen = [];
+  for (const [label, alertAt, cycles, now] of cases) {
+    const m = prepare(alertAt, cycles), found = m.seek(epoch + now * MIN);
+    seen.push([label, found, (await m.start([98], {from: now})).notices.length]);
+  }
+  assert.deepEqual(seen, cases.map(([label, , , , rings]) => [label, rings ? null : {since: epoch, stage: 2}, rings]));
+});
+
+test('KDN-TODO-175 부팅 시각의 기본값도 넘겨받은 now에서 잰다 (16c55f78-3)', () => {
+  const {home, put} = memoryHome(), old = Date.parse('2020-01-01T00:00:00Z');
+  put({kind: 'alert', id: 'machine:memory', alertKind: '기기메모리', level: 'RED', by: 'watch', recipient: '@user',
+    since: old, stage: 2, delivered: true, t: new Date(old).toISOString()});
+  assert.deepEqual(readOngoingMachineAlert(home, {now: old + 1000}), {since: old, stage: 2});
+});
+
+test('KDN-TODO-175 앞 기록은 종류 색인으로 마지막 줄만 찾고, 저장소가 없거나 잠겨 있으면 짧게 끝나며 없음으로 본다', async () => {
+  const {home, start, seek, put} = memoryHome();
+  await start([98]);
+  for (let n = 0; n < 50; n++) put({kind: 'alert', id: `other:${n}`, alertKind: '정체', text: 'machine:memory', t: new Date(epoch).toISOString()});
+  assert.deepEqual(seek(epoch + 5 * MIN), {since: epoch, stage: 2});
+  assert.equal(readOngoingMachineAlert(path.join(home, 'none'), {now: epoch, bootedAt: 0}), null);
+  const lock = openDatabase(home);
+  try {
+    lock.exec('PRAGMA locking_mode=EXCLUSIVE; PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE');
+    const began = performance.now();
+    assert.throws(() => seek(epoch + 5 * MIN, {timeoutMs: 50}), /locked/);
+    assert.ok(performance.now() - began < 5000);
+  } finally { lock.close(); }
 });
 
 // ── 12-25 F13 ──

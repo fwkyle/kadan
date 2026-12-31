@@ -92,7 +92,7 @@ kadan doctor
 - If something is blocked (`막힘`), tell the user **only that one `풀려면:` line**, and run it after the user confirms. After fixing it once, run `kadan doctor` again.
 - If a failure has an unknown cause, do not retry. Stop and report the state as it is.
 - There are five states: `정상` (OK), `해당 없음` (an optional feature that is not installed, which is fine), `주의` (tell the user, but do not treat it as an install failure), `막힘` (blocked), and `확인 불가` (could not be checked).
-- If there is any `확인 불가`, tell the user which items could not be checked and hold off on confirming the install. Do not assume success from exit code 0 alone (`확인 불가` is not reflected in the exit code).
+- If there is any `확인 불가`, tell the user which items could not be checked and hold off on confirming the install. The exit code is 1 if anything is blocked, and 2 if nothing is blocked but something is `확인 불가`.
 
 **Success looks like:** `kadan doctor` shows 0 blocked (`막힘`) and 0 undetermined (`확인 불가`), and the exit code is 0.
 

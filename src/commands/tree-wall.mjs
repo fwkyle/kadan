@@ -13,7 +13,9 @@ import { floor } from "../floor.mjs";
 import { ledgerHome, ledgerPath, readLedger, readMailBody } from "../ledger.mjs";
 import { buildWallSnapshot, createWallServer, readSnapshotData, withWaitSnapshots } from "../wall.mjs";
 import { collectResources } from "../watch-resource.mjs";
-import { collectProcesses, createProcessCache, exceededSignals, processThresholds } from "../process-watch.mjs";
+import {
+  collectProcesses, createProcessCache, exceededSignals, processThresholds, PS_ARGS, psOptions,
+} from "../process-watch.mjs";
 import { currentSocket, tmux, tmuxClientEnv, tmuxConfPath } from "../floor-tmux.mjs";
 import { assertNotLiveFloor } from "../live-floor-guard.mjs";
 import { serverState } from "../server-restore.mjs";
@@ -208,7 +210,7 @@ async function listSessionsOnce(home) {
 export async function collectProcessesAsync(home) {
   const [panes, ps] = await Promise.all([
     tmuxAsync(["list-panes", "-a", "-F", "#{pid} #{session_name} #{pane_pid}"], home),
-    runAsync("ps", ["-axo", "pid=,ppid=,rss=,etime=,comm="]),
+    runAsync("ps", PS_ARGS, psOptions()),
   ]);
   return collectProcesses(cmd => (cmd === "tmux" ? panes : ps), {socket: currentSocket()});
 }
