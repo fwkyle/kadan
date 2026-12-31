@@ -19,6 +19,25 @@ const isRawSend = e => e.roleInstructions?.reason === 'explicit-raw' || e.delive
 const isContextMail = e => e?.kind === 'send' && !e.taskId && !e.replyTo && e.replyFinal !== true
   && e.notificationOnly !== true && !e.systemGenerated && !isRawSend(e);
 
+// 감독을 세우거나 교대할 때 도구가 보내는 글은 맡긴 일이 아니다. 이미 있는 칸으로 확실한 것만 빼고, 모르면 지금처럼 센다.
+// 시작 안내: 보내는 쪽이 프로필을 직접 준 발령 아닌 우편은 첫 안내뿐이다(source: explicit).
+// 인계 편지: 원장에 있는 인계의 선임·후임·ID로 만든 실제 편지 첫머리(handover.mjs의 네 곳)와 같고, 받는 역할도 맞는 것만.
+// 미리보기는 앞 100자에서 잘려 '…'로 끝난다. 잘렸으면 남은 글자까지만 견준다.
+const HANDOVER_LETTER = /^(?:인수 준비|인계 전환 완료|인계 중단|직속 감독 인계): /u;
+function handoverHeads(role, {id, from, to}, file) {
+  if (role !== to) return [`직속 감독 인계: ${from} → ${to}, 인계 ${id}.`];
+  return [`인계 전환 완료: ${id}. 선임 ${from} `, `인계 중단: ${id}. 선임 ${from}의 `,
+    ...(file?.endsWith(`/handovers/${id}.md`) ? [`인수 준비: ${file} 를 읽고 accept `] : [])];
+}
+function isRoleSetupMail(e, handovers) {
+  if (e.roleInstructions?.source === 'explicit') return true;
+  const preview = e.preview ?? '';
+  if (!HANDOVER_LETTER.test(preview)) return false; // 보통 우편은 인계 목록을 훑지 않는다.
+  const cut = preview.length > 100 && preview.endsWith('…') ? preview.slice(0, -1) : null;
+  return [...handovers.values()].some(h => handoverHeads(e.role, h, e.originalCardPath)
+    .some(head => preview.startsWith(head) || (cut !== null && head.startsWith(cut))));
+}
+
 // 받는 역할의 프로필. 시작 기록의 프로필이 먼저고, 없으면 이번 전송이 정한 프로필(receiptProfile),
 // 그것도 없으면(보관 경로의 옛 역할) 전송 경로와 같은 추론 규칙을 쓴다. 이름으로 추측하지 않는다.
 function recipientProfile({home, entries, recipient, profiles, receiptProfile}) {
@@ -56,8 +75,11 @@ export function conductorLoadHint({home, entries, by, recipient, receiptProfile,
   if (recipientProfile({home, entries, recipient, profiles, receiptProfile}) !== 'conductor') return null;
   const mine = readWorks().map(w => withEffectiveOwner(w, entries)).filter(w => w.owner === recipient);
   const since = now - RECENT_MAIL_WINDOW_MS;
+  // 인계 하나에 단계별 줄이 여럿이다. 선임·후임은 모든 단계에서 같다.
+  const handovers = new Map(entries.filter(e => e?.kind === 'handover' && e.handoverId && e.from && e.to)
+    .map(e => [e.handoverId, {id: e.handoverId, from: e.from, to: e.to}]));
   const recentMails = 1 + entries.filter(e => isContextMail(e) && e.role === recipient
-    && Date.parse(e.t) >= since && isSuper(e.by)).length;
+    && Date.parse(e.t) >= since && isSuper(e.by) && !isRoleSetupMail(e, handovers)).length;
   return formatLoadHint({
     recipient,
     open: mine.filter(w => w.status === 'open').map(w => w.key),

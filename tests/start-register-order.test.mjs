@@ -1,6 +1,6 @@
 // kadan start가 로티 탭을 연 직후 2초 풀스크린 확인을 기다리지 않고 원장 start와 관계표 등록을 남기는지(2026-12-11 세션바 지연).
 // 실제 tmux(격리 소켓)·가짜 로티 실행 파일·격리 홈만 쓴다. 가짜 로티는 진짜 로티처럼 그 소켓에 tmux 클라이언트를 붙인다.
-// 운영 바닥 거절(live-floor-guard)은 KADAN_WINDOW=rottie를 막으므로 이 자식 실행에만 KADAN_ALLOW_LIVE_FLOOR=1을 준다
+// 운영 바닥 거절(live-floor-guard)은 KADAN_WINDOW=rottie를 막으므로 이 자식 실행에만 KADAN_ALLOW_FAKE_ROTTIE=1로 그 창 검사만 푼다
 // (KADAN_ROTTIE_BIN은 가짜, KADAN_ROTTIE_AUTO_ATTACH=off라 켜진 진짜 로티로 갈아타지 않는다).
 import './helpers/isolated-home.mjs';
 import test from 'node:test';
@@ -64,7 +64,7 @@ if(args[0]==='terminal'&&args[1]==='create'){
 } else console.log(JSON.stringify({ok:true,runtime:{bundleId:'example.rottie'},result:{}}));
 `, {mode: 0o700});
   const env = {...process.env, KADAN_HOME: home, KADAN_SOCKET: socket, TMUX_TMPDIR: sockDir, KADAN_FLOOR: 'tmux',
-    KADAN_WINDOW: 'rottie', KADAN_ROTTIE_BIN: rottie, KADAN_ALLOW_FAKE_ROTTIE: '1', KADAN_ALLOW_LIVE_FLOOR: '1',
+    KADAN_WINDOW: 'rottie', KADAN_ROTTIE_BIN: rottie, KADAN_ALLOW_FAKE_ROTTIE: '1',
     KADAN_ROTTIE_AUTO_ATTACH: 'off', KADAN_NOTIFY: 'off', KADAN_ROLE: 'boss', KADAN_ALT_CHECK_MS: String(altMs)};
   delete env.KADAN_LITE_HOME;
   delete env.KADAN_LITE_SOCKET;

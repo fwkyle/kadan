@@ -58,6 +58,7 @@ test('12-27 F05 마지막 주기가 관측 오류면 설정 확인이 아니라 
  assert.equal(verdict({},40).headline,'감시 주기 지연');
  assert.equal(verdict({},3,{configuration:{state:'changed'}}).headline,'감시 관측 오류');
  assert.equal(verdict({ok:true},3,{configuration:{state:'changed'}}).headline,'관계 파일 변경 후 반영 확인 전');
+ assert.match(verdict({ok:true},3,{configuration:{state:'changed'}}).text,/보통 1초 안에 다시 읽고, 못 읽었으면 다음 주기에 다시 확인합니다/);
  assert.equal(verdict({ok:true},3,{configuration:{state:'missing',reason:'없음'}}).headline,'감시 설정 확인 필요');
 });
 test('감시 프로필은 빈 옵션만 채우고 직접 준 옵션·환경을 덮지 않으며 형식 오류는 거부한다',()=>{

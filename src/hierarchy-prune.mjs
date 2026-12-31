@@ -94,12 +94,16 @@ export function planHierarchyPrune({ table, entries, cards, works, sessions, now
       starts.set(entry.role, entry); deaths.delete(entry.role);
     } else if (entry.kind === 'stop' || (entry.kind === 'alert' && entry.alertKind === '죽음')) {
       // 재시작 전의 종료와 해소된 경보는 지금 세대의 사망 근거가 아니다.
+      // 잠재운 뒤의 죽음 경보와 그 해소는 잠재움을 끝내지 않는다. 끝내는 것은 새 start나 다른 stop(sleepEnded)이다.
+      if (entry.kind === 'alert' && isSleepStop(deaths.get(entry.role))) continue;
       if (entry.resolved) deaths.delete(entry.role);
       else deaths.set(entry.role, entry);
     } else if (['send', 'done'].includes(entry.kind)) {
       // 우편함 보관(transport=mailbox)은 받는 쪽이 꺼져 있어도 쌓인다. 다시 활동한 흔적이 아니다.
       // 2026-11-26 실측: 정상 종료 사흘 뒤 사람이 보낸 보관 우편 한 통이 종료 근거를 지워 역할이 관계표에 계속 남았다.
       if (entry.kind === 'send' && entry.transport === 'mailbox') continue;
+      // 잠재운 뒤 늦게 확정된 완료도 깨어난 흔적이 아니다(깨우면 새 start가 남는다).
+      if (entry.kind === 'done' && isSleepStop(deaths.get(entry.role))) continue;
       // 이전 죽음 관측 뒤 다시 활동한 흔적(세션에 실제로 들어간 전달·완료 확정)이 있으면 새 종료 관측을 기다린다.
       deaths.delete(entry.role);
     }

@@ -633,6 +633,8 @@ export async function runWatch({
         }
       }
     }
+    // 순회 도중 파일이 바뀌면 hierarchyHash는 앞서 간다. 주기 기록에는 이 주기의 parents와 짝인 지문을 적는다.
+    const cycleHierarchyHash = hierarchyHash;
     let cards = null;
     let cardError = null;
     let scope = null;
@@ -1369,6 +1371,7 @@ export async function runWatch({
     // 놀고 있음 계산을 감독 정기 확인보다 먼저 한다: 같은 순회의 본인 차례(ownTurn)를 정기 확인이 그대로 재사용한다(원장을 다시 읽지 않는다).
     const ownTurn=new Set();
     // 카드·세션 목록을 못 읽은 순회에는 부르지 않는다: 범위가 없어 원장 전체를 읽고 결과는 버리게 된다(원장이 10배면 그 읽기도 10배).
+    let idleProfiles=null; // 하위 없는 차례가 있을 때만, 주기당 한 번 읽는다.
     const idleAssessment=cardError||sessionError?[]:assessSupervisorIdle(
       scope?.entries ?? entries,
       new Map([...roleStates, ...supervisorStates]),
@@ -1378,7 +1381,7 @@ export async function runWatch({
       parents,
       { works, cards: cards ?? [], waits, roleWaits, decisionReleases, peerEntries: observationError ? [] : mailEntries, ownTurn,
         executionEntries: observationError || !cards ? null : entries, liveRoleSessions: observationError ? null : roles.liveSessions,
-        sleepingSessions, openAlertIds,
+        sleepingSessions, openAlertIds, profiles: () => idleProfiles ??= superProfiles(entries),
         // 살아 있는 세션(다른 PID 포함)은 끈 것이 아니다. 이 경보가 날 때만 부르고, 접어 둔 마지막 수명 기록을 본다.
         stoppedOnPurpose: session => roles.observations.get(session)?.alive !== true && intendedStop(entries, session) }
     );
@@ -2073,7 +2076,7 @@ export async function runWatch({
           collections:watchResourceStats({mail:mailWatch,explain,restoredChecked,userPosts}),
           memoryMb:roundAll(memoryMegabytes(memory)),window:timingWindow,
           ...watchMetric(metrics, 'snapshot')};
-        record(buildCycleEntry({runtime,timing,pid: process.pid, hierarchyPath, hierarchyHash, judge: Boolean(judgeCmd), profile: profilePath, intervalMs, routes, superRole,
+        record(buildCycleEntry({runtime,timing,pid: process.pid, hierarchyPath, hierarchyHash: cycleHierarchyHash, judge: Boolean(judgeCmd), profile: profilePath, intervalMs, routes, superRole,
           sessions: scope ? [...scope.sessions] : null, supervisorSessions: supervisorScope ? [...supervisorScope.sessions] : null, ok: !observationError && !mailError, userTurnWaits}));
         // 기록에 성공한 뒤에만 비운다. 잠금으로 실패하면 모은 주기를 다음 기록에 이어 싣는다.
         timingWindow=null;
