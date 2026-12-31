@@ -211,6 +211,12 @@ function prepareSlot(pool, name, sha) {
   return {path: dir, sha: git(dir, ['rev-parse', 'HEAD']), created: false};
 }
 
+// 세션 이름이 같으면 같은 역할이다. sessionName은 부적합한 이름에서 프로그램을 끝내므로 부르지 않고 그 정규화만 비교한다.
+function sameRole(a, b) {
+  const name = canonicalRoleName(b ?? '');
+  return a === b || name !== '' && canonicalRoleName(a) === name;
+}
+
 // 부른 역할: 비었거나 공백뿐인 값은 없는 것으로 본다. 빈 --role이 KADAN_ROLE을 가려 소유자 확인을 비켜 가지 않게 한다.
 const callerRole = (flags, env) => [flags.role, env.KADAN_ROLE]
   .map(value => typeof value === 'string' ? value.trim() : '').find(Boolean) ?? null;
@@ -224,6 +230,23 @@ function holderFor(flags, {env, floor, sessionName}) {
   return {for: flags.for, role, session, panePid, at: new Date().toISOString()};
 }
 
+// 역할이 빌린 임차를 회수했으면 그 역할의 우편함에 한 통 남긴다(KDN-TODO-070): 살아 있거나 나중에 다시 열린 검수자가 커밋이 바뀐
+// 자리에서 검증을 이어 가지 않게. 세션에 키를 넣지 않는다. 저장은 부르는 쪽이 준 storeMail로 한다: 이 파일이 우편함을 불러오면
+// card-store → review-sha → 이 파일의 순환에 끌려 들어온다. 저장이 실패해도 회수와 대여는 그대로 끝낸다.
+function tellReclaimed(pool, old, reason, holder, {storeMail, log}) {
+  if (!storeMail || !old.role || sameRole(old.role, holder.role)) return;
+  const again = `kadan slot acquire ${pool.repo} --for ${old.for}${old.sha ? ` --ref ${old.sha}` : ''}`;
+  try {
+    storeMail({role: old.role, message: [
+      `검수 자리 회수 알림: 빌렸던 ${old.slot}(${old.for})을 카단이 회수했습니다. 이유: ${reason}`,
+      `자리: ${old.path ?? path.join(pool.root, old.slot)}${old.sha ? ` · 빌린 커밋: ${old.sha}` : ''}`,
+      '이제 다른 검수가 쓰는 자리라 커밋이 바뀔 수 있습니다. 이 자리에서 검증을 이어 가지 마세요.',
+      `검수가 남았으면 다시 빌립니다: ${again}`,
+      '이미 끝난 검수면 할 일이 없습니다.',
+    ].join('\n')});
+  } catch (error) { log(`회수 알림을 ${old.role} 우편함에 저장하지 못함(자리는 그대로 빌림): ${error.message}`); }
+}
+
 // 빈 자리 하나를 잡는다. 버려진 임차는 회수하고, 더러운 자리는 건너뛴다. 못 잡으면 slot 없이 사정만 돌려준다.
 function tryAcquire(pool, holder, sha, ctx) {
   const cap = Number(readResourceConfig(ctx.home).reviewSlots);
@@ -232,7 +255,10 @@ function tryAcquire(pool, holder, sha, ctx) {
     const slot = `slot-${n}`, file = leaseFile(pool, slot), lease = {...holder, slot};
     if (!createExclusive(file, lease)) {
       const old = readJson(file), reason = old && staleReason(old, pass);
-      if (!reason || !reclaim(file) || !createExclusive(file, lease)) continue;
+      if (!reason || !reclaim(file)) continue;
+      const taken = createExclusive(file, lease);
+      tellReclaimed(pool, old, reason, holder, ctx);
+      if (!taken) continue;
       reclaimed.push({slot, holder: old.for, role: old.role, reason});
     }
     try {
@@ -300,12 +326,9 @@ function findLeases(home, {target, forKey}) {
 function refuseOthers(found, flags, ctx) {
   const role = callerRole(flags, ctx.env);
   if (!role) return;
-  // 세션 이름이 같으면 같은 역할이다. sessionName은 부적합한 이름에서 프로그램을 끝내므로 부르지 않고 그 정규화만 비교한다.
-  const name = canonicalRoleName(role);
-  const same = other => other === role || name !== '' && canonicalRoleName(other) === name;
   const pass = onePass(ctx, () => found);
   for (const {lease} of found) {
-    if (!lease.role || same(lease.role) || staleReason(lease, pass)) continue;
+    if (!lease.role || sameRole(lease.role, role) || staleReason(lease, pass)) continue;
     throw new Error(`다른 역할이 빌린 자리라 반납하지 않음: ${holderText(lease, ctx.now)}. 앞서 빌렸던 자리면 이미 회수된 것이니 그대로 둔다(확인: kadan slot status). 감독이 대신 돌려줄 때는 kadan slot release --for <카드|역할>`);
   }
 }
@@ -392,11 +415,11 @@ function normalize(args, flags) {
 }
 
 export async function slotCommand(rawArgs, rawFlags, {home, floor = null, sessionName = null, env = process.env, now = () => Date.now(), pollMs = 5000, log = m => console.error(m), memory = {},
-  readGenerations = dir => readRecoveryLedger(dir, ['start', 'stop'])}) {
+  storeMail = null, readGenerations = dir => readRecoveryLedger(dir, ['start', 'stop'])}) {
   const {args, flags} = normalize(rawArgs, rawFlags);
   const [action, target] = args;
   if (flags.help || !action) return SLOT_USAGE;
-  const ctx = {home, floor, sessionName, env, now, pollMs, log, memory, readGenerations};
+  const ctx = {home, floor, sessionName, env, now, pollMs, log, memory, storeMail, readGenerations};
   if (action === 'acquire') return acquire(target, flags, ctx);
   if (action === 'release') return release(target, flags, ctx);
   if (action === 'deps') return deps(target, flags, ctx);
