@@ -9,7 +9,7 @@ import { loadGui } from "./helpers/fake-react.ts";
 const gui = loadGui({ resource: {}, navigation: {} });
 const { React } = gui, req = createRequire(import.meta.filename);
 const src = path.join(import.meta.dirname, "../src") + path.sep;
-const g = globalThis as Record<string, any>;
+const g = globalThis as Record<string, unknown>;
 const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve)); };
 
 const RUNNERS = "/api/dashboard/runners", COMPARE = "/runners/compare", LEDGER = "/api/dashboard/ledger?logPage=1";
