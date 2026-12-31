@@ -30,6 +30,7 @@ import {createTreeInputCache} from '../dashboard-tree-inputs.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {mailScopeOf} from '../mail-view-store.mjs';
 import {ledgerViewPath} from '../ledger-view-store.mjs';
+import {isBusy} from '../source-tail.mjs';
 import {createDashboardStoreReader} from '../dashboard-store-reader.mjs';
 import { createDashboardSummaryReader } from "../dashboard-summary-reader.mjs";
 import {readHumanBriefInputs} from '../human-brief.mjs';
@@ -486,22 +487,38 @@ export function prewarmDashboard(loadSummary, {log = console.error, clock = () =
   } catch (error) { return failed(error); }
 }
 
-// 예열해도 되는가: 조회 캐시 v2 파일과 대시보드 우편함 상태가 이미 있고, 지금 다른 프로세스가 쓰기 잠금을 잡고 있지 않을 때만.
-// 아니면(배포 직후 첫 생성 25~76초, 감시기 첫 생성 중) 예열하지 않고 첫 요청이 만든다. 확인은 잠금을 0.2초만 기다린다.
+// 예열해도 되는가. 'ready': 조회 캐시 파일과 대시보드 우편함 상태가 이미 있고 아무도 쓰기 잠금을 쥐고 있지 않다.
+// 'busy': 다른 프로세스가 쓰는 중이다. 'missing': 아직 없거나 읽을 수 없다(배포 직후 첫 생성 25~76초는 첫 요청이 만든다).
 // 읽기 전용 연결은 WAL에서 쓰는 중인 프로세스를 못 본다(BEGIN IMMEDIATE도 통과, 격리 실측). 그래서 보통 연결로 쓰기 잠금만
-// 잡았다 놓는다. 아무것도 쓰지 않는다.
-export function canPrewarmSummary(home) {
+// 잡았다 놓는다. 아무것도 쓰지 않고, 잠겨 있으면 기다리지 않는다(기다리는 동안 서버가 멈춘다).
+export function prewarmReadiness(home) {
   const file = ledgerViewPath(home);
-  if (!fs.existsSync(file)) return false;
+  if (!fs.existsSync(file)) return 'missing';
   let db;
   try {
     db = new DatabaseSync(file);
-    db.exec('PRAGMA busy_timeout=200; BEGIN IMMEDIATE');
-    return Boolean(db.prepare('SELECT 1 FROM mail_view_meta WHERE domain=?').get(mailScopeOf('mailbox')));
-  } catch { return false; }
+    db.exec('PRAGMA busy_timeout=0; BEGIN IMMEDIATE');
+    return db.prepare('SELECT 1 FROM mail_view_meta WHERE domain=?').get(mailScopeOf('mailbox')) ? 'ready' : 'missing';
+  } catch (error) { return isBusy(error) ? 'busy' : 'missing'; }
   finally {
     if (db?.isTransaction) db.exec('ROLLBACK');
     db?.close();
+  }
+}
+
+// 잠겨 있으면 비는 때까지 다시 본다. 감시기를 다시 켠 바로 뒤에 대시보드를 켜면 감시기의 첫 순회(대개 20~35초, 길면 2분)가
+// 캐시를 여러 번 나눠 쥔다. 전에는 한 번만 보고 예열을 건너뛰어 첫 화면이 다 떠안았다(2026-12-31 하룻밤 8번 켜서 7번).
+// 'ready'는 그 순간 비었다는 뜻이다(순회가 끝났다는 뜻이 아니다). 시작한 뒤 다시 잠기는 것은 prewarmChunks가 다룬다.
+// 한도까지 못 잡으면 'busy'를 돌려준다. 기다림은 unref라 닫힌 서버를 붙잡지 않는다.
+const PREWARM_WAIT_MS = 120_000;
+export async function waitPrewarmReady(home, {everyMs = 1000, limitMs = PREWARM_WAIT_MS, stop = () => false,
+  onBusy = () => {}, check = prewarmReadiness} = {}) {
+  for (let waited = 0; ; waited += everyMs) {
+    const state = check(home);
+    if (state !== 'busy' || waited >= limitMs) return state;
+    if (!waited) onBusy();
+    await new Promise(resolve => setTimeout(resolve, everyMs).unref());
+    if (stop()) return 'busy';
   }
 }
 
@@ -538,23 +555,28 @@ export function cmdWall(_argv, flags) {
   });
   // 포트를 먼저 연다(재시작 확인이 바로 닿고, 쓰는 중인 포트는 예열 전에 실패한다). 예열은 listen 뒤 한 번, 준비된 캐시에서만
   // 돈다. 예열은 비동기다: 상태표·슬림 입력·화면 수집 사실은 청크마다 양보하고, 마지막 요약 예열은 세션 목록을 비동기로
-  // 기다린다. 들어온 요청은 청크 하나나 요약의 저장소 읽기·계산이 도는 동안만 기다린다.
+  // 기다린다. 들어온 요청은 청크 하나나 요약의 저장소 읽기·계산(그사이 캐시가 잠기면 풀릴 때까지)이 도는 동안만 기다린다.
   server.listen(Number(rawPort), "127.0.0.1", () => {
     const address = server.address();
     console.log(
       `관제 화면: http://127.0.0.1:${address.port} (Ctrl+C로 종료)`
     );
-    if (!canPrewarmSummary(home)) {
-      console.log('관제 화면 예열 건너뜀: 조회 캐시가 아직 준비되지 않았거나 다른 프로세스가 쓰는 중(첫 요청에서 만든다)');
-      return;
-    }
     // 상태표(판 4)를 청크마다 양보하며 먼저 만든다. 첫 생성 중에도 다른 요청을 처리한다.
     // 실패하면 한 줄 남기고 첫 요청이 만든다. 데이터가 10배면? 청크 수만 늘고 청크마다 양보한다.
     const timer = setTimeout(async () => {
+      // 서버가 닫히면 기다림과 청크 사이에서 멈춘다(닫힌 서버를 위해 프로세스·쓰기 잠금을 붙잡지 않음).
+      const stop = () => !server.listening;
+      const ready = async (what, everyMs) => {
+        const state = await waitPrewarmReady(home, {stop, everyMs, onBusy: () =>
+          console.log(`${what} 예열 미룸: 다른 프로세스가 조회 캐시를 쓰는 중(풀리면 시작한다)`)});
+        if (state !== 'ready' && !stop()) console.log(state === 'busy'
+          ? `${what} 예열 그만둠: 조회 캐시가 ${PREWARM_WAIT_MS / 1000}초 동안 잠겨 있었음(첫 요청에서 만든다)`
+          : `${what} 예열 건너뜀: 조회 캐시가 아직 준비되지 않음(첫 요청에서 만든다)`);
+        return state === 'ready' && !stop();
+      };
+      if (!await ready('관제 화면')) return;
       const started = performance.now();
       try {
-        // 서버가 닫히면 청크 사이에서 멈춘다(양보는 unref라 닫힌 서버를 위해 프로세스·쓰기 잠금을 붙잡지 않음).
-        const stop = () => !server.listening;
         const {chunks} = await prewarmDashState(home, {stop});
         console.log(`대시보드 상태표 예열: ${Math.round(performance.now() - started)}ms, ${chunks}청크`);
         if (stop()) return;
@@ -565,7 +587,8 @@ export function cmdWall(_argv, flags) {
         const wall = await wallLedgerOf(home).prewarm({stop});
         console.log(`화면 수집 사실 예열: ${Math.round(performance.now() - started)}ms, ${wall.chunks}청크`);
       } catch (error) { console.error(`대시보드 상태표 예열 실패(첫 요청에서 만든다): ${error.message}`); }
-      if (!server.listening) return;
+      // 요약은 캐시를 여러 번 이어 읽고 그때마다 동기로 기다린다. 쥐고 있는 동안 시작하면 서버도 같이 서므로 풀린 때 시작한다.
+      if (stop() || !await ready('업무 요약', 100)) return;
       const warm = await prewarmDashboard(loadSummary);
       if (warm.ok) console.log(`관제 화면 예열: ${warm.ms}ms`);
     }, 0);

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {spawnSync} from 'node:child_process';
 import {DatabaseSync} from 'node:sqlite';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {createDatabase, writeStorageMarker, appendStream, databaseIdentity, storagePath, storageVersion}
@@ -13,7 +14,8 @@ import {createDatabase, writeStorageMarker, appendStream, databaseIdentity, stor
 import {incrementalCounts, incrementalInfo, readLedgerIncremental, resetIncremental}
   from '../src/ledger-incremental.mjs';
 import {ledgerViewPath} from '../src/ledger-view-store.mjs';
-import {DASH_STATE_VERSION, prewarmDashState, withDashState} from '../src/dashboard-state-store.mjs';
+import {DASH_STATE_VERSION, prewarmChunks, prewarmDashState, withDashState} from '../src/dashboard-state-store.mjs';
+import {createWallLedger} from '../src/dashboard-wall-ledger.mjs';
 import {prewarmSlimInputs, readTreeInputs, resetSlimInputs, slimInputsInfo, slimTree, transientTreeInputs}
   from '../src/dashboard-ledger-inputs.mjs';
 import {ledgerStreams} from '../src/ledger-domains.mjs';
@@ -545,12 +547,17 @@ test('[R2 E] 새 사건 한 줄: 실제로 훑은 줄 수와 stats.events가 같
   assert.deepEqual([scans, rows, read.info().events - before], [1, 1, 1]);
 });
 
-test('[R2 F] 저장소 없는 홈의 슬림 예열은 바로 끝난다(무한 반복 없음)', async () => {
-  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-slim-empty-')));
-  homes.push(home);
-  let pauses = 0;
-  const out = await prewarmSlimInputs(home, {pause: async () => { if (++pauses >= 3) throw new Error('무한 반복'); }});
-  assert.deepEqual([pauses, out.chunks], [0, 1]);
+test('[R2 F] 저장소가 없거나 손상·이상 시각이 든 홈의 슬림 예열은 바로 끝난다(무한 반복 없음)', async () => {
+  const empty = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-slim-empty-')));
+  homes.push(empty);
+  const corrupt = makeHome(), odd = makeHome();
+  appendStream(corrupt, 'ledger.jsonl', {broken: true});
+  appendLedger({kind: 'ping', role: 'demo-숫자', t: 12345}, odd);
+  for (const home of [empty, corrupt, odd]) {
+    let pauses = 0;
+    const out = await prewarmSlimInputs(home, {pause: async () => { if (++pauses >= 3) throw new Error('무한 반복'); }});
+    assert.deepEqual([pauses, out.chunks], [0, 1]);
+  }
 });
 
 test('[R2 G·N] 비ASCII·이모지·사용자 영역 시각도 JS 문자열 비교라 옛 트리와 같다(activityOdd 아님)', () => {
@@ -681,6 +688,84 @@ test('[R2 775ee668-2] 예열은 stop이 참이면 다음 청크 전에 멈춘다
   const slim = await prewarmSlimInputs(home, {chunk: 1, pause: async () => { open = false; }, stop: () => !open});
   assert.deepEqual([slim.stopped, slim.chunks], [true, 1]);
   sameTree(home);
+});
+
+test('요청이 하나도 없는 서버에서도 예열이 청크 사이에서 멈추지 않는다', () => {
+  const home = makeHome();
+  for (let i = 0; i < 6; i++) appendLedger(probeTask(`s${i}`), home);
+  const src = name => JSON.stringify(new URL(`../src/${name}`, import.meta.url).href);
+  // 시험 프로세스는 다른 일이 이벤트 루프를 깨우므로, 서버 하나만 떠 있는 프로세스에서 본다.
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import http from 'node:http';
+    import {prewarmSlimInputs} from ${src('dashboard-ledger-inputs.mjs')};
+    import {prewarmDashState} from ${src('dashboard-state-store.mjs')};
+    import {createWallLedger} from ${src('dashboard-wall-ledger.mjs')};
+    http.createServer().listen(0, '127.0.0.1', async () => {
+      const home = ${JSON.stringify(home)}, dash = await prewarmDashState(home, {holdRows: 2});
+      const slim = await prewarmSlimInputs(home, {chunk: 1}), wall = await createWallLedger(home).prewarm();
+      console.log([dash, slim, wall].every(step => step.chunks > 2));
+      process.exit(0);
+    });`], {encoding: 'utf8', timeout: 20_000});
+  assert.equal(child.stdout.trim(), 'true', `${child.signal} ${child.stderr}`);
+});
+
+// 예열 세 단계를 기본값 그대로(또는 준 옵션으로) 차례로 돌린다. 단계마다 청크가 둘 이상 나온다.
+const prewarmSteps = home => [
+  ['상태표', options => prewarmDashState(home, {holdRows: 2, ...options})],
+  ['슬림 입력', options => prewarmSlimInputs(home, {chunk: 1, ...options})],
+  ['화면 수집 사실', options => createWallLedger(home).prewarm(options)],
+];
+
+test('예열은 단계마다 첫 청크 뒤와 8청크마다, 쓰기 잠금을 기다리는 다른 프로세스가 끼어들 틈을 준다', async t => {
+  const home = makeHome(), gaps = [], real = globalThis.setTimeout;
+  for (let i = 0; i < 20; i++) appendLedger(probeTask(`s${i}`), home);
+  t.mock.method(globalThis, 'setTimeout', (fn, ms) => { gaps.push(ms);return real(fn, 0); });
+  for (const [name, run] of prewarmSteps(home)) {
+    const {chunks} = await run(), got = gaps.splice(0);
+    assert.ok(chunks > 1, `${name}: ${chunks}청크`);
+    assert.equal(got.length, 1 + Math.floor((chunks - 1) / 8), `${name}: ${chunks}청크에 틈 ${got.length}번`);
+    assert.ok(got.every(ms => ms > 100), `${name}: SQLite 재시도 간격(최대 100ms)보다 길게 비운다 ${got}`);
+  }
+});
+
+test('예열 단계는 다른 프로세스가 조회 캐시를 쥐고 있으면 서버를 세우지 않고, 풀린 뒤 이어서 한다', async () => {
+  const home = makeHome();
+  for (let i = 0; i < 6; i++) appendLedger(probeTask(`s${i}`), home);
+  for (const [name, run] of prewarmSteps(home)) {
+    let held = 0, stood = 0;
+    // 첫 청크 뒤에 쥔 잠금은 이벤트 루프가 돌아야 풀린다. 서버를 세운 채 기다리면 캐시의 기본 한도 15초를 다 쓴다.
+    const pause = async () => {
+      if (held++) return;
+      const other = new DatabaseSync(ledgerViewPath(home)), from = performance.now();
+      other.exec('PRAGMA busy_timeout=0; BEGIN IMMEDIATE');
+      setTimeout(() => { stood = performance.now() - from;other.exec('ROLLBACK');other.close(); }, 30);
+    };
+    const out = await run({pause, retryMs: 5});
+    assert.ok(out.chunks > 1 && !out.stopped, `${name}: ${JSON.stringify(out)}`);
+    assert.equal(held, out.chunks - 1, `${name}: 잠겨서 못 한 시도는 청크로 세지 않는다`);
+    assert.ok(stood > 0 && stood < 5000, `${name}: 잠긴 동안 서버가 ${Math.round(stood)}ms 섰다`);
+  }
+  sameTree(home);
+});
+
+test('예열 청크는 잠금만 한도까지 다시 하고, 다른 오류면 바로 던지고, 서버가 닫히면 그만둔다', async () => {
+  const busy = Object.assign(new Error('database is locked'), {errcode: 5}), broken = new Error('손상');
+  const run = async (results, options) => {
+    let tries = 0;
+    const pauses = [];
+    // 한 번 해 볼 때마다 시계가 1씩 간다. 한도 3은 한 청크를 세 번째 못 하는 때다.
+    const step = () => { const out = results[tries++];if (out instanceof Error) throw out;return out; };
+    const out = await prewarmChunks(step, {retryMs: 1, limitMs: 3, now: () => tries,
+      pause: async n => { pauses.push(n); }, ...options}).catch(error => ({error}));
+    return {...out, tries, pauses};
+  };
+  assert.deepEqual(await run([busy, busy, true, busy, busy, false]), {chunks: 2, tries: 6, pauses: [1]},
+    '한도는 청크마다 새로 센다');
+  assert.deepEqual(await run([busy, busy, busy, false]), {error: busy, tries: 3, pauses: []}, '한도를 넘으면 잠금 오류');
+  assert.deepEqual(await run([true, broken, false]), {error: broken, tries: 2, pauses: [1]});
+  let looks = 0;
+  assert.deepEqual(await run([busy, busy, false], {stop: () => ++looks > 2}),
+    {chunks: 0, stopped: true, tries: 2, pauses: []});
 });
 
 // ── 3라운드: 2라운드 직전 수정 회귀(exec-03c024ac O·P·T·U·V)를 상시 회귀 시험으로 ──
