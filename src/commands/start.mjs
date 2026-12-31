@@ -169,6 +169,10 @@ export const START_USAGE =
 // - unusedOnly: 시작 기록이 있는 이름도 쓰지 않는다. 자동 이름을 고른 뒤 남이 그 번호로 열고 잠재운 경우, 덮어쓰면 그 대화를
 //   깨울 수 없다(검수 b001980e-2). 아래에서 이미 읽은 원장만 본다.
 export function cmdStart(argv, flags, { createOnly = false, unusedOnly = false } = {}) {
+  // 인계가 넘긴 값은 여기서 읽고 바로 지운다: 아래에서 부르는 다른 프로그램과 뜨는 세션의 환경에 새지 않게.
+  const handoverId = process.env[HANDOVER_ID_ENV];
+  delete process.env[HANDOVER_ID_ENV];
+  const rawCmd = typeof flags.cmd === "string" ? flags.cmd.trim() : ""; // 화면·훅 옵션을 붙이기 전 원문
   const role = argv[0];
   if (!role) die(START_USAGE);
   const insideHome = workdirInsideHome(process.cwd(), ledgerHome());
@@ -431,11 +435,9 @@ export function cmdStart(argv, flags, { createOnly = false, unusedOnly = false }
     if (effectivePresetWorkKey) launchRecord.presetWorkKey = effectivePresetWorkKey;
   }
   if (hard && (fallback || (useSettings && hardLaunch))) launchRecord.difficulty = "hard";
-  // 인계가 띄운 후임이면 선임의 난이도를 잇는다. 이 값이 뜨는 세션의 환경에 새지 않게 읽고 바로 지운다.
-  const handoverId = process.env[HANDOVER_ID_ENV];
-  delete process.env[HANDOVER_ID_ENV];
-  const inherited = !reusing && !asChoice && roleProfile === "worker" && handoverId
-    ? successorDifficulty(ledgerHome(), handoverId, role) : null;
+  // 인계가 띄운 후임이면 선임의 난이도를 잇는다. 모델이나 난이도를 따로 고른 시작에는 잇지 않는다.
+  const inherited = !reusing && !asChoice && !fallback && flags.difficulty === undefined && roleProfile === "worker"
+    && handoverId && rawCmd ? successorDifficulty(ledgerHome(), handoverId, role, rawCmd) : null;
   if (inherited) launchRecord.difficulty = inherited;
   if (useSettings && launch.compareMode) {
     launchRecord.compareMode = true;

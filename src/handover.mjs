@@ -109,13 +109,15 @@ const HANDED_OVER = ['transferred', 'stopped', 'activation-pending'];
 const SEND_UNKNOWN = '전송 결과 모름: 보내는 도중 끊김';
 
 // 인계가 띄우는 후임의 난이도(KDN-TODO-426). 후임을 만드는 kadan start에는 인계 ID만 환경 값으로 넘기고,
-// 난이도는 그 인계의 상태 파일에서 읽는다. 준비 중이고 바로 이 이름을 후임으로 적은 인계일 때만이다.
+// 난이도는 그 인계의 상태 파일에서 읽는다. 지금 후임을 띄우는 중이고(실패하지 않았고) 이름과 명령이 그 인계가 정한
+// 그대로일 때만이다. rawCmd는 kadan start가 화면·훅 옵션을 붙이기 전의 --cmd 원문이다.
 // 명령줄에서 --cmd와 --difficulty hard를 함께 쓰지 못하는 규칙은 그대로다.
 export const HANDOVER_ID_ENV = 'KADAN_HANDOVER_ID';
-export function successorDifficulty(home, id, role) {
+export function successorDifficulty(home, id, role, rawCmd) {
   try {
     const s = new Handover({ home }).status(id);
-    return s.phase === 'preparing' && s.to === role && !s.existing && s.difficulty === 'hard' ? s.difficulty : null;
+    return s.phase === 'preparing' && !s.error && !s.newPid && s.to === role && !s.existing &&
+      rawCmd === s.command.trim() && s.difficulty === 'hard' ? s.difficulty : null;
   } catch { return null; }
 }
 
@@ -132,7 +134,8 @@ export class Handover {
       env, now, sleep, watchAlive });
     this.dir = path.join(home, 'handovers');
   }
-  entries(rows = this.readEntries()) {
+  entries() {
+    const rows = this.readEntries();
     if (rows.some(e => e?.broken)) throw new Error('원장 손상: 인계 중단');
     return taskIdentity(new CardStore(this.home).list()).project(rows);
   }
@@ -376,6 +379,16 @@ export class Handover {
       return s;
     });
   }
+  // 책임 이전은 원장이 기준이다. 원장에는 적었는데 상태 파일을 저장하지 못해 routes-pending에 남았으면 단계를 원장에 맞춘다:
+  // finish는 거기서 이어가고, abort는 책임 이전 뒤의 규칙을 따른다(관계표를 되돌리거나 중단을 알리지 않는다).
+  syncTransferred(s) {
+    if ([...HANDED_OVER, 'complete'].includes(s.phase)) return;
+    if (!this.entries().some(e => e.kind === 'handover' && e.phase === 'transferred' && e.handoverId === s.id &&
+      e.from === s.from && e.to === s.to)) return;
+    if (s.phase !== 'routes-pending')
+      throw new Error(`원장에는 책임이 이미 ${s.to}에게 넘어갔는데 인계 상태는 ${s.phase}이다: 되돌리지 않는다. 원장과 상태 파일을 확인하라`);
+    s.phase = 'transferred'; this.save(s);
+  }
   // activationConfirmed: 전환 완료 편지가 갔는지 모르는 인계를, 사람이 후임 화면에서 도착을 확인하고 닫는다. 편지는 다시 보내지 않는다.
   finish(id, { timeout = 90, activationConfirmed = false } = {}) {
     if (!Number.isFinite(timeout) || timeout < 0 || timeout > 300) throw new Error('timeout은 0~300초');
@@ -394,6 +407,7 @@ export class Handover {
       if (s.phase === 'activation-pending') throw new Error('전환 완료 편지가 갔는지 모름(activation-pending): 다시 보내지 않는다. ' +
         `후임 ${s.to} 화면을 확인하라. 편지가 도착해 있으면 finish --activation-confirmed로, 후임 세션이 없으면 abort로 닫는다`);
       if (!['accepted', 'routes-pending', 'transferred', 'stopped'].includes(s.phase)) throw new Error(`후임 인수 확인 전 종료 불가: ${s.phase}`);
+      if (s.phase === 'routes-pending') this.syncTransferred(s);
       if (HANDED_OVER.includes(s.phase)) this.followSuccessor(s);
       this.identity(s.to, s.newPid);
       if (!HANDED_OVER.includes(s.phase)) {
@@ -456,12 +470,8 @@ export class Handover {
         confirm();
         if (hash(fs.readFileSync(s.context)) !== s.contextHash || hash(fs.readFileSync(s.receipt)) !== s.receiptHash)
           throw new Error('대기 중 승인/근거 변경: 선임 보존');
-        const rows = this.readEntries();
-        if (JSON.stringify(openTaskIds(this.entries(rows), s.from)) !== JSON.stringify(s.taskIds))
+        if (JSON.stringify(openTaskIds(this.entries(), s.from)) !== JSON.stringify(s.taskIds))
           throw new Error('대기 중 카드 변경: 선임 보존');
-        // 고르지 못하면 이유만 남기고 인계는 이어간다.
-        try { s.questionsBetween = this.questionsBetween(s, rows); }
-        catch (error) { s.replyWaitClose = { closed: [], failed: [{ mailId: null, reason: error.message }] }; }
         this.record({ kind: 'handover', phase: 'transferred', handoverId: id, from: s.from, to: s.to, taskIds: s.taskIds });
         s.phase = 'transferred'; this.save(s);
       }
@@ -500,36 +510,40 @@ export class Handover {
       return this.complete(s);
     });
   }
-  // 책임을 넘기기 직전, 선임과 후임이 서로 묻고 답을 기다리는 질문. 넘기고 나면 묻는 쪽과 답할 쪽이 같은 후임이 되어
-  // 답할 사람이 없다(KDN-TODO-117). 전부터 양쪽이 같던 질문은 여기에 없다.
-  // 비용: 인계 한 번에 우편 투영 한 번. 방금 읽은 원장을 쓴다. 원장이 10배면 이 투영도 10배다.
-  questionsBetween(s, rows) {
-    if (!rows.some(e => e?.kind === 'send' && e.expectReply === true)) return [];
-    const between = (a, b) => a === s.from && b === s.to || a === s.to && b === s.from;
-    return mailboxLetters(rows)
-      .filter(m => m.mailId && isReplyWaiting(m) && between(m.currentSender, m.currentRecipient)).map(m => m.mailId);
-  }
-  // 고른 질문을 책임이 넘어간 뒤 한 번 닫는다. 실패해도 질문이 그대로 남을 뿐 인계는 이어간다. 결과는 상태 파일에 남긴다.
+  // 책임이 넘어간 뒤 한 번, 답할 사람이 없어진 질문을 닫는다(KDN-TODO-117). 실패해도 질문이 그대로 남을 뿐 인계는 이어간다.
+  // 닫은 것도 실패도 없으면 상태에 아무것도 남기지 않는다.
   closeMergedQuestions(s) {
-    if (!s.questionsBetween?.length || s.replyWaitClose) return;
-    try { s.replyWaitClose = { closed: this.closeSelfQuestions(s), failed: [] }; }
-    catch (error) {
-      s.replyWaitClose = { closed: [], failed: s.questionsBetween.map(mailId => ({ mailId, reason: error.message })) };
-    }
+    if (s.replyWaitClose) return;
+    try {
+      const closed = this.closeSelfQuestions(s);
+      if (!closed.length) return;
+      s.replyWaitClose = { closed, failed: [] };
+    } catch (error) { s.replyWaitClose = { closed: [], failed: [{ mailId: null, reason: error.message }] }; }
     this.save(s);
   }
-  // 쓰기 잠금 안에서 지금도 답 대기이고 양쪽 담당이 모두 후임인 것만 닫는다. 그사이 답·취소가 왔으면 조용히 넘어간다.
+  // 원장에서 이 인계의 확정 바로 앞까지 선임과 후임이 서로 묻고 답을 기다리던 질문 가운데, 지금도 답 대기이고 양쪽 담당이
+  // 모두 후임인 것만 닫는다. 전부터 양쪽이 같던 질문은 확정 앞에서 이미 같으므로 빠진다. 그사이 온 답·취소는 그대로 둔다.
+  // 비용: 인계 한 번에 우편 원장 한 번 읽기와 투영 한 번(닫을 후보가 있을 때만 두 번), 쓰기 잠금 밖이다. 원장이 10배면 10배다.
   closeSelfQuestions(s) {
+    const between = m => [s.from, s.to].includes(m.currentSender) && [s.from, s.to].includes(m.currentRecipient) &&
+      m.currentSender !== m.currentRecipient;
     return preparedTransaction(this.home, () => {
-      const wanted = new Set(s.questionsBetween);
-      return mailboxLetters(readMailboxLedgerNarrow(this.home)).filter(m => wanted.has(m.mailId) && isReplyWaiting(m) &&
+      const entries = readMailboxLedgerNarrow(this.home);
+      if (!entries.some(e => e?.kind === 'send' && e.expectReply === true)) return [];
+      const cut = entries.findIndex(e => e?.kind === 'handover' && e.phase === 'transferred' && e.handoverId === s.id);
+      if (cut < 0) throw new Error('원장에서 이 인계의 책임 이전 기록을 찾지 못함');
+      const now = mailboxLetters(entries).filter(m => m.mailId && isReplyWaiting(m) &&
         m.currentSender === s.to && m.currentRecipient === s.to);
+      if (!now.length) return [];
+      const before = new Set(mailboxLetters(entries.slice(0, cut))
+        .filter(m => isReplyWaiting(m) && between(m)).map(m => m.mailId));
+      return now.filter(m => before.has(m.mailId));
     }, letters => letters.map(({ mailId }) => {
       this.record({ kind: 'mail-resolve', role: s.to, mailId, mode: 'handover', handoverId: s.id,
         reason: '인계로 같은 담당이 됨' });
       return mailId;
     }), { affects: (rows, context) => rowsAffect(rows, context,
-      { mails: [...s.questionsBetween, ...context.value.map(m => m.digest)] }) });
+      { mails: context.value.flatMap(m => [m.mailId, m.digest]) }) });
   }
   // 전환 완료 편지 뒤의 마무리: 하위 안내와 complete 기록.
   complete(s) {
@@ -583,6 +597,7 @@ export class Handover {
     return this.locked(() => {
       const s = this.status(id);
       if (s.phase === 'aborted') return s;
+      this.syncTransferred(s);
       if (sourceGone && [...HANDED_OVER, 'complete'].includes(s.phase))
         throw new Error(`--source-gone은 책임 이전 전에만 쓴다(지금 ${s.phase})`);
       if (HANDED_OVER.includes(s.phase)) return this.closeWithoutSuccessor(s);

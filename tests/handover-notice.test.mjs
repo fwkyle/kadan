@@ -249,9 +249,18 @@ test('117-2: 인계로 묻는 쪽과 답할 쪽이 같은 후임이 된 질문�
   }
 });
 test('117-2: 닫을 질문이 없으면 상태와 원장에 아무것도 더하지 않는다', () => {
-  const f = fixture(); f.ask(FROM, OTHER); f.ready(); f.finish();
-  assert.equal(f.h.status(f.id).replyWaitClose, undefined);
-  assert.equal(f.rows('mail-resolve').length, 0);
+  for (const arrange of [() => {}, f => f.ask(FROM, OTHER)]) {
+    const f = fixture(); arrange(f); f.ready(); f.finish();
+    const s = f.h.status(f.id);
+    for (const key of ['replyWaitClose', 'questionsBetween']) assert.equal(key in s, false, key);
+    assert.equal(f.rows('mail-resolve').length, 0);
+  }
+});
+test('551: 보내기 전에 이미 꺼져 있던 하위는 건너뛰고 오류로도 남기지 않는다', () => {
+  const f = fixture().ready(); f.live.delete(session(CHILD));
+  assert.equal(f.finish().phase, 'complete');
+  assert.deepEqual(f.h.status(f.id).childNotices, []);
+  assert.equal(f.box(CHILD).list({all: true}).length, 0);
 });
 test('117-2: 책임이 넘어가기 전이거나 담당이 다르거나 근거가 빠진 닫기 줄은 두 계산 모두 무시한다', () => {
   const f = fixture({existing: true}), id = f.ask(TO, FROM), other = f.ask(OTHER, FROM);
@@ -267,21 +276,117 @@ test('117-2: 책임이 넘어가기 전이거나 담당이 다르거나 근거�
   close(); assert.equal(f.letter(id).replyStatus, 'resolved');
   sameView(f.home);
 });
-test('117-2: 고르다 실패해도 이유만 남기고 인계는 끝난다', () => {
-  const f = fixture({existing: true}), id = f.ask(TO, FROM);
-  f.ready();
-  f.h.questionsBetween = () => { throw new Error('투영 실패'); };
-  assert.equal(f.finish().phase, 'complete');
-  assert.equal(f.letter(id).replyStatus, 'waiting');
-  assert.deepEqual(f.h.status(f.id).replyWaitClose, {closed: [], failed: [{mailId: null, reason: '투영 실패'}]});
+// 확정 기록 바로 앞에 끼워 넣는다: finish의 마지막 원장 읽기는 이미 끝난 뒤다.
+function beforeTransfer(f, fn) {
+  const record = f.h.record;
+  f.h.record = entry => { if (entry.phase === 'transferred') fn(); return record(entry); };
+}
+test('117-2: 마지막으로 읽은 뒤 확정 직전에 들어온 질문도 닫고, 확정 전에 온 취소·최종 답장은 그대로 둔다', () => {
+  const f = fixture({existing: true}).ready();
+  const [first, cancelled, answered] = [f.ask(TO, FROM), f.ask(FROM, TO), f.ask(TO, FROM)];
+  let late;
+  beforeTransfer(f, () => {
+    late = f.ask(FROM, TO);
+    f.box(TO).cancel(cancelled, TO);
+    f.box(FROM).send({by: TO, message: '답', replyTo: answered, replyFinal: true});
+  });
+  const s = f.finish();
+  assert.equal(s.phase, 'complete');
+  assert.deepEqual(s.replyWaitClose, {closed: [first, late], failed: []});
+  assert.deepEqual([first, late, cancelled, answered].map(id => f.letter(id).replyStatus),
+    ['resolved', 'resolved', 'cancelled', 'answered']);
+  sameView(f.home);
 });
-test('117-2: 닫는 중 원장을 읽지 못해도 인계는 끝나고 질문은 그대로 남는다', () => {
-  const f = fixture({existing: true}), id = f.ask(TO, FROM);
-  f.ready();
-  f.h.closeSelfQuestions = () => { throw new Error('원장 손상'); };
+test('117-2: 확정 뒤 닫기 전에 취소된 질문은 닫지 않는다', () => {
+  const f = fixture({existing: true}).ready(), id = f.ask(TO, FROM);
+  f.onStep = step => { if (step === '선임 종료') f.box(TO).cancel(id, TO); };
+  assert.equal(f.finish().replyWaitClose, undefined);
+  assert.equal(f.letter(id).replyStatus, 'cancelled');
+});
+test('117-2: 마지막 대조와 확정 기록 사이에 질문을 고르지 않는다(원장 읽기 바로 다음이 확정 기록이다)', () => {
+  const f = fixture({existing: true}).ready(), steps = []; f.ask(TO, FROM);
+  const {readEntries, record} = f.h, close = f.h.closeSelfQuestions.bind(f.h);
+  f.h.readEntries = () => { steps.push('읽기'); return readEntries(); };
+  f.h.record = entry => { steps.push(entry.phase ?? entry.kind); return record(entry); };
+  f.h.closeSelfQuestions = s => { steps.push('고르기'); return close(s); };
+  f.finish();
+  assert.equal(steps[steps.indexOf('transferred') - 1], '읽기');
+  assert.ok(steps.indexOf('고르기') > steps.indexOf('stop'), steps.join(' '));
+  assert.equal(f.h.status(f.id).questionsBetween, undefined);
+});
+test('117-2: 원장에서 이 인계의 확정을 찾지 못하면 이유만 남기고 아무것도 닫지 않으며 인계는 끝난다', () => {
+  const f = fixture({existing: true}).ready(), id = f.ask(TO, FROM), record = f.h.record;
+  f.h.record = entry => record(entry.phase === 'transferred' ? {...entry, handoverId: 'other'} : entry);
   assert.equal(f.finish().phase, 'complete');
   assert.equal(f.letter(id).replyStatus, 'waiting');
-  assert.deepEqual(f.h.status(f.id).replyWaitClose, {closed: [], failed: [{mailId: id, reason: '원장 손상'}]});
+  const {closed, failed: [failed, ...more]} = f.h.status(f.id).replyWaitClose;
+  assert.deepEqual([closed, more, failed.mailId], [[], [], null]);
+  assert.match(failed.reason, /책임 이전 기록을 찾지 못함/);
+});
+test('117-2: 둘째 줄을 쓰다 실패하면 첫 줄도 남지 않고 인계는 끝난다', () => {
+  const f = fixture({existing: true}).ready(), ids = [f.ask(TO, FROM), f.ask(FROM, TO)], record = f.h.record;
+  f.h.record = entry => {
+    if (entry.kind === 'mail-resolve' && entry.mailId === ids[1]) throw new Error('둘째 줄 실패');
+    return record(entry);
+  };
+  assert.equal(f.finish().phase, 'complete');
+  assert.equal(f.rows('mail-resolve').length, 0);
+  assert.deepEqual(ids.map(id => f.letter(id).replyStatus), ['waiting', 'waiting']);
+  assert.deepEqual(f.h.status(f.id).replyWaitClose, {closed: [], failed: [{mailId: null, reason: '둘째 줄 실패'}]});
+});
+
+// ── 원장에는 확정이 있는데 상태 파일 저장이 실패한 인계(e70731dc-1) ──
+function splitState() {
+  const f = fixture({existing: true}).ready(), save = f.h.save;
+  f.h.save = function (s) { if (s.phase === 'transferred') throw new Error('상태 저장 실패'); save.call(this, s); };
+  assert.throws(f.finish, /상태 저장 실패/);
+  f.h.save = save;
+  assert.equal(f.h.status(f.id).phase, 'routes-pending');
+  f.table = fs.readFileSync(f.hierarchy, 'utf8');
+  return f;
+}
+const untouched = f => {
+  assert.equal(fs.readFileSync(f.hierarchy, 'utf8'), f.table, '관계표를 되돌리지 않는다');
+  assert.ok(!f.to(TO).some(message => STOPPED.test(message)), '책임이 안 넘어왔다고 알리지 않는다');
+  assert.deepEqual(openTaskIds(readLedger(f.home), TO), ['card-a']);
+};
+test('확정 뒤 상태 저장이 실패해도 abort는 책임 이전 뒤로 다룬다: 되돌리지 않고 finish로 이어진다', () => {
+  const f = splitState();
+  assert.throws(() => f.h.abort(f.id, {sourceGone: true}), /--source-gone은 책임 이전 전에만 쓴다\(지금 transferred\)/);
+  assert.throws(() => f.h.abort(f.id), /책임 이전 후 abort 불가.*finish로 이어가라/);
+  assert.ok(f.live.has(session(FROM))); untouched(f);
+  assert.equal(f.finish().phase, 'complete');
+  assert.ok(!f.live.has(session(FROM))); untouched(f);
+  assert.equal(f.rows('handover').filter(e => e.phase === 'transferred').length, 1);
+  assert.equal(f.rows('handover').filter(e => e.phase === 'aborted').length, 0);
+});
+test('확정 뒤 상태 저장이 실패했으면 abort 없이 finish만 불러도 이어지고 확정을 다시 적지 않는다', () => {
+  const f = splitState();
+  assert.equal(f.finish().phase, 'complete'); untouched(f);
+  assert.equal(f.rows('handover').filter(e => e.phase === 'transferred').length, 1);
+  assert.equal(f.to(TO).filter(message => message.includes('인계 전환 완료')).length, 1);
+});
+test('확정 뒤 상태 저장이 실패하고 후임도 없으면 abort는 후임 없이 닫는다', () => {
+  const f = splitState(); f.live.delete(session(TO));
+  assert.match(f.h.abort(f.id).warning, /후임 없이 닫음/); untouched(f);
+  assert.equal(f.rows('handover').at(-1).withoutSuccessor, true);
+});
+test('routes-pending 앞 단계인데 원장에 이 인계의 확정이 있으면 abort를 거절한다. 다른 인계의 확정은 상관없다', () => {
+  for (const step of ['prepared', 'accepted']) {
+    const f = fixture(); f.begin(); if (step === 'accepted') f.accept();
+    const transferred = extra => appendLedger({kind: 'handover', phase: 'transferred', handoverId: f.id, from: FROM,
+      to: TO, taskIds: [], by: '비서', ...extra}, f.home);
+    transferred({});
+    const before = readLedger(f.home).length;
+    for (const sourceGone of [false, true])
+      assert.throws(() => f.h.abort(f.id, {sourceGone}), new RegExp(`이미 ${TO}에게 넘어갔는데 인계 상태는 ${step}`));
+    assert.equal(f.h.status(f.id).phase, step);
+    assert.equal(readLedger(f.home).length, before);
+  }
+  const f = fixture(); f.begin();
+  appendLedger({kind: 'handover', phase: 'transferred', handoverId: 'other', from: OTHER, to: 'q-감독-2', taskIds: [],
+    by: '비서'}, f.home);
+  assert.equal(f.h.abort(f.id).phase, 'aborted');
 });
 
 // ── 새 안내가 끼어도 두 역할이 같은 일을 동시에 맡는 틈은 없다 ──
