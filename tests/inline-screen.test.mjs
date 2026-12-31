@@ -151,7 +151,17 @@ test('CLI: start가 tmux alternate_on을 읽어 원장 alternateOn(0/1)에 적�
   fs.mkdirSync(path.dirname(fullscreen)); fs.mkdirSync(path.dirname(inline));
   fs.writeFileSync(fullscreen, '#!/bin/sh\nprintf "\\033[?1049h"\nexec sleep 30\n', {mode: 0o755});
   fs.writeFileSync(inline, '#!/bin/sh\necho scrollback\nexec sleep 30\n', {mode: 0o755});
-  const start = (role, cmd) => spawnSync(process.execPath, [cli, 'start', role, '--hidden', '--no-prompt', '--cmd', cmd],
+  // 전체 화면 값 0은 마지막 조회(0.5초 제한)에 실제 tmux가 답해야 남는다. 느린 컴퓨터에서도 답을 끝까지 받게 그 조회의
+  // 제한 시간만 뺀다(relaunch-records-tmux.test.mjs와 같은 방식). 제한 시간 자체는 alternate-screen.test.mjs가 본다.
+  const patient = path.join(home, 'patient.mjs');
+  fs.writeFileSync(patient, `import cp from 'node:child_process';
+import {syncBuiltinESMExports} from 'node:module';
+const real = cp.spawnSync;
+cp.spawnSync = (command, args, options) => (command === 'tmux' && Array.isArray(args) && args.includes('#{alternate_on}')
+  ? real(command, args, {...options, timeout: undefined}) : real(command, args, options));
+syncBuiltinESMExports();
+`);
+  const start = (role, cmd) => spawnSync(process.execPath, ['--import', patient, cli, 'start', role, '--hidden', '--no-prompt', '--cmd', cmd],
     {env, encoding: 'utf8', timeout: 20000});
   try {
     const on = start('inline-on', fullscreen);

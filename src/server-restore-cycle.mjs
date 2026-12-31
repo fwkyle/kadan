@@ -21,6 +21,7 @@ export function runServerRestoreCycle({listSessions, runBase, warn = console.err
     return result;
   }
   if (state === 'present') {
+    reportRestoreRecovery(options, ops, warn);
     try {
       writeServerSessions(options.home, String(observation.stdout ?? '').split('\n'), options.now);
     } catch {
@@ -31,9 +32,14 @@ export function runServerRestoreCycle({listSessions, runBase, warn = console.err
     return result;
   }
   const loss = {};
-  try { finishServerRestore(prepareServerRestore({...options, loss}), ops, baseNotices); }
-  catch (error) { reportRestoreError(error, options, ops, warn, loss); }
-  finally { baseNotices?.flush(); }
+  try {
+    const plan = prepareServerRestore({...options, loss});
+    finishServerRestore(plan, ops, baseNotices);
+    // 계획이 있거나 감독 목록까지 만든 주기만 풀린 것이다. 복원이 꺼져 있거나 이미 처리한 관찰이라 건너뛴 주기는 아니다.
+    if (plan || loss.supervisorSessions) reportRestoreRecovery(options, ops, warn);
+  } catch (error) {
+    reportRestoreError(error, options, ops, warn, loss);
+  } finally { baseNotices?.flush(); }
   return result;
 }
 
@@ -67,46 +73,46 @@ function reportSaveRecovery({home, now}, ops, warn) {
     '서버 세션 목록이 다시 저장됩니다', `${SAVE_KEY}-recovered`);
 }
 
-function tell(ops, warn, now, fields, message, key) {
+function tell(ops, warn, now, fields, message, key, subject = '서버 세션 목록 저장 상태') {
   try {
     ops.record({kind: 'revive', reason: 'server-restore-error', by: 'autostart', t: new Date(now).toISOString(), ...fields});
-  } catch { warn('서버 세션 목록 저장 상태 원장 기록 실패'); }
+  } catch { warn(`${subject} 원장 기록 실패`); }
   try { ops.notify(message, {ring: true, key}); }
-  catch { warn('서버 세션 목록 저장 상태 알림 전달 실패'); }
+  catch { warn(`${subject} 알림 전달 실패`); }
 }
 
-function reportRestoreError(error, options, ops, warn, loss) {
+// 복원 오류도 이어지는 동안 사유마다 처음 한 번, 풀린 때 한 번만 남긴다(KDN-TODO-1177). 표시 파일에는 이미 알린 사유를 한 줄씩 적는다.
+// 여러 사유를 함께 적어 두어 두 사유가 번갈아 나도 주기마다 쌓이지 않는다. 표시는 기록·알림만 줄이고 복원 시도에는 쓰지 않는다.
+// 10배 데이터: 표시 처리는 정상 주기에 없는 파일 지우기 한 번, 오류 주기에 사유 몇 줄 읽기라 원장 크기와 무관하다.
+// (서버가 없는 주기의 복원 준비가 원장을 읽는 것은 전과 같다.)
+const restoreFailedFile = home => path.join(home, 'server-restore-failed');
+const RESTORE_KEY = 'server-restore-error';
+
+function reportRestoreError(error, {home, now}, ops, warn, loss) {
   // 오류 원문에는 명령·비밀값이 섞일 수 있다. 알려진 사유와 시스템 코드만 통지한다.
   const reason = error?.restoreReason ?? (error?.code ? `복원 처리 실패 (${error.code})` : '복원 처리 실패');
-  const key = 'server-restore-error-' + createHash('sha256').update(reason).digest('hex');
+  let told = [];
+  try { told = fs.readFileSync(restoreFailedFile(home), 'utf8').split('\n').filter(Boolean); }
+  catch { /* 첫 오류이거나 읽지 못함: 이미 알렸는지 모르므로 알린다 */ }
+  if (told.includes(reason)) return;
+  tell(ops, warn, now, {result: 'skipped', detail: reason, ...loss},
+    `감독 자동 복원 건너뜀: ${reason}. 수동 확인 필요\n${describeLostSessions(loss)}`,
+    `${RESTORE_KEY}-${createHash('sha256').update(reason).digest('hex')}`, '서버 복원 실패 사유');
+  // 표시는 남긴 뒤에 쓴다(위 저장 실패와 같은 이유). 임시 파일 이름을 고정해 쓰기가 계속 실패해도 하나만 남는다.
+  const file = restoreFailedFile(home), tmp = `${file}.tmp`;
   try {
-    ops.record({kind: 'revive', reason: 'server-restore-error', by: 'autostart',
-      t: new Date(options.now ?? Date.now()).toISOString(), result: 'skipped', detail: reason, ...loss});
-  } catch { warn('서버 복원 실패 사유 원장 기록 실패'); }
-  let notify = true;
-  try { notify = claimErrorNotice(options.home, key, options.now); }
-  catch { warn('서버 복원 오류 알림 중복 방지 저장 실패'); }
-  if (notify) {
-    try {
-      ops.notify(`감독 자동 복원 건너뜀: ${reason}. 수동 확인 필요\n${describeLostSessions(loss)}`, {ring: true, key});
-    }
-    catch { warn('서버 복원 실패 알림 전달 실패'); }
-  }
+    fs.writeFileSync(tmp, [...told, reason].join('\n') + '\n', {mode: 0o600});
+    fs.renameSync(tmp, file);
+  } catch { warn('감독 자동 복원 오류 표시 저장 실패'); }
 }
 
-// 기존 notifyUser의 키 중복 제거는 디코 전송에만 적용된다. OS 알림도 한 시간 한 번으로 제한한다.
-// revive 잠금 안에서 예약하며 한 시간 안의 오류 키만 보존한다. 실패한 알림도 자동 재전송하지 않는다.
-function claimErrorNotice(home, key, now) {
-  const file = path.join(home, 'server-restore-errors.json');
-  let previous = {};
-  try { previous = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* 첫 기록 또는 손상 */ }
-  const recent = Object.fromEntries(Object.entries(previous ?? {}).filter(([name, at]) =>
-    /^server-restore-error-[a-f0-9]{64}$/.test(name) && Number.isFinite(at) && now - at < 3600_000));
-  if (Object.hasOwn(recent, key)) return false;
-  recent[key] = now;
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.mkdirSync(home, {recursive: true, mode: 0o700});
-  fs.writeFileSync(tmp, JSON.stringify(recent) + '\n', {mode: 0o600});
-  fs.renameSync(tmp, file);
-  return true;
+function reportRestoreRecovery({home, now}, ops, warn) {
+  try { fs.unlinkSync(restoreFailedFile(home)); }
+  catch (error) {
+    if (error.code !== 'ENOENT') warn('감독 자동 복원 오류 표시 정리 실패');
+    return;
+  }
+  // 서버만 돌아오고 감독은 꺼진 채일 수 있다. 되살렸다고 말하지 않는다.
+  tell(ops, warn, now, {result: 'restore-recovered', detail: '감독 자동 복원 오류 풀림'},
+    '감독 자동 복원 오류가 풀렸습니다. 아직 꺼져 있는 감독이 있는지 확인하세요', `${RESTORE_KEY}-recovered`, '서버 복원 오류 풀림');
 }

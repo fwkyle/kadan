@@ -102,14 +102,16 @@ test('missing + 원장 예외: 기반 결과 유지, 사유 사건·중복 방�
     }, f.ops), 17);
   }
   assert.equal(base, 2);
-  assert.equal(f.calls.notices.length, 1, '같은 사유는 OS 알림도 1시간에 한 번');
+  assert.equal(f.calls.notices.length, 1, '이어지는 같은 사유는 OS 알림도 한 번');
+  assert.equal(f.calls.records.length, 1);
   assert.match(keys[0], /^server-restore-error-/);
   assert.equal(f.calls.records[0].reason, 'server-restore-error');
   assert.equal(f.calls.records[0].detail, '복원 원장 조회 실패');
   f.snapshot(NOW + 3600_000);
   runServerRestoreCycle({...f.options, now: NOW + 3600_000, runBase: () => {},
     read: () => { throw new Error('database is locked'); }}, f.ops);
-  assert.equal(f.calls.notices.length, 2); assert.equal(keys[0], keys[1]);
+  assert.equal(f.calls.notices.length, 1, '한 시간이 지나도 다시 울리지 않는다');
+  assert.equal(f.calls.records.length, 1);
 });
 
 test('unknown: 기반만 실행, 스냅숏 불변·복원·알림 없음, stderr 한 줄', () => {
@@ -491,6 +493,144 @@ test('present 스냅숏 쓰기 실패: 표시 파일도 못 쓰면 조용히 넘
   assert.equal(f.calls.notices.length, 1);
   assert.equal(f.calls.records.length, 1);
   assert.equal(warnings.length, 1);
+});
+
+// 감독 자동 복원 오류(KDN-TODO-1177): 이어지는 동안 사유마다 한 번, 풀리면 한 번.
+const RESTORE_MARK = 'server-restore-failed';
+const markOf = f => path.join(f.home, RESTORE_MARK);
+const locked = () => { throw new Error('database is locked'); };
+const minuteOf = minute => NOW + minute * 60_000;
+// 서버가 없는 주기. 기반 결과가 그대로 나오는지(예외 없음)를 매번 함께 본다.
+const missingCycle = (f, now, more = {}) => assert.equal(
+  runServerRestoreCycle({...f.options, now, runBase: () => 'base-ok', ...more}, f.ops), 'base-ok');
+const resultsOf = f => f.calls.records.map(e => [e.reason, e.result, e.detail]);
+const ERROR = detail => ['server-restore-error', 'skipped', detail];
+const LEDGER_ERROR = ERROR('복원 원장 조회 실패'), STATE_ERROR = ERROR('서버 복원 상한 상태 손상');
+const RECOVERED = ['server-restore-error', 'restore-recovered', '감독 자동 복원 오류 풀림'];
+
+test('복원 오류: 한 시간 넘게 이어져도 사건·알림 한 번, 서버가 돌아오면 회복 한 번, 또 나면 새로 한 번', () => {
+  const f = fixture(), keys = [], notify = f.ops.notify;
+  f.ops.notify = (message, options) => { keys.push(options.key); return notify(message); };
+  let reads = 0;
+  const read = () => { reads++; return locked(); };
+  for (const minute of [0, 1, 2, 61, 125]) missingCycle(f, minuteOf(minute), {read});
+  assert.equal(reads, 5, '복원은 전과 같이 주기마다 다시 시도한다');
+  assert.deepEqual(resultsOf(f), [LEDGER_ERROR]);
+  assert.equal(f.calls.notices.length, 1);
+  assert.equal(fs.statSync(markOf(f)).mode & 0o777, 0o600);
+  for (const minute of [126, 127]) assert.equal(presentCycle(f, minuteOf(minute)), 'base-ok');
+  assert.deepEqual(resultsOf(f), [LEDGER_ERROR, RECOVERED]);
+  assert.equal(f.calls.notices[1], '감독 자동 복원 오류가 풀렸습니다. 아직 꺼져 있는 감독이 있는지 확인하세요');
+  assert.notEqual(keys[0], keys[1]);
+  for (const minute of [128, 129]) missingCycle(f, minuteOf(minute), {read});
+  assert.deepEqual(resultsOf(f), [LEDGER_ERROR, RECOVERED, LEDGER_ERROR]);
+  assert.equal(f.calls.notices.length, 3);
+  assert.equal(f.calls.starts.length, 0);
+});
+
+test('복원 오류: 사유가 바뀌면 새 사유로 한 번, 두 사유가 번갈아 나도 더 쌓이지 않는다', () => {
+  const f = fixture();
+  fs.writeFileSync(path.join(f.home, 'server-restore-state.json'), 'bad');
+  for (const minute of [0, 1]) missingCycle(f, minuteOf(minute), {read: locked});
+  for (const minute of [2, 3]) missingCycle(f, minuteOf(minute));
+  missingCycle(f, minuteOf(4), {read: locked});
+  missingCycle(f, minuteOf(5));
+  assert.deepEqual(resultsOf(f), [LEDGER_ERROR, STATE_ERROR]);
+  assert.equal(f.calls.notices.length, 2);
+  presentCycle(f, minuteOf(6));
+  assert.deepEqual(resultsOf(f).slice(2), [RECOVERED], '사유가 둘이어도 회복은 한 번');
+});
+
+test('복원 오류: 서버가 없는 채로 복원 처리가 끝나면 회복 한 번 — 복원할 감독이 있을 때와 없을 때', () => {
+  const some = fixture();
+  missingCycle(some, NOW, {read: locked});
+  for (const minute of [1, 2]) missingCycle(some, minuteOf(minute));
+  assert.deepEqual(some.calls.records.map(e => e.result ?? e.reason), ['skipped', 'server-loss', 'restore-recovered']);
+  assert.equal(some.calls.notices.filter(line => line.includes('풀렸습니다')).length, 1);
+  assert.equal(some.calls.starts.length, 2, '감독마다 한 번만 띄운다');
+  const empty = fixture();
+  empty.entries.splice(0, 2, empty.start('test-worker', 'worker')); empty.snapshot();
+  missingCycle(empty, NOW, {read: locked});
+  for (const minute of [1, 2]) missingCycle(empty, minuteOf(minute));
+  assert.deepEqual(resultsOf(empty), [LEDGER_ERROR, RECOVERED]);
+});
+
+test('복원 오류: 조회 불명·복원 끔·이미 처리한 관찰이라 건너뛴 주기는 회복이 아니다', () => {
+  const f = fixture(), off = path.join(f.home, 'server-restore.off');
+  missingCycle(f, NOW, {read: locked});
+  missingCycle(f, minuteOf(1), {listSessions: () => ({status: null, error: new Error('timeout')}), warn: () => {}});
+  fs.writeFileSync(off, '');
+  missingCycle(f, minuteOf(2));
+  assert.deepEqual(resultsOf(f), [LEDGER_ERROR]);
+  assert.ok(fs.existsSync(markOf(f)));
+  fs.renameSync(off, `${off}.done`);
+  missingCycle(f, minuteOf(3));
+  assert.deepEqual(resultsOf(f).at(-1), RECOVERED);
+
+  // 결과를 원장에 쓰다 실패하면 같은 관찰은 다시 처리하지 않는다. 그 건너뜀을 회복으로 읽지 않는다.
+  const g = fixture(), record = g.ops.record;
+  g.ops.record = entry => { if (entry.reason === 'server-loss') throw new Error('locked'); record(entry); };
+  for (const minute of [0, 1, 2]) missingCycle(g, minuteOf(minute));
+  assert.deepEqual(resultsOf(g), [ERROR('복원 처리 실패')]);
+  presentCycle(g, minuteOf(3));
+  assert.deepEqual(resultsOf(g).slice(1), [RECOVERED]);
+});
+
+test('복원 오류: 세션 목록 저장이 실패하는 주기에도 서버가 돌아왔으면 회복을 남긴다', () => {
+  const f = fixture();
+  missingCycle(f, NOW, {read: locked});
+  breakSnapshot(f);
+  presentCycle(f, minuteOf(1));
+  assert.deepEqual(f.calls.records.map(e => e.result), ['skipped', 'restore-recovered', 'save-failed']);
+});
+
+test('복원 오류: 운영처럼 now를 넘기지 않아도 지금 시각으로 사건·알림이 한 번씩이다', () => {
+  const f = fixture(), from = Date.now();
+  f.snapshot(from - 1000);
+  for (let i = 0; i < 3; i++) missingCycle(f, undefined, {read: locked});
+  for (let i = 0; i < 2; i++) presentCycle(f, undefined);
+  assert.deepEqual(resultsOf(f), [LEDGER_ERROR, RECOVERED]);
+  assert.ok(f.calls.records.every(e => Date.parse(e.t) >= from && Date.parse(e.t) <= Date.now()));
+  assert.equal(f.calls.notices.length, 2);
+});
+
+test('복원 오류: 기록·알림 도중 프로세스가 죽으면 표시가 남지 않아 다음 주기가 알린다', () => {
+  const cycle = new URL('../src/server-restore-cycle.mjs', import.meta.url).href;
+  for (const ops of ['{record(){process.exit(9)},notify(){}}', '{record(){},notify(){process.exit(9)}}']) {
+    const f = fixture();
+    const code = `const {runServerRestoreCycle}=await import(${JSON.stringify(cycle)});
+runServerRestoreCycle({home:${JSON.stringify(f.home)},now:${NOW},runBase(){},read(){throw new Error('locked')},
+  listSessions:()=>(${JSON.stringify(MISSING)})},${ops});`;
+    const died = spawnSync(process.execPath, ['--input-type=module', '-e', code], {encoding: 'utf8', timeout: 20_000});
+    assert.equal(died.status, 9, died.stderr);
+    assert.equal(fs.existsSync(markOf(f)), false);
+    for (const minute of [1, 2]) missingCycle(f, minuteOf(minute), {read: locked});
+    assert.deepEqual(resultsOf(f), [LEDGER_ERROR]);
+    assert.equal(f.calls.notices.length, 1);
+  }
+});
+
+test('복원 오류: 표시를 못 쓰면 경고하고 계속 알리며, 못 지우면 경고만 하고 회복을 되풀이하지 않는다', () => {
+  const f = fixture(), warnings = [], warn = line => warnings.push(line);
+  fs.mkdirSync(markOf(f)); // 표시 자리가 폴더라 읽기·쓰기·지우기가 모두 실패한다.
+  for (const minute of [0, 1]) missingCycle(f, minuteOf(minute), {read: locked, warn});
+  assert.deepEqual(resultsOf(f), [LEDGER_ERROR, LEDGER_ERROR]);
+  assert.equal(f.calls.notices.length, 2);
+  assert.deepEqual(warnings, Array(2).fill('감독 자동 복원 오류 표시 저장 실패'));
+  assert.deepEqual(fs.readdirSync(f.home).filter(name => name.startsWith(`${RESTORE_MARK}.`)), [`${RESTORE_MARK}.tmp`],
+    '임시 파일이 주기마다 쌓이지 않는다');
+  for (const minute of [2, 3]) assert.equal(presentCycle(f, minuteOf(minute), {warn}), 'base-ok');
+  assert.deepEqual(warnings.slice(2), Array(2).fill('감독 자동 복원 오류 표시 정리 실패'));
+  assert.equal(f.calls.records.length, 2);
+  assert.equal(f.calls.notices.length, 2);
+});
+
+test('복원 오류: 원장·알림이 모두 실패해도 예외 없이 기반 결과를 돌려준다', () => {
+  const f = fixture(), warnings = [];
+  f.ops.record = f.ops.notify = () => { throw new Error('locked'); };
+  missingCycle(f, NOW, {read: locked, warn: line => warnings.push(line)});
+  assert.equal(presentCycle(f, minuteOf(1), {warn: line => warnings.push(line)}), 'base-ok');
+  assert.equal(warnings.length, 4);
 });
 
 test('손실이 이어지는 같은 관찰은 원장을 읽기 전에 건너뛴다', () => {
