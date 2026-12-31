@@ -29,6 +29,7 @@ import {sessionOwner} from './session-ownership.mjs';
 import {launchStart} from './role-conversation.mjs';
 import {generationDistinct} from './watch-role-state.mjs';
 import {TARGETS} from './revive.mjs';
+import {ledgerMark} from './sleep-hold.mjs';
 import {knownPid} from './restart.mjs';
 
 // 거절·실패는 문장과 함께 분류 칸(wake)을 싣는다: {result: 'refused'|'failed', code, details}.
@@ -266,10 +267,14 @@ export function reopenRole({home, role, session, floor, settings, deps, hidden =
     // 잠재울 때 보류로 돌린 업무(stop의 sleepHeldWorks)만 다시 연다. 시작 기록까지 남긴 뒤에만, 이 역할의 잠금 안에서 한다.
     // 풀지 못해도 깨우기는 성공이다(세션은 이미 떴다). 결과는 명령이 사람에게 알린다. 목록이 없으면 아무것도 하지 않는다.
     // 실효 owner는 풀기 직전에 다시 읽은 원장으로 본다(2026-12-03 검수 d18167ed-10): 세션을 만들고 창을 여는 사이
-    // 인계가 확정되면 업무 revision은 그대로인 채 owner만 바뀐다. 읽기와 저장 사이의 짧은 틈은 남는다.
+    // 인계가 확정되면 업무 revision은 그대로인 채 owner만 바뀐다. 읽기와 저장 사이에 확정된 인계는 읽기 직전의 저장 위치
+    // (since)로 저장 잠금 안에서 가린다(KDN-TODO-039). since를 읽기보다 먼저 얻어야 그 사이의 줄이 빠지지 않는다.
     let unhold = null;
     if (Array.isArray(stop.sleepHeldWorks) && stop.sleepHeldWorks.length && deps.unhold) {
-      try { unhold = deps.unhold({role, held: stop.sleepHeldWorks, entries: deps.read()}); }
+      try {
+        const since = ledgerMark(home);
+        unhold = deps.unhold({role, held: stop.sleepHeldWorks, since, entries: deps.read()});
+      }
       catch { unhold = {unheld: [], skipped: stop.sleepHeldWorks.map(item => ({key: item?.key, reason: 'error'}))}; }
     }
     return {role, session, conversation, command, harness, model, cwd: start.cwd, roleProfile: start.roleProfile ?? null,

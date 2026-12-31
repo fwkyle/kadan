@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {spawnSync} from 'node:child_process';
 import {ledgerHome, appendLedger, readLedger} from '../src/ledger.mjs';
 import {sleepRoles, sleepDeps} from '../src/commands/sleep.mjs';
 import {reopenRole} from '../src/reopen.mjs';
@@ -305,4 +306,72 @@ test('대기 칸: 재운 사이 새로 적힌 대기 칸은 덮어쓰지 않는�
   assert.deepEqual(w.wake().unhold, {unheld: [], skipped: [{key, reason: 'not-held', revision: 4, status: 'open'}]});
   assert.deepEqual(cells(w.now(key)), {waiting: 'deploy:새 이유', waitUntil: fresh});
   assert.equal(w.now(key).revision, 4);
+});
+
+// KDN-TODO-039: 원장을 읽고 업무를 저장하는 사이에 인계가 확정되는 틈. 인계는 업무 revision을 올리지 않는다.
+const transferTo = (w, to) => appendLedger({kind: 'handover', phase: 'transferred', handoverId: `gap-${++seq}`,
+  from: w.role, to, taskIds: []}, w.home);
+// 판정 재료(업무 목록)를 읽은 바로 뒤에 끼어드는 저장소. 부르는 쪽의 원장 읽기는 이미 끝나 있다.
+const storeWith = (w, afterList) => Object.assign(new WorkStore(w.home), {listWatch() {
+  const works = WorkStore.prototype.listWatch.call(this); afterList(); return works;
+}});
+
+test('[039] 원장을 읽은 뒤 저장 직전에 인계가 확정되면 남의 업무를 열지 않고 owner-changed로 알린다', () => {
+  const w = world(), key = w.work(); w.sleep();
+  const result = unholdWorksAfterWake({home: w.home, role: w.role, held: w.stops()[0].sleepHeldWorks,
+    entries: readLedger(w.home), store: storeWith(w, () => transferTo(w, 'gap-successor'))});
+  assert.deepEqual(result, {unheld: [], skipped: [{key, reason: 'owner-changed', revision: 2}]});
+  assert.equal(w.now(key).status, 'hold');
+  assert.equal(w.now(key).revision, 2, '업무에 아무것도 쓰지 않았다');
+});
+
+test('[039] 깨우기 전체 흐름: 마지막 원장 읽기가 끝난 바로 뒤의 인계도 잡는다', () => {
+  const w = world(), key = w.work(); w.sleep();
+  const read = w.wakeWith.read; let woken = false;
+  const record = w.wakeWith.record;
+  w.wakeWith.record = entry => { record(entry); woken = true; };
+  w.wakeWith.read = () => { const entries = read(); if (woken) transferTo(w, 'gap-successor'); return entries; };
+  assert.deepEqual(w.wake().unhold, {unheld: [], skipped: [{key, reason: 'owner-changed', revision: 2}]});
+  assert.equal(w.now(key).status, 'hold');
+});
+
+test('[039] 그 사이 붙은 무관한 기록·다른 역할의 인계는 풀기를 막지 않는다', () => {
+  const w = world(), key = w.work(); w.sleep();
+  const result = unholdWorksAfterWake({home: w.home, role: w.role, held: w.stops()[0].sleepHeldWorks,
+    entries: readLedger(w.home), store: storeWith(w, () => {
+      appendLedger({kind: 'watch-cycle', by: 'watch'}, w.home);
+      appendLedger({kind: 'handover', phase: 'transferred', handoverId: 'gap-other', from: 'gap-a', to: 'gap-b', taskIds: []}, w.home);
+      appendLedger({kind: 'handover', phase: 'accepted', handoverId: 'gap-accepted', from: w.role, to: 'gap-c'}, w.home);
+    })});
+  assert.deepEqual(result, {unheld: [key], skipped: []});
+  assert.equal(w.now(key).status, 'open');
+});
+
+test('[039] 새로 붙은 줄이 너무 많아 가릴 수 없으면 열지 않고 저장 오류로 알린다', () => {
+  const w = world(), key = w.work(); w.sleep();
+  const result = unholdWorksAfterWake({home: w.home, role: w.role, held: w.stops()[0].sleepHeldWorks,
+    entries: readLedger(w.home), since: {identity: null, version: null}});
+  assert.deepEqual(result, {unheld: [], skipped: [{key, reason: 'error', revision: 2}]});
+  assert.equal(w.now(key).status, 'hold');
+});
+
+test('[039] 확인과 저장은 인계 기록과 같은 쓰기 잠금 안이다: 그동안 다른 프로세스의 인계 확정은 끼어들지 못하고, 인계 잠금은 기다리지 않는다', () => {
+  const w = world(), key = w.work(); w.sleep();
+  // 진행 중인 인계가 자기 잠금을 쥐고 있어도 풀기는 그것을 잡거나 기다리지 않는다(서로 기다리는 길이 없다).
+  fs.mkdirSync(path.join(w.home, 'handovers', '.lock'), {recursive: true});
+  const ledger = new URL('../src/ledger.mjs', import.meta.url).href;
+  const code = `const {appendLedger}=await import(${JSON.stringify(ledger)});
+appendLedger({kind:'handover',phase:'transferred',handoverId:'gap-lock',from:${JSON.stringify(w.role)},to:'gap-d',taskIds:[]},${JSON.stringify(w.home)});`;
+  const other = () => spawnSync(process.execPath, ['--input-type=module', '-e', code],
+    {encoding: 'utf8', timeout: 20_000, env: {...process.env, KADAN_BUSY_TIMEOUT_MS: '100'}});
+  const store = new WorkStore(w.home); let during = null;
+  const change = store.change.bind(store);
+  store.change = (k, action, fields, opts) => change(k, action, fields,
+    {...opts, check: work => { opts.check(work); during = other(); }});
+  const result = unholdWorksAfterWake({home: w.home, role: w.role, held: w.stops()[0].sleepHeldWorks,
+    entries: readLedger(w.home), store});
+  assert.deepEqual(result, {unheld: [key], skipped: []});
+  assert.notEqual(during.status, 0);
+  assert.match(during.stderr, /database is locked/);
+  assert.equal(other().status, 0, '저장이 끝나면 인계가 이어서 확정된다');
 });
