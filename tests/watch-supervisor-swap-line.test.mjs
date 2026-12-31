@@ -386,7 +386,8 @@ test('KDN-TODO-1174 다시 연 감독·복원된 감독도 인계로 이어받�
   const pinnedB = /^대체 후보 2번 있음 .*codex --model gpt-6-astra/u, active = /^대체 후보 1번 있음 .*omo --model/u;
   for (const [name, link] of Object.entries({reopenOf: {reopenOf: digest},
     restoredFrom: {restoredFrom: 'tab-1', recoverySource: digest},
-    '탭 없이 복원': {recoverySource: digest}})) {
+    '탭 없이 복원': {recoverySource: digest},
+    'tmux 서버 손실 복원': {reason: 'server-restore', serverRestoreOf: digest}})) {
     const again = start('b', SONNET, {...mark, ...link});
     assert.match(conductorLine([...swapped, stop, again], s, 'b'), pinnedB, name);
     const restarted = start('b', SONNET, {...mark, restartOf: startDigest(again)});

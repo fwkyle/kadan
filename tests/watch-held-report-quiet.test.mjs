@@ -309,28 +309,77 @@ for (const [name, [makeFloor, state]] of Object.entries(freed)) {
 // KDN-TODO-794: 강제 차례에 실제 전송에서만 드러나던 두 보류. bossPid: 가짜 tmux 창의 PID가 시작 기록과 같아야 해제를 시도한다.
 const bossStart = (f, extra = {}) =>
   appendLedger({kind: 'start', role: 'boss', session: 'kadan-boss', panePid: 3, ...extra}, f.home);
-for (const [name, makeFloor, state, code, free] of [
-  ['herdr 일하는 중 + 기록 보기', herdrFloor, {status: 'working', scroll: 4}, 'KADAN_HERDR_SCROLLED', {scroll: 0}],
-  ['tmux 복사 모드 해제 실패, 사람이 빠져나옴', tmuxFloor, {mode: '1', cancelFails: true}, 'KADAN_PANE_IN_MODE', {mode: '0'}],
-  ['tmux 복사 모드 해제 실패 뒤 해제 성공', tmuxFloor, {mode: '1', cancelFails: true}, 'KADAN_PANE_IN_MODE', {cancelFails: false}],
-]) {
-  test(`794 강제 차례에도 까닭이 그대로면 전달 0회·원장 0줄이고, 풀리면 바로 전달한다: ${name}`, () => {
-    const f = fixture({makeFloor});
-    bossStart(f);
-    Object.assign(f, state);
-    const report = f.submit('정체', '보류될 보고');
-    for (let n = 1; n <= NOTIFY_FORCE_AT + 4; n++) {
-      assert.deepEqual(f.cycle(), [], `순회 ${n}`);
-      assert.deepEqual([f.tracker.streaks.get('boss').code, f.tracker.streaks.get('boss').count], [code, n]);
-    }
-    assert.deepEqual(f.pasted, []);
-    if (makeFloor === tmuxFloor) assert.deepEqual([f.cancels, f.pastes], [4, 0], '해제 시도는 강제 차례마다 한 번뿐');
-    Object.assign(f, free);
-    f.cycle();
-    assert.deepEqual(f.pasted.map(p => p.role), ['boss']);
-    assert.equal(f.delivery(report).delivery, 'sent');
-  });
-}
+test('794 herdr 일하는 중 + 기록 보기는 강제 차례에도 전달 0회·원장 0줄이고, 기록 보기가 끝나면 바로 전달한다', () => {
+  const f = fixture({makeFloor: herdrFloor});
+  bossStart(f);
+  Object.assign(f, {status: 'working', scroll: 4});
+  const report = f.submit('정체', '보류될 보고');
+  for (let n = 1; n <= NOTIFY_FORCE_AT + 4; n++) {
+    assert.deepEqual(f.cycle(), [], `순회 ${n}`);
+    const {code, count} = f.tracker.streaks.get('boss');
+    assert.deepEqual([code, count], ['KADAN_HERDR_SCROLLED', n]);
+  }
+  assert.deepEqual(f.pasted, []);
+  f.scroll = 0;
+  f.cycle();
+  assert.deepEqual(f.pasted.map(p => p.role), ['boss']);
+  assert.equal(f.delivery(report).delivery, 'sent');
+});
+test('794 안 풀리는 tmux 복사 모드는 첫 강제 차례의 전송에서 한 번만 해제해 보고, 사람이 빠져나올 때까지 해제·원장 기록 없이 기다린다', () => {
+  const f = fixture({makeFloor: tmuxFloor});
+  bossStart(f);
+  Object.assign(f, {mode: '1', cancelFails: true});
+  const report = f.submit('정체', '보류될 보고'), added = [], cancels = [];
+  for (let n = 1; n <= NOTIFY_FORCE_AT + 4; n++) {
+    added.push(f.cycle().length);cancels.push(f.cancels);
+    const {code, count} = f.tracker.streaks.get('boss');
+    assert.deepEqual([code, count], ['KADAN_PANE_IN_MODE', n]);
+  }
+  // 6회차에 예약·보류·아직 전달 못 한 보고 3줄. 7~9회차는 0줄·해제 0회.
+  assert.deepEqual(added, [0, 0, 0, 0, 0, 3, 0, 0, 0]);
+  assert.deepEqual(cancels, [0, 0, 0, 0, 0, 1, 1, 1, 1]);
+  // 모드를 못 읽은 순회는 빠져나온 것으로 보지 않는다.
+  f.mode = '';f.cycle();
+  f.mode = '1';f.cycle();
+  assert.deepEqual([f.tracker.copyModeStuck('boss'), f.cancels, f.pastes], [true, 1, 0]);
+  f.mode = '0';
+  f.cycle();
+  assert.deepEqual([f.cancels, f.pastes, f.pasted.map(p => p.role)], [1, 1, ['boss']]);
+  assert.equal(f.delivery(report).delivery, 'sent');
+  // 전달하면 기억도 지워진다: 다음 연속 밀림의 첫 강제 차례는 다시 한 번 해제해 보고 넣는다.
+  Object.assign(f, {mode: '1', cancelFails: false});
+  f.submit('응답장애', '다음 보고');
+  for (let n = 1; n <= NOTIFY_FORCE_AT + 1; n++) f.cycle();
+  assert.deepEqual([f.cancels, f.pastes], [2, 2]);
+});
+test('794 같은 창에 밀린 보고가 둘이어도 안 풀리는 복사 모드의 해제와 원장 기록은 첫 보고에서 한 번뿐이다', () => {
+  const f = fixture({makeFloor: tmuxFloor});
+  bossStart(f);
+  f.cards.push({id: 'c2', key: 'r/c2', role: 'w2', status: 'assigned', workType: 'execution'});
+  appendLedger({kind: 'send', role: 'w2', by: 'b2', taskId: 'c2', executionKey: 'r/c2'}, f.home);
+  Object.assign(f, {mode: '1', cancelFails: true});
+  const reports = [f.submit('정체', '첫 보고'), f.submit('정체', '둘째 보고', 'b2')];
+  const added = Array.from({length: NOTIFY_FORCE_AT + 3}, () => f.cycle().length);
+  assert.deepEqual([added, f.cancels, f.pastes], [[0, 0, 0, 0, 0, 3, 0, 0], 1, 0]);
+  f.mode = '0';
+  f.cycle();
+  assert.deepEqual(reports.map(r => f.delivery(r).delivery), ['sent', 'sent']);
+  assert.equal(f.cancels, 1);
+});
+test('794 창 확인 없이 바로 보내는 다른 경보도 안 풀린 복사 모드를 또 해제하지 않고, 빠져나오면 넣는다', () => {
+  const f = fixture({makeFloor: tmuxFloor});
+  bossStart(f);
+  Object.assign(f, {mode: '1', cancelFails: true});
+  f.submit('정체', '보류될 보고');
+  for (let n = 1; n <= NOTIFY_FORCE_AT; n++) f.cycle();
+  f.tracker.beginCycle();
+  const held = e => e.code === 'KADAN_PANE_IN_MODE' && e.delivery === 'not-sent';
+  for (let n = 0; n < 3; n++) assert.throws(() => f.reports.send('boss', '새 경보'), held);
+  assert.deepEqual([f.cancels, f.pastes], [1, 0]);
+  f.mode = '0';
+  f.reports.send('boss', '새 경보');
+  assert.deepEqual([f.cancels, f.pastes], [1, 1]);
+});
 test('794 일하는 중 + 기록 보기에서 스크롤만 풀리면 일하는 중이어도 강제 차례 기준대로 넣는다(5번 전에는 넣지 않는다)', () => {
   const f = fixture({makeFloor: herdrFloor});
   Object.assign(f, {status: 'working', scroll: 4});
@@ -341,7 +390,7 @@ test('794 일하는 중 + 기록 보기에서 스크롤만 풀리면 일하는 �
   f.cycle();
   assert.deepEqual(f.pasted.map(p => p.role), ['boss']);
 });
-test('794 복사 모드를 미리 해제하고 넣어도 해제 기록이 남고, 사람 입력·다른 세대의 창에서는 해제하지 않는다', () => {
+test('794 복사 모드를 해제하고 넣으면 해제 기록이 남고, 사람 입력·다른 세대의 창에서는 해제하지 않는다', () => {
   const run = (state, extra) => {
     const f = fixture({makeFloor: tmuxFloor}), forced = [];
     bossStart(f, extra);

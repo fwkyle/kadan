@@ -50,19 +50,12 @@ const recovered429 = screen => {
   return index >= 0 && repliedAfter(lines, index);
 };
 
-// 창 폭과 무관한 오류 열쇠: 오류 머리줄부터 빈 줄·다음 머리표 앞까지를 한 덩어리로 보고 공백을 모두 뺀다. 지문(fingerprint)은 줄이 접히면
-// 바뀌지만 이 열쇠는 그대로다. 새 429는 덩어리가 하나 늘어 열쇠도 다르다. 재예약을 막는 데만 쓴다(KDN-TODO-1171).
-function errorKeyOf(lines) {
-  const blocks = [];
-  let open = false;
-  for (const line of lines) {
-    if (/^\s*[■✕×]/u.test(line)) { blocks.push(line); open = true; }
-    else if (!line.trim() || /^\s*[•›❯ⓘ]/u.test(line)) open = false;
-    else if (open) blocks[blocks.length - 1] += line;
-  }
-  const text = blocks.map(block => block.replace(/\s+/gu, '')).join('\n');
-  return createHash('sha256').update(text).digest('hex').slice(0, 16);
-}
+// 오류 열쇠(`<오류 머리줄 수>:<본문 해시>`)로 같은 오류인지 본다. 재예약을 막는 데만 쓴다(KDN-TODO-1171).
+// 본문이 같고 머리줄이 늘지 않았으면 같은 오류다(위쪽 옛 오류가 화면 밖으로 밀려 줄어든 것 포함). 머리줄이 늘었으면 새 429다.
+const sameError = (saved, now) => {
+  const [count, body] = String(saved ?? '').split(':'), [nowCount, nowBody] = now.split(':');
+  return body === nowBody && Number(nowCount) <= Number(count);
+};
 
 // Only a terminal CLI error followed by an empty prompt; tool/API output is not a resume signal.
 export function terminal429(screen, now) {
@@ -89,8 +82,12 @@ export function terminal429(screen, now) {
     if (!Number.isFinite(afterMs)) return hardLimit.test(error) ? {blocked: true} : {blocked: true, unreadRetry: true};
   }
   // Include preceding error occurrences to distinguish a new failure from retained scrollback.
-  const fingerprint = createHash('sha256').update(lines.slice(0,index + 1).filter(line => /^\s*[■✕×]/u.test(line)).join('\n') + error).digest('hex');
-  return {blocked: hardLimit.test(error), afterMs: Math.max(0, afterMs), fingerprint, errorKey: errorKeyOf(lines)};
+  const heads = lines.slice(0,index + 1).filter(line => /^\s*[■✕×]/u.test(line));
+  const fingerprint = createHash('sha256').update(heads.join('\n') + error).digest('hex');
+  // 지문은 줄이 접히면 바뀐다. 열쇠는 위에서 읽은 오류 본문에서 공백만 빼므로 접혀도 같고, 본문 값이 바뀌면 달라진다.
+  const body = createHash('sha256').update(error.replace(/\s+/gu, '')).digest('hex').slice(0, 16);
+  return {blocked: hardLimit.test(error), afterMs: Math.max(0, afterMs), fingerprint,
+    errorKey: `${heads.length}:${body}`};
 }
 
 // 재개 기록의 카드는 실행 키다. taskId는 표시용이라 다른 저장소에 같은 짧은 ID가 생기면 표기가 바뀐다.
@@ -183,7 +180,7 @@ export class RateLimitRetry {
         // 회복된 화면(새 응답)이면 지문을 남긴다: 같은 429 화면이 다시 보여도 다시 예약하지 않는다(재개를 늘리지 않는다).
         if (newInput) cancelForInput();
         else if (pending) emit('cancelled', {reason:'inactive-or-screen-changed',
-          ...(eligible && recovered429(seen.screen) ? {fingerprint:last.fingerprint} : prior())});
+          ...(eligible && recovered429(seen.screen) ? {fingerprint:last.fingerprint, ...scheduled()} : prior())});
         continue;
       }
       const taskId = assigned[0]?.taskId, execution = solo ? undefined : executionOf(assigned[0]);
@@ -225,9 +222,9 @@ export class RateLimitRetry {
       if (failed >= RETRY_DELAYS.length) { notify('재개 직전 확인 3회 실패 — 자동 재개 중단'); continue; }
       if (last?.fingerprint === error.fingerprint) continue;
       const inputCame = last?.action === 'cancelled' && inputAfter(last.scheduledAt);
-      const sameKey = Boolean(last?.errorKey) && last.errorKey === error.errorKey;
-      if (inputCame && (last.priorFingerprint === error.fingerprint || sameKey)) continue;
-      if (last?.blockedKey && last.blockedKey === error.errorKey) continue;
+      if (inputCame
+        && (last.priorFingerprint === error.fingerprint || sameError(last.errorKey, error.errorKey))) continue;
+      if (sameError(last?.blockedKey, error.errorKey)) continue;
       const blockedKey = (inputCame && last.errorKey) || last?.blockedKey;
       // No new task may reset this session's retry count.
       const dueAt = now + Math.max(RETRY_DELAYS[used], error.afterMs);

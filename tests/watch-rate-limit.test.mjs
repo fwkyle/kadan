@@ -347,6 +347,10 @@ const OLD_429=`${failure}\n\n${REPLY}\n\n`;
 const FLAT=`${OLD_429}${failure}\n\n›`;
 const FOLD=`${OLD_429}■ exceeded retry limit, last status:\n  429 Too Many Requests\n\n›`;
 const NARROW=`${OLD_429}■ exceeded retry limit,\n  last status: 429 Too\n  Many Requests\n\n›`;
+const AGAIN=FOLD.replace(/›$/u,`${failure}\n\n›`);
+const CROP=FOLD.slice(OLD_429.length);
+const ID=gap=>`${failure}${gap}• request id abc\n\n›`;
+const AFTER=sec=>`${failure}\n\nRetry-After: ${sec}\n\n›`;
 const BUSY='• Working (3s • esc to interrupt)\n›';
 // frames: [초, 화면]. 10초마다 순회한다. sendAt: 새 지시가 들어온 초.
 function play1171(frames,sendAt,until=200) {
@@ -366,14 +370,18 @@ test('1171 예약 중 오류 줄이 접힌 뒤 새 지시가 오면 지난 429�
   ['지시 → 작업 중 → 접힘',[[0,'›'],[10,FLAT],[20,BUSY],[30,FOLD]],15],
   ['새 429가 한 순회 보였다 사라지고 옛 429만 남음',
    [[0,FOLD],[10,'›'],[20,FLAT],[30,FLAT.replace(/›$/u,`${failure}\n\n›`)],[40,FLAT]],5],
+  ['접힘 → 지시 → 위쪽 옛 오류만 화면 밖으로 밀림',[[0,'›'],[10,FLAT],[20,FOLD],[40,CROP]],25],
+  ['접힘 → 지시 → 새 429 → 회복 → 지난 429만 남음',
+   [[0,'›'],[10,FLAT],[20,FOLD],[40,AGAIN],[50,AGAIN.replace(/›$/u,`${REPLY}\n\n›`)],[60,FOLD]],25],
+  ['오류 본문의 • 앞에서 접힘 → 지시',[[0,'›'],[10,ID(' ')],[20,ID('\n  ')]],25],
  ]) assert.equal(play1171(frames,sendAt),0,name);
 });
 test('1171 새 지시가 없거나 새 지시 뒤에 정말 새 429가 나면 전처럼 한 번 재개한다',()=>{
  assert.equal(play1171([[0,'›'],[10,FLAT]],null),1,'접힘 없음');
  assert.equal(play1171([[0,'›'],[10,FLAT],[20,FOLD]],null),1,'새 지시 없음');
- const again=FOLD.replace(/›$/u,`${failure}\n\n›`);
- assert.equal(play1171([[0,'›'],[10,FLAT],[20,again]],15),1,'지시 뒤 새 429');
- assert.equal(play1171([[0,'›'],[10,FLAT],[20,FOLD],[40,again]],25),1,'접힘·지시 뒤 새 429');
+ assert.equal(play1171([[0,'›'],[10,FLAT],[20,AGAIN]],15),1,'지시 뒤 새 429');
+ assert.equal(play1171([[0,'›'],[10,FLAT],[20,FOLD],[40,AGAIN]],25),1,'접힘·지시 뒤 새 429');
+ assert.equal(play1171([[0,'›'],[10,AFTER(5)],[20,AFTER(12)]],15),1,'빈 줄 뒤 Retry-After 값이 바뀐 새 429');
 });
 // 운영 감시기와 같은 읽기: sqlite 원장 → 수집 손잡이의 접힌 상태(retry). 순회마다 새로 읽고 주소를 해석한다.
 function playHandle(frames,sendAt,solo) {
