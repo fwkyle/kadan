@@ -94,6 +94,8 @@ export function planHierarchyPrune({ table, entries, cards, works, sessions, now
       starts.set(entry.role, entry); deaths.delete(entry.role);
     } else if (entry.kind === 'stop' || (entry.kind === 'alert' && entry.alertKind === '죽음')) {
       // 재시작 전의 종료와 해소된 경보는 지금 세대의 사망 근거가 아니다.
+      // 잠재운 뒤의 죽음 경보와 그 해소는 잠재움을 끝내지 않는다. 끝내는 것은 새 start나 다른 stop(sleepEnded)이다.
+      if (entry.kind === 'alert' && isSleepStop(deaths.get(entry.role))) continue;
       if (entry.resolved) deaths.delete(entry.role);
       else deaths.set(entry.role, entry);
     } else if (['send', 'done'].includes(entry.kind)) {

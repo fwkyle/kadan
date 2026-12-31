@@ -342,3 +342,34 @@ test('[57] 잠든 역할을 kadan stop으로 종료 전환하면(sleepEnded) 그
   const woke = [...base, {...start('leaf'), t: recent}];
   assert.equal(reason(plan({entries: woke, sessions: [{session: 'kadan-leaf', pid: 10}]})), '살아 있음');
 });
+
+// KDN-TODO-046: 잠재운 뒤 늦게 적힌 죽음 경보나 그 해소가 잠재움 근거를 덮어, 잠든 역할이 관계표에서 빠질 수 있었다.
+test('잠재운 뒤 같은 세대의 죽음 경보(미해소·해소)가 와도 잠재움으로 남는다', () => {
+  const nap = [start('boss'), start('leaf'), stop('boss'), {...stop('leaf'), sleep: true, conversation: 'c-1'}];
+  const death = {kind: 'alert', alertKind: '죽음', role: 'leaf', t: old}, cleared = {...death, resolved: true};
+  for (const late of [[death], [cleared], [death, cleared]]) {
+    const result = plan({entries: [...nap, ...late]});
+    assert.deepEqual([result.removeCount, reason(result)], [0, '잠재움'], JSON.stringify(late.map(e => e.resolved ?? false)));
+  }
+  // 종료로 바꾸거나(sleepEnded) 다시 시작하면 잠재움은 끝난다. 그 뒤의 경보는 예전 규칙 그대로다.
+  const ended = {...stop('leaf'), sessionGone: true, sleepEnded: true};
+  assert.deepEqual(plan({entries: [...nap, death, ended]}).remove.map(r => r.role), ['leaf']);
+  assert.deepEqual(plan({entries: [...nap, death, start('leaf'), death]}).remove.map(r => r.role), ['leaf']);
+  assert.equal(reason(plan({entries: [...nap, death, start('leaf'), death, cleared]})), '종료 시각 모름');
+  // 잠재우기 전의 해소는 지금처럼 앞 종료 근거만 지운다.
+  assert.equal(reason(plan({entries: [start('boss'), start('leaf'), stop('leaf'), cleared]})), '종료 시각 모름');
+});
+
+// KDN-TODO-1170: 정리는 카드 변경 이력 없이 판정하므로 이력을 아는 대시보드보다 더 남길 수 있다. 덜 남기면 안 된다(docs/hierarchy.md).
+test('담당이 바뀐 뒤 끝난 카드: 이력이 없는 정리는 이력을 아는 판정보다 더 남기기만 한다', () => {
+  const at = days => new Date(now - days * PRUNE_GRACE_MS).toISOString();
+  const row = (revision, status, role, t) => ({key:'repo/c',id:'c',workType:'execution',revision,status,role,at:t,by:'boss'});
+  const history = [row(1,'draft','leaf',at(9)), row(2,'assigned','leaf',at(8.5)), row(3,'assigned','heir',at(7)), row(4,'done','heir',at(5))];
+  const card = history.at(-1), names = ['boss','leaf','heir'], tree = {boss:'@user',leaf:'boss',heir:'boss'};
+  const records = [...names.map(role => ({kind:'start',role,panePid:10,t:at(10)})),
+    {kind:'send',role:'leaf',taskId:'c',t:at(8)}, {kind:'send',role:'heir',taskId:'c',t:at(6)},
+    {kind:'done',role:'heir',taskId:'c',result:'ok',t:at(4)}, ...names.map(role => ({kind:'stop',role,t:at(3)}))];
+  const kept = cards => plan({table:tree,cards,entries:records}).retain.map(r => [r.role,r.reason]);
+  assert.deepEqual(kept([{...card,history}]), [['boss','하위 역할 있음']], '이력을 알면 둘 다 정리 대상');
+  assert.deepEqual(kept([card]), [['boss','하위 역할 있음'],['leaf','미완료 발령'],['heir','미완료 카드']], '이력이 없으면 더 남긴다');
+});

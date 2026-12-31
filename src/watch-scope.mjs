@@ -132,13 +132,18 @@ export function buildSupervisorScope(cards, entries, parents = new Map(), works 
   const generations = watchScopeGenerations(entries, facts);
   // 사슬의 끝(상위가 @user인 최상위 감독)까지 포함한다. 최상위를 빼면 그 세션의 죽음·정체는 누구도
   // 알리지 않는 사각이 된다(2026-10-05 점검). 활성 실행이 아래에 있을 때만 대상인 규칙은 다른 감독과 같다.
-  const add = (role, entry) => {
+  // 하위 없는 새 감독의 차례를 가릴 때만 프로필을 한 번 읽는다(감시 손잡이면 접힌 표, 배열이면 start 훑기 한 번).
+  let profiles = null;
+  const profilesOf = () => profiles ??= superProfiles(entries);
+  // top: 사슬 끝의 최상위까지 넣는가. 프로필만으로 책임자가 된 새 감독 때문에 최상위를 새로 점검하지는 않는다(kyle 알림이 늘지 않게).
+  const add = (role, entry, {top = true} = {}) => {
     const visited = new Set();
     // 비서는 감시 대상이 아니다(docs/flows.md, peer-mail·watch-mail과 같은 기준). 비서로 올라가는 단계에서 멈춘다.
     while (role && role !== '@user' && role !== SECRETARY && !visited.has(role)) {
       visited.add(role);
       const parent = parents.get(role);
       if (!parent) break; // 관계를 모르면 옛 전역 슈퍼감독을 임의로 붙이지 않는다.
+      if (parent === '@user' && !top) break;
       tasks.push({...entry, subject:entry.role, role});
       if (parent === '@user') break;
       role = parent;
@@ -154,9 +159,9 @@ export function buildSupervisorScope(cards, entries, parents = new Map(), works 
     // 실행을 모두 끝내도 업무 최종 확인이 남으면 책임 감독은 응답 가능해야 한다.
     const opened = work.history?.findLast(e => e.action === 'reopen' || e.action === 'create');
     // 책임 대상(역할, 시각)은 이전 세대 목록과 같은 responsibilityTargets로 구한다.
-    for (const {role, since} of responsibilityTargets(work, parents, cards)) {
+    for (const {role, since, byProfile} of responsibilityTargets(work, parents, cards, profilesOf)) {
       if (since && isPreviousOwner(generations, role, since)) continue;
-      add(role, {role, taskId:`work:${work.key}`, t:opened?.at ?? null, workKey:work.key});
+      add(role, {role, taskId:`work:${work.key}`, t:opened?.at ?? null, workKey:work.key}, {top:!byProfile});
     }
   }
   // 받는 감독이 다른 일로 이미 범위에 들었으면 더하지 않는다(그때는 상위 사슬도 이미 들어 있다).
@@ -179,9 +184,11 @@ export function previousGenerationExecutions(cards, entries, parents = new Map()
 // 감시 범위와 같은 책임 대상 목록을 쓴다: 대상이 모두 이전 세대일 때만 여기에 나오고, 하나라도 현재면 감시 범위에 남는다.
 export function previousGenerationWorks(works, entries, parents = new Map(), cards = null) {
   const generations = ownerGenerations(entries);
+  let profiles = null;
+  const profilesOf = () => profiles ??= superProfiles(entries);
   return (works ?? []).filter(w => {
     if (w?.status !== 'open') return false;
-    const targets = responsibilityTargets(w, parents, cards).filter(t => parents.has(t.role));
+    const targets = responsibilityTargets(w, parents, cards, profilesOf).filter(t => parents.has(t.role));
     return targets.length > 0 && targets.every(t => t.since && isPreviousOwner(generations, t.role, t.since));
   }).map(w => ({kind: 'work', key: w.key, role: w.owner}));
 }

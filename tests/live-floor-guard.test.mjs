@@ -194,3 +194,18 @@ test('로티 실행(runRottie)은 기본 아닌 홈이면 로티 실행 파일�
   run({KADAN_ALLOW_FAKE_ROTTIE: '1'});
   assert.ok(fs.existsSync(marker), '시험 전용 허용에서는 가짜 로티가 불려야 한다');
 });
+
+// KDN-TODO-576: 가짜 로티 시험이 모든 바닥 검사를 끄는 KADAN_ALLOW_LIVE_FLOOR 없이 돌 수 있어야 한다. 풀리는 것은 rottie 창 검사 하나다.
+test('KADAN_ALLOW_FAKE_ROTTIE=1은 격리 소켓의 rottie 창만 풀고 orca·기본 소켓은 계속 거절한다', () => {
+  const at = extra => liveFloorReason({KADAN_HOME: other, KADAN_ALLOW_FAKE_ROTTIE: '1', ...extra}, liveHome);
+  assert.equal(at({KADAN_SOCKET: 'iso-1', KADAN_WINDOW: 'rottie'}), null);
+  assert.match(at({KADAN_SOCKET: 'iso-1', KADAN_WINDOW: 'orca'}), /KADAN_WINDOW=orca/);
+  for (const socket of [{}, {KADAN_SOCKET: 'kadan'}, {KADAN_SOCKET: ''}, {KADAN_LITE_SOCKET: 'kadan'}]) {
+    for (const window of ['rottie', 'orca', 'none']) {
+      assert.match(at({...socket, KADAN_WINDOW: window}), /KADAN_SOCKET=/, JSON.stringify({socket, window}));
+    }
+  }
+  for (const value of [undefined, '', '0', 'true']) {
+    assert.match(at({KADAN_SOCKET: 'iso-1', KADAN_WINDOW: 'rottie', KADAN_ALLOW_FAKE_ROTTIE: value}), /KADAN_WINDOW=rottie/, String(value));
+  }
+});

@@ -40,6 +40,8 @@ export function liveFloorReason(env = process.env, defaultHome) {
   if (isDefaultHome(home, defaultHome)) return null;
   const socket = env.KADAN_SOCKET || env.KADAN_LITE_SOCKET || DEFAULT_SOCKET;
   if (socket === DEFAULT_SOCKET) return `KADAN_SOCKET=${env.KADAN_SOCKET || env.KADAN_LITE_SOCKET || '(없음, 기본 kadan)'}`;
+  // 가짜 로티 시험은 rottie 창 검사만 푼다. 기본 소켓(위)과 orca 창은 계속 거절한다.
+  if (env.KADAN_WINDOW === 'rottie' && env[ALLOW_FAKE_ROTTIE_ENV] === '1') return null;
   if (LIVE_WINDOWS.has(env.KADAN_WINDOW)) return `KADAN_WINDOW=${env.KADAN_WINDOW}`;
   return null;
 }
@@ -56,7 +58,7 @@ export function assertNotLiveFloor(env = process.env, defaultHome) {
 }
 
 // 로티 실행(runRottie)의 길목. 기본 아닌 홈이 실제 로티 앱(운영)에 닿는 것을 거절한다.
-// 가짜 로티 실행 파일을 쓰는 시험은 KADAN_ALLOW_FAKE_ROTTIE=1로 이 검사만 푼다(tmux 검사는 그대로).
+// 가짜 로티 실행 파일을 쓰는 시험은 KADAN_ALLOW_FAKE_ROTTIE=1로 이 검사와 rottie 창 검사만 푼다(기본 소켓·orca 창 검사는 그대로).
 export function assertNotLiveRottie(env = process.env, defaultHome) {
   if (env[ALLOW_LIVE_FLOOR_ENV] === '1' || env[ALLOW_FAKE_ROTTIE_ENV] === '1') return;
   const home = env.KADAN_HOME || env.KADAN_LITE_HOME;

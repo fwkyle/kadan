@@ -150,21 +150,32 @@ export function userTurnWaitList(works, cards, env = process.env) {
 
 // 감시는 시각이 없는 옛 기록(unknown)은 지금처럼 turnOwner를 따르고, 지난 기록(stale)은 역할 선택에서만 무효로 본다.
 // turnOwner가 owner 자신이면 무효화해도 같은 역할이라 main과 같게 둔다(since가 owner 생성 시각으로 되돌아가면 세대 판정이 바뀐다).
-export function currentResponsibility(work, parents, cards = null) {
+// profiles: 역할별 시작 프로필(Map) 또는 그것을 돌려주는 함수. 하위가 없는 차례를 볼 때만 읽는다. 안 주면 하위 유무로만 가린다.
+// 하위가 아직 없는 새 감독도 프로필이 conductor·super면 책임자다(byProfile). 상위가 @user인 최상위는 넣지 않는다:
+// 그 알림은 kyle에게 가므로, 하위 없는 최상위를 새로 점검하면 kyle 알림이 는다.
+const MANAGER_PROFILES = ['conductor', 'super'];
+function managesByProfile(role, parents, profiles) {
+  if (!profiles || parents.get(role) === '@user') return false;
+  return MANAGER_PROFILES.includes((typeof profiles === 'function' ? profiles() : profiles)?.get(role));
+}
+export function currentResponsibility(work, parents, cards = null, profiles = null) {
   const stale = turnState(work, cards) === 'stale' && work.turnOwner !== work.owner;
   const turn = stale ? undefined : work.turnOwner;
-  if (parents?.has(turn) && (turn === work.owner || [...parents.values()].includes(turn))) {
+  const known = parents?.has(turn) && (turn === work.owner || [...parents.values()].includes(turn));
+  const byProfile = !known && Boolean(parents?.has(turn)) && managesByProfile(turn, parents, profiles);
+  if (known || byProfile) {
     // 인계 시각을 모르면(null) 모름으로 남긴다. 옛 turnAt으로 돌아가면 후임이 이전 세대로 숨는다.
     const turned = work.turnOwnedAt !== undefined ? work.turnOwnedAt : work.turnAt ?? work.at ?? null;
-    return { role: turn, since: turn === work.owner ? laterOf(turned, work.ownedAt) : turned };
+    return { role: turn, since: turn === work.owner ? laterOf(turned, work.ownedAt) : turned,
+      ...(byProfile ? { byProfile } : {}) };
   }
   return { role: work.owner, since: work.ownedAt ?? null };
 }
 
 // 이 업무의 책임 대상 목록(역할, 시각). 지금 몫인 역할이 owner와 다르면 owner도 따로 본다.
 // 감독 응답 감시 범위와 이전 세대 목록이 같은 목록으로 세대를 가른다.
-export function responsibilityTargets(work, parents, cards = null) {
-  const holder = currentResponsibility(work, parents, cards);
+export function responsibilityTargets(work, parents, cards = null, profiles = null) {
+  const holder = currentResponsibility(work, parents, cards, profiles);
   return holder.role === work.owner ? [holder] : [{ role: work.owner, since: work.ownedAt ?? null }, holder];
 }
 

@@ -47,7 +47,7 @@ test("접미사가 없으면 키 충돌을 그대로 실패로 둔다", () => {
 });
 
 // 실제 CLI와 격리 tmux 서버로 본다. 로티는 가짜 실행 파일이다: 받은 인자를 적고, 진짜 탭처럼 받은 명령으로 client를 붙인다.
-// 운영 바닥 거절(live-floor-guard)은 KADAN_WINDOW=rottie를 막으므로 attach 자식 실행 하나에만 KADAN_ALLOW_LIVE_FLOOR=1을 준다
+// 운영 바닥 거절(live-floor-guard)은 KADAN_WINDOW=rottie를 막으므로 attach 자식 실행 하나에만 KADAN_ALLOW_FAKE_ROTTIE=1로 그 창 검사만 푼다
 // (소켓은 격리 이름, 로티는 가짜, KADAN_ROTTIE_AUTO_ATTACH=off — tests/start-register-order.test.mjs와 같은 방식).
 test("다른 폴더에서 kadan start를 다시 친 뒤에도 attach는 그 세대를 띄운 폴더로 창을 연다", {
   skip: process.platform !== "darwin" || spawnSync("tmux", ["-V"]).status !== 0
@@ -86,7 +86,7 @@ console.log(JSON.stringify({ ok: true, result: { terminal: { id: "t-new", pid: 1
   assert.deepEqual(starts.map(e => e.cwd), [work, other]);
 
   kadan(["attach", role], caller, { KADAN_WINDOW: "rottie", KADAN_ROTTIE_BIN: rottie,
-    KADAN_ALLOW_FAKE_ROTTIE: "1", KADAN_ALLOW_LIVE_FLOOR: "1" });
+    KADAN_ALLOW_FAKE_ROTTIE: "1" });
   const argvs = fs.readFileSync(calls, "utf8").trim().split("\n").map(line => JSON.parse(line));
   const create = argvs.find(argv => argv[1] === "create");
   assert.equal(create[create.indexOf("--workspace") + 1], work);

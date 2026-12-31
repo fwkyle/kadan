@@ -66,6 +66,8 @@ function withLock({ hierarchyPath, file }, run, waitMs = LOCK_WAIT_MS, busy = { 
   for (;;) {
     try { return withHierarchyLock(file, run); }
     catch (error) {
+      // 세션을 띄운 뒤에 부르는 start·wake가 죽지 않게, 잠금 파일을 못 만든 이유도 던지지 않고 돌려준다.
+      if (error.lockFailed) return { ...busy, reason: error.message, hierarchyPath };
       if (error.code !== 'HIERARCHY_LOCKED') throw error;
       const left = deadline - Date.now();
       if (left <= 0) return { ...busy, reason: "다른 등록이 진행 중", hierarchyPath };

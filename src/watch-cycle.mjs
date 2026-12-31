@@ -124,7 +124,7 @@ export function watchVerdict({process: proc, configuration, cycle, profilePath =
   } else if (cycle?.state === 'error') {
    level = 'warn'; headline = '감시 관측 오류'; parts.push('마지막 주기에 관측 오류', `마지막 주기 ${fmtAgo(cycle.ageMs)}`);
   } else if (configuration.state === 'changed') {
-   level = 'warn'; headline = '관계 파일 변경 후 반영 확인 전'; parts.push('다음 주기의 hierarchy-loaded 기록을 기다립니다');
+   level = 'warn'; headline = '관계 파일 변경 후 반영 확인 전'; parts.push('보통 1초 안에 다시 읽고, 못 읽었으면 다음 주기에 다시 확인합니다');
   } else if (configuration.state === 'matched' && s?.judge && cycle.state === 'ok') {
    level = 'ok'; headline = '감시 정상'; parts.push('관계 파일 반영', 'AI 판정 켜짐', `마지막 주기 ${fmtAgo(cycle.ageMs)}`);
   } else if (!s && (cycle?.state === 'starting')) {

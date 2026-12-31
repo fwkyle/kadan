@@ -257,6 +257,11 @@ test('순회 중 await 사이에 바뀌면 1초 안에 기록하고, 진행 중 
   const scopes = w.rows.filter(e => e.kind === 'watch-scope');
   assert.deepEqual(scopes.map(e => [e.cycle, e.supervisorSessions]),
     [[0, ['kadan-boss']], [1, ['kadan-boss2']]], '다음 주기부터 새 관계');
+  // KDN-TODO-576: 주기 기록의 지문은 그 주기가 실제로 쓴 관계표의 것이다(순회 중 바뀐 새 지문이 아니다).
+  // 주기 기록은 간격을 두고 남아 이 짧은 시험에는 첫 주기 것만 있다.
+  const [before, after] = w.loaded().map(e => e.hash);
+  assert.notEqual(before, after);
+  assert.deepEqual(w.rows.filter(e => e.kind === 'watch-cycle').map(e => [e.cycle, e.hierarchyHash]), [[0, before]]);
 });
 
 test('순회 중 바뀐 뒤 디바운스 전에 끝내면 hierarchy-loaded를 더 남기지 않는다', async t => {

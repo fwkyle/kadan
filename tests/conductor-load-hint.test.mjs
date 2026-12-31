@@ -330,3 +330,21 @@ test('Autopilot 거절 목록: limit set만 거절 대상이고 run·status는 �
   assert.equal(guardedReason('limit', ['run', 'build', '--', 'npm', 'test'], {}), null);
   assert.equal(guardedReason('limit', [], {}), null);
 });
+
+// KDN-TODO-241: 감독을 새로 세우거나 교대하면 시작 안내·인계 편지까지 "맡긴 새 우편"으로 세어 1통이 3통으로 보였다.
+test('시작 안내와 인계 편지는 새 우편 수에 세지 않고, 비슷하게 시작하는 보통 우편은 센다', () => {
+  const brief = mail(base([], {brief: 'lh-감독'}));
+  assert.equal(brief.status, 0, brief.stderr.join('\n'));
+  assert.match(brief.stderr.at(-1), /새 우편 1통\(이번 포함\)$/);
+  const handed = mail(base([], {realHandover: ['lh-감독', 'lh-후임'], argv: ['lh-후임', '새 일 맥락']}));
+  assert.equal(handed.status, 0, handed.stderr.join('\n'));
+  assert.match(handed.stderr.at(-1), /새 우편 1통\(이번 포함\)$/);
+  const id = '0f0f0f0f-0000-4000-8000-000000000001';
+  const ledger = [{kind: 'handover', phase: 'prepared', handoverId: id, from: 'lh-감독', to: 'lh-후임', taskIds: []}];
+  const counted = previews => mail(base([], {ledger, mails: previews.map(preview => ['lh-감독', 'lh-슈퍼', 1, {preview}])})).stderr.at(-1);
+  assert.match(counted([`인계 전환 완료: ${id}. 선임 lh-감독 종료`, `인계 중단: ${id}. lh-감독 유지`,
+    `직속 감독 인계: lh-감독 → lh-후임, 인계 ${id}`]), /새 우편 1통/);
+  // 원장에 없는 인계 ID, 인계 이야기를 하는 보통 우편은 지금처럼 센다.
+  assert.match(counted(['인계 전환 완료: 11111111-0000-4000-8000-000000000001. 선임', `어제 인계 ${id} 뒤로 남은 일을 맡아라`,
+    '인계 준비를 시작하라']), /새 우편 4통/);
+});

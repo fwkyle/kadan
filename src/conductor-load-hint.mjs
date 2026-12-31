@@ -19,6 +19,17 @@ const isRawSend = e => e.roleInstructions?.reason === 'explicit-raw' || e.delive
 const isContextMail = e => e?.kind === 'send' && !e.taskId && !e.replyTo && e.replyFinal !== true
   && e.notificationOnly !== true && !e.systemGenerated && !isRawSend(e);
 
+// 감독을 세우거나 교대할 때 도구가 보내는 글은 맡긴 일이 아니다. 이미 있는 칸으로 확실한 것만 빼고, 모르면 지금처럼 센다.
+// 시작 안내: 보내는 쪽이 프로필을 직접 준 발령 아닌 우편은 첫 안내뿐이다(source: explicit).
+// 인계 편지: 정해진 첫머리이고, 미리보기나 인계 파일 경로에 원장에 실제로 있는 인계 ID가 있다.
+const HANDOVER_LETTER = /^(?:인수 준비|인계 전환 완료|인계 중단|직속 감독 인계): /u;
+const UUID = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gu;
+function isRoleSetupMail(e, handoverIds) {
+  if (e.roleInstructions?.source === 'explicit') return true;
+  if (!HANDOVER_LETTER.test(e.preview ?? '')) return false;
+  return (`${e.preview} ${e.originalCardPath ?? ''}`.match(UUID) ?? []).some(id => handoverIds.has(id));
+}
+
 // 받는 역할의 프로필. 시작 기록의 프로필이 먼저고, 없으면 이번 전송이 정한 프로필(receiptProfile),
 // 그것도 없으면(보관 경로의 옛 역할) 전송 경로와 같은 추론 규칙을 쓴다. 이름으로 추측하지 않는다.
 function recipientProfile({home, entries, recipient, profiles, receiptProfile}) {
@@ -56,8 +67,9 @@ export function conductorLoadHint({home, entries, by, recipient, receiptProfile,
   if (recipientProfile({home, entries, recipient, profiles, receiptProfile}) !== 'conductor') return null;
   const mine = readWorks().map(w => withEffectiveOwner(w, entries)).filter(w => w.owner === recipient);
   const since = now - RECENT_MAIL_WINDOW_MS;
+  const handoverIds = new Set(entries.filter(e => e?.kind === 'handover').map(e => e.handoverId));
   const recentMails = 1 + entries.filter(e => isContextMail(e) && e.role === recipient
-    && Date.parse(e.t) >= since && isSuper(e.by)).length;
+    && Date.parse(e.t) >= since && isSuper(e.by) && !isRoleSetupMail(e, handoverIds)).length;
   return formatLoadHint({
     recipient,
     open: mine.filter(w => w.status === 'open').map(w => w.key),

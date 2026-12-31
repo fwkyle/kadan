@@ -633,6 +633,8 @@ export async function runWatch({
         }
       }
     }
+    // 순회 도중 파일이 바뀌면 hierarchyHash는 앞서 간다. 주기 기록에는 이 주기의 parents와 짝인 지문을 적는다.
+    const cycleHierarchyHash = hierarchyHash;
     let cards = null;
     let cardError = null;
     let scope = null;
@@ -1378,7 +1380,7 @@ export async function runWatch({
       parents,
       { works, cards: cards ?? [], waits, roleWaits, decisionReleases, peerEntries: observationError ? [] : mailEntries, ownTurn,
         executionEntries: observationError || !cards ? null : entries, liveRoleSessions: observationError ? null : roles.liveSessions,
-        sleepingSessions, openAlertIds,
+        sleepingSessions, openAlertIds, profiles: () => superProfiles(entries),
         // 살아 있는 세션(다른 PID 포함)은 끈 것이 아니다. 이 경보가 날 때만 부르고, 접어 둔 마지막 수명 기록을 본다.
         stoppedOnPurpose: session => roles.observations.get(session)?.alive !== true && intendedStop(entries, session) }
     );
@@ -2073,7 +2075,7 @@ export async function runWatch({
           collections:watchResourceStats({mail:mailWatch,explain,restoredChecked,userPosts}),
           memoryMb:roundAll(memoryMegabytes(memory)),window:timingWindow,
           ...watchMetric(metrics, 'snapshot')};
-        record(buildCycleEntry({runtime,timing,pid: process.pid, hierarchyPath, hierarchyHash, judge: Boolean(judgeCmd), profile: profilePath, intervalMs, routes, superRole,
+        record(buildCycleEntry({runtime,timing,pid: process.pid, hierarchyPath, hierarchyHash: cycleHierarchyHash, judge: Boolean(judgeCmd), profile: profilePath, intervalMs, routes, superRole,
           sessions: scope ? [...scope.sessions] : null, supervisorSessions: supervisorScope ? [...supervisorScope.sessions] : null, ok: !observationError && !mailError, userTurnWaits}));
         // 기록에 성공한 뒤에만 비운다. 잠금으로 실패하면 모은 주기를 다음 기록에 이어 싣는다.
         timingWindow=null;

@@ -50,6 +50,37 @@ if (scenario.corruptWork) appendStream(home, 'works/r/bad/events.jsonl', {key: '
 
 process.env.KADAN_ROLE = scenario.sender ?? '';
 if (scenario.deliveryExit) process.env.KADAN_MAIL_DELIVERY_EXIT = '1';
+// 앞서 실제로 진행해 둘 인계: [넘긴 감독, 받은 감독]. 편지는 Handover가 만들고 commands/handover.mjs와 같은 전송으로 나간다.
+// 시작 안내: commands/start.mjs가 쓰는 briefStartedRole로 보낸다.
+if (scenario.realHandover || scenario.brief) {
+  const {guardedSend} = await src('cli-guarded-send.mjs');
+  const deliver = (role, message, extra) => guardedSend({floor, session: `kadan-${role}`, role, message, recordedPid: '11', ...extra});
+  const log = console.log;
+  console.log = () => {};
+  try {
+    if (scenario.brief) {
+      floor.read = () => 'ready';
+      const {briefStartedRole} = await src('start-brief.mjs');
+      const outcome = briefStartedRole({role: scenario.brief, session: `kadan-${scenario.brief}`, roleProfile: 'conductor',
+        reusing: false, cmd: 'codex --model fixture', noPrompt: false, floor, tries: 3, intervalMs: 1,
+        send: ({role, message, roleProfile}) => deliver(role, message, {roleProfile})});
+      if (outcome !== 'sent') throw new Error(`시작 안내 실패: ${outcome}`);
+    }
+    if (scenario.realHandover) {
+      const {Handover} = await src('handover.mjs');
+      const {readLedger} = await src('ledger.mjs');
+      const [from, to] = scenario.realHandover, table = path.join(home, 'h.json'), context = path.join(home, 'ctx.md');
+      fs.writeFileSync(table, JSON.stringify({[scenario.sender]: '@user', [from]: scenario.sender}));
+      fs.writeFileSync(context, 'ctx');
+      const up = new Set([from]);
+      const op = new Handover({home, floor: {name: 'tmux', alive: s => up.has(s.replace(/^kadan-/, '')), pid: () => '11'},
+        readEntries: () => readLedger(home), record: e => appendLedger({...e, by: scenario.sender}, home),
+        start: role => { up.add(role); appendLedger({kind: 'start', role, session: `kadan-${role}`, panePid: '11', roleProfile: 'conductor'}, home); },
+        send: (role, message) => deliver(role, message)});
+      op.begin(from, {to, cmd: 'codex --model fixture', cwd: home, hierarchy: table, context, atBoundary: true});
+    }
+  } finally { console.log = log; }
+}
 // 앞서 실제 전송 경로로 보내 둘 우편: [argv, flags]. 그 출력은 버리고 마지막 우편의 출력만 남긴다.
 if (scenario.before?.length) {
   const log = console.log, error = console.error;

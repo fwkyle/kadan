@@ -133,10 +133,10 @@ function expiredWaitMark(work, now) {
   if (until === null) return {};
   return { waitEnd: until, ...(now - until <= 24 * 60 * 60 * 1000 ? { waitedUntil: new Date(until).toISOString() } : {}) };
 }
-export function idleWorkEntries(works, cards, parents, endedKeys = () => new Set(), now = null, releases = []) {
+export function idleWorkEntries(works, cards, parents, endedKeys = () => new Set(), now = null, releases = [], profiles = null) {
   const byKey = new Map((cards ?? []).map(c => [c.key, c]));
   const openWorks = (works ?? []).filter(w => w?.status === "open"
-    && parents.has(currentResponsibility(w, parents, cards).role));
+    && parents.has(currentResponsibility(w, parents, cards, profiles).role));
   const openAssignedCards = () => {
     const targetKeys = new Set();
     for (const w of openWorks) {
@@ -154,7 +154,7 @@ export function idleWorkEntries(works, cards, parents, endedKeys = () => new Set
   };
   return openWorks.filter(w => !(w.executions ?? []).some(inProgress))
     // 세대 판정 시각도 귀속한 역할에 맞춘다(currentResponsibility: 관찰 범위와 같은 함수).
-    .map(w => { const { role, since } = currentResponsibility(w, parents, cards);
+    .map(w => { const { role, since, byProfile } = currentResponsibility(w, parents, cards, profiles);
       const turnValue = outsideTurnValue(w, parents, cards);
       const { waitEnd, ...waited } = expiredWaitMark(w, now);
       // 할 일이 생긴 시각(t)은 기록 시각과 대기 종료 시각 중 늦은 쪽이다. 같은 감독의 다른 업무·카드의 시각은 건드리지 않는다.
@@ -162,7 +162,7 @@ export function idleWorkEntries(works, cards, parents, endedKeys = () => new Set
       const released = Math.max(waitEnd ?? -Infinity, ...releases.filter(r => r.work === w.key && Number.isFinite(r.at)).map(r => r.at));
       const start = Number.isFinite(released) && !(Date.parse(w.at) >= released) ? released : undefined;
       const t = start !== undefined ? new Date(start).toISOString() : w.at;
-      return { kind: "send", role, taskId: `work:${w.key}`, t, ownedAt: since, ...(turnValue ? { turnValue, workRevision: w.revision } : {}), ...waited }; });
+      return { kind: "send", role, taskId: `work:${w.key}`, t, ownedAt: since, ...(byProfile ? { byProfile } : {}), ...(turnValue ? { turnValue, workRevision: w.revision } : {}), ...waited }; });
 }
 
 export function assessSupervisorIdle(
@@ -177,6 +177,8 @@ export function assessSupervisorIdle(
     sleepingSessions = new Set(),
     // 세션을 일부러 껐는가(kadan stop). 화면 없음 경보의 사유 글만 바꾼다.
     stoppedOnPurpose = () => false,
+    // 역할별 시작 프로필(Map 또는 함수). 작업 범위(entries)에는 start가 없어 부르는 쪽이 원장에서 읽어 준다.
+    profiles = null,
     // 지금 열려 있는 경보 id(withoutNewOnMissed). 없으면 거르지 않는다.
     openAlertIds = null } = {}
 ) {
@@ -279,7 +281,7 @@ export function assessSupervisorIdle(
     targetCards => (executionEntries
       ? endedExecutionKeys({ cards: targetCards, entries: executionEntries, liveSessions: liveRoleSessions, now })
       : new Set()),
-    now, decisionReleases), ...requests];
+    now, decisionReleases, profiles), ...requests];
   alerts.push(...assessHierarchyIdle(
     all.filter(current),
     roleStates, now, idleMs, parents, waiting,
@@ -433,6 +435,8 @@ export function assessHierarchyIdle(entries, states, now, idleMs, parents, exclu
     const owners = candidates.filter(role => !candidates.some(other => other !== role && isDescendant(other, role, parents)));
     if (owners.length === 1) pending.set(`plan\0${entry.board}\0${entry.taskId}`, { ...entry, role: owners[0] });
   }
+  // 하위가 아직 없는 새 감독의 차례도 그 감독의 일이다. 미발령 계획의 귀속은 바꾸지 않도록 그 뒤에 더한다.
+  for (const entry of entries) if (entry.byProfile) supervisors.add(entry.role);
   // 그 일을 책임지는 감독: 감독 역할이 받은 일은 그 감독, 작업자가 받은 일은 작업자의 직속 상위.
   const dutyOf = entry => supervisors.has(entry.role) ? entry.role : parents.get(entry.role);
   const alerts = [];
