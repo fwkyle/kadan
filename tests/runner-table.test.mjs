@@ -538,3 +538,40 @@ test('KDN-TODO-120: 틀의 ${이름}은 치환하지 않고 그대로 두며, �
   const noSlot = settingsWith({agy: {spawn, resume: spawn + " --conversation '$" + "{conversation}'"}});
   assert.throws(() => rebuildResumeCommand(noSlot, 'agy', 'agy --model old', ID), /\{conversation\}이 정확히 한 번/);
 });
+
+test('TODO-047: 대화 폴더를 읽을 권한이 없으면 "아직 저장 안 됨"이 아니라 확인할 수 없다고 거절한다', t => {
+  const homeDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-stored-denied-')));
+  const project = path.join(homeDir, '.claude/projects/-x');
+  fs.mkdirSync(project, {recursive: true});
+  fs.mkdirSync(path.join(homeDir, '.claude/sessions'), {recursive: true});
+  fs.writeFileSync(path.join(homeDir, '.claude/sessions/200.json'), JSON.stringify({sessionId: ID}));
+  if (!chmodDenies(project)) return t.skip('권한 000이 막지 않는 환경이다(root)');
+  const caught = () => { try { return findConversation(claude, {pids: ['200'], readJson: read, homeDir, processStartedAt: () => 1000}); } catch (error) { return error; } };
+  const absent = caught();
+  assert.match(absent.message, /아직 저장되지 않았다/);
+  assert.equal(absent.conversationAbsent, true, '폴더를 읽었고 파일이 없으면 예전 그대로다');
+  fs.writeFileSync(path.join(project, `${ID}.jsonl`), '{}');
+  assert.equal(caught(), ID);
+  try {
+    fs.chmodSync(project, 0);
+    const denied = caught();
+    assert.equal(denied.message, '대화 폴더를 읽지 못해 확인할 수 없다 — 기존 세션을 끄지 않는다');
+    assert.equal(denied.conversationAbsent, undefined);
+    assert.deepEqual(denied.seenConversations, [ID], '그때 본 대화 번호는 계속 싣는다');
+  } finally { fs.chmodSync(project, 0o700); }
+});
+
+test('TODO-235: pid-json은 수정 시각을 먼저 보고 내용을 읽는다 — 읽는 사이 바뀐 파일의 옛 내용을 새것으로 보지 않는다', () => {
+  const homeDir = jsonFixture({200: {sessionId: ID}});
+  const file = path.join(homeDir, '.claude/sessions/200.json');
+  fs.utimesSync(file, 1000, 1000);
+  const replacedAfterRead = target => {
+    const old = read(target);
+    fs.writeFileSync(target, JSON.stringify({sessionId: NEW}));
+    fs.utimesSync(target, 3000, 3000);
+    return old;
+  };
+  const deps = {pids: ['200'], homeDir, exists: () => true, processStartedAt: () => 2000000};
+  assert.throws(() => findConversation(claude, {...deps, readJson: replacedAfterRead}), /낡은 대화 정보 파일/);
+  assert.equal(findConversation(claude, {...deps, readJson: read}), NEW, '바뀐 뒤 다시 찾으면 새 대화다');
+});

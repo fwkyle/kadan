@@ -7,7 +7,7 @@ import {ledgerHome} from './ledger.mjs';
 import {watchRoleState} from './watch-role-facts.mjs';
 import {reopenContinues} from './watch-role-state.mjs';
 import {watchEntries} from './watch-ledger-handle.mjs';
-import {launchIdentityOf} from './ai-identity.mjs';
+import {executableNameOf, launchIdentityOf} from './ai-identity.mjs';
 import {hasLaunchCmd} from './lifecycle-tail.mjs';
 import {CONDUCTOR_NAME} from './actors.mjs';
 
@@ -45,11 +45,14 @@ function latestStarts(entries) {
   return starts;
 }
 
-// 세대를 띄운 기록의 실행기. 칸이 없으면 명령의 등록 실행기만 읽고, 그래도 모르면 null이다(추측하지 않는다).
+// 세대를 띄운 기록의 실행기. 명령이 있으면 칸보다 명령을 믿는다(과거 칸에는 `claude'`처럼 따옴표가 남아 있다). 칸이 없으면
+// 명령의 등록 실행기만 읽고, 그래도 모르면 null이다(추측하지 않는다). 이 값이 claude면 감시가 계정 창·이어 하기에 키를 넣으므로,
+// 단일 명령으로 확실히 읽히지 않는 명령(셸 결합·확장·따옴표 미닫힘)은 칸이 claude여도 null이다. 다른 이름은 적힌 값을 둔다.
 function harnessOf(start) {
-  if (start.harness) return start.harness;
-  const parsed = hasLaunchCmd(start) ? launchIdentityOf(start.cmd) : null;
-  return parsed?.ok || parsed?.reason === 'no-model' ? parsed.harness : null;
+  if (!hasLaunchCmd(start)) return start.harness || null;
+  const name = executableNameOf(start.cmd);
+  if (name) return start.harness || launchIdentityOf(start.cmd).reason !== 'not-ai' ? name : null;
+  return !start.harness || /claude/iu.test(start.harness) ? null : start.harness;
 }
 
 function startTimeMs(entry) {

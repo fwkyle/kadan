@@ -19,6 +19,7 @@ import {withDashState} from '../src/dashboard-state-store.mjs';
 import {buildCardCenter} from '../src/card-center.mjs';
 import {buildLaunchIndex, modelAt} from '../src/card-worktime.mjs';
 import {describeStartCmd} from '../src/cli-start-support.mjs';
+import {startDisplay} from '../src/cli-family.mjs';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 
@@ -295,4 +296,53 @@ test('카드 모델: stop 없이 사라진 뒤 명령 없는 새 세대가 붙�
   // 닫히기 전 세대에 다른 PID로 띄운 기록이 둘이어도, 닫힘 때문에 앞 카드가 모름(restarted)이 되지 않는다(F37 유지).
   const twice = [L(1, 'opus'), L(20, 'sonnet', {panePid: '2'}), R(30, {panePid: '3'})];
   assert.deepEqual([5, 25, 35].map(n => read(twice, n)), ['opus', 'sonnet', 'no-launch']);
+});
+
+// KDN-TODO-287·059: 따옴표가 일부만 붙은 시작 명령의 실행기 이름. 새 기록·과거 기록 표시·감시 판정이 같은 답을 내야 한다.
+// recorded는 고치기 전 코드가 그 명령에 실제로 적던 값이다(과거 원장 줄은 고치지 않는다).
+const NAMES = [
+  // [명령, 과거에 적힌 이름, 표시할 이름, 감시가 읽을 이름]
+  ["'/opt/bin/codex' '--model' 'gpt-x' -c k=v", "codex'", 'codex', 'codex'],
+  ["'/opt/bin/claude' --settings '/path/s.json' --model claude-opus-5-5", "claude'", 'claude', 'claude'],
+  ['"/opt/my tools/claude" --model m', 'my', 'claude', 'claude'],
+  ["KT_DIR='/a b' '/opt/bin/claude' --model m", "claude'", 'claude', 'claude'],
+  ["'/opt/bin/kadan-claude' --model m", "kadan-claude'", 'kadan-claude', 'kadan-claude'],
+  ['claude --model m', 'claude', 'claude', 'claude'],
+  ['claude "a && b"', 'claude', 'claude', 'claude'],
+  // 셸로 감싸거나 결합했거나 확실하지 않은 명령: 감시는 Claude로 읽지 않는다.
+  ["sh -c 'claude --model m'", 'sh', 'sh', 'sh'],
+  ['bash -lc "claude --model m"', 'bash', 'bash', 'bash'],
+  ['env A=1 claude --model m', 'env', 'env', 'env'],
+  ['exec claude --model m', 'exec', 'exec', 'exec'],
+  ['claude --model m && echo x', 'claude', 'claude', null],
+  ["'/opt/bin/claude' --model m && echo x", "claude'", 'claude', null],
+  ['claude --model m; rm x', 'claude', 'claude', null],
+  ['claude --model $M', 'claude', 'claude', null],
+  ["'/opt/bin/claude --model m", 'claude', 'claude', null],
+  ["claude 'open", 'claude', 'claude', null],
+  ["'claude --model m'", "'claude", "'claude", null],
+  // claude가 아닌 이름은 화면을 읽기만 하는 판정(보안필터)에 쓰여, 못 읽는 명령이면 예전처럼 적힌 값을 둔다.
+  ['codex -m gpt-6-sol; rm x', 'codex', 'codex', 'codex'],
+];
+
+test('TODO-287·059: 따옴표가 섞인 명령도 새 기록·과거 기록 표시·감시가 같은 실행기 이름을 읽는다', () => {
+  for (const [cmd, recorded, shown, watched] of NAMES) {
+    assert.equal(describeStartCmd(cmd).harness, shown, `새 기록: ${cmd}`);
+    assert.equal(startDisplay({harness: recorded, cmd}).harness, shown, `과거 기록 표시: ${cmd}`);
+    for (const harness of [recorded, shown]) {
+      const entries = [L(1, null, {harness, cmd}), R(2)];
+      assert.equal(collectRoles(floorOf(entries), entries).observations.get(SESSION).harness, watched, `감시(${harness}): ${cmd}`);
+    }
+  }
+  // 명령이 없는 옛 기록은 적힌 값을 그대로 쓴다. 따옴표가 남은 이름은 확실하지 않아 감시가 claude로 읽지 않는다.
+  for (const [harness, watched] of [['claude', 'claude'], ["claude'", "claude'"]]) {
+    const entries = [L(1, null, {harness, cmd: undefined})];
+    assert.equal(collectRoles(floorOf(entries), entries).observations.get(SESSION).harness, watched, harness);
+  }
+});
+
+test('TODO-287: 따옴표가 일부만 붙은 명령의 모델도 새 기록과 과거 기록 표시가 같다', () => {
+  const cmd = "'/opt/bin/codex' '--model' 'gpt-x' -c k=v";
+  assert.equal(describeStartCmd(cmd).model, 'gpt-x');
+  assert.deepEqual(startDisplay({harness: "codex'", cmd}), {harness: 'codex', model: 'gpt-x', family: 'gpt'});
 });

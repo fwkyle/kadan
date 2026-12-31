@@ -21,7 +21,7 @@ import {scrubForAI} from '../src/explain-input.mjs';
 import {NOEXEC_AGENT_MD, assertExecBound, bindExec} from '../src/exec-agent.mjs';
 import {runnersCommand} from '../src/runners-command.mjs';
 import {runWatch} from '../src/watch-runner.mjs';
-import {buildDiag, shapeOf, wordIds, errnoOf, pick, ATTEMPT_RESULTS, WORD_IDS, KEY_NAMES, SIGNAL_NAMES, ERRNO_CODES, VALUE_KINDS, ENVELOPE_STATES, UNKNOWN_KEY, MAX_KEYS} from '../src/explain-diag.mjs';
+import {buildDiag, shapeOf, wordIds, errnoOf, templateCauseOf, pick, ATTEMPT_RESULTS, WORD_IDS, KEY_NAMES, SIGNAL_NAMES, ERRNO_CODES, VALUE_KINDS, ENVELOPE_STATES, UNKNOWN_KEY, MAX_KEYS} from '../src/explain-diag.mjs';
 
 const fake = fileURLToPath(new URL('./helpers/fake-explain.mjs', import.meta.url));
 const EXEC = `node '${fake}' {model}`;
@@ -652,7 +652,7 @@ function assertLedgerSchema(rows, where) {
   for (const a of attempts) {
     for (const k of Object.keys(a)) assert.ok(ATTEMPT_KEYS.includes(k), `${where}: 시도 칸 ${k}`);
     assert.match(a.result, /^(ok|timeout|output-limit|call-failed|template-error|not-json|field-rule:[a-z]+)$/, where);
-    if ('cause' in a) assert.equal(a.cause, 'empty-effort', where);
+    if ('cause' in a) assert.ok(['empty-effort', 'exec-template-missing', 'exec-value-missing', 'prompt-token-invalid', 'spawn-error'].includes(a.cause), where);
     if ('diag' in a) assertDiagSchema(a.diag, where);
   }
   return attempts;
@@ -1268,4 +1268,61 @@ test('강도가 빈 후보는 부르지 않고 원인을 explain-call에 남기�
   const plain = await visit([{runner: 'fake', model: 'm1'}], 'fake -p --model {model}');
   assert.deepEqual(plain.commands, ['fake -p --model m1']);
   assert.equal('cause' in plain.row.attempts[0], false);
+});
+
+test('TODO-329: 저장 오류의 message는 한 번만 읽는다', async () => {
+  const original = BriefStore.prototype.write;
+  let reads = 0;
+  try {
+    const w = world({spawn: async () => ({status: 0, stdout: brief, stderr: ''})});
+    const card = w.makeCard();
+    await enable(w);
+    BriefStore.prototype.write = function () { throw Object.defineProperty({}, 'message', {get() { reads++; return '카드 변경됨'; }}); };
+    w.dispatch(card, 0);
+    await w.run().done;
+    BriefStore.prototype.write = original;
+    assert.equal(w.rows().at(-1).outcome, 'stale');
+    assert.equal(reads, 1);
+  } finally { BriefStore.prototype.write = original; }
+});
+
+test('TODO-329: 틀 오류는 고정 원인 코드로 갈라 남기고 오류 원문은 남기지 않는다', async t => {
+  const visit = async ({exec, spawn = async () => ({status: 0, stdout: brief, stderr: ''}), chain}) => {
+    const w = world({exec, spawn, chain: chain ?? [{runner: 'fake', model: 'm1'}]});
+    t.after(() => w.ai.stop());
+    const card = w.makeCard();
+    await enable(w);
+    w.dispatch(card, 0);
+    await w.run().done;
+    const rows = w.rows().filter(row => row.kind === 'explain-call');
+    assertLedgerSchema(rows, exec);
+    assert.ok(!JSON.stringify(rows).includes('FakeSecret'), exec);
+    return rows.at(-1).attempts.map(a => [a.result, a.cause]);
+  };
+  // {conversation}은 설명 AI가 줄 값이 없는 자리다.
+  assert.deepEqual(await visit({exec: 'fake --model {model} --x {conversation}'}), [['template-error', 'exec-value-missing']]);
+  assert.deepEqual(await visit({exec: 'fake --model {model} "{prompt}"'}), [['template-error', 'prompt-token-invalid']]);
+  // exec 틀이 없는 대체 후보는 후보 목록(explainChain)에서 이미 빠져 시도 기록이 없다. 그 코드는 아래 단위 시험이 본다.
+  assert.deepEqual(await visit({exec: 'fake --model {model} "{prompt}"', chain: [{runner: 'fake', model: 'm1'}, {runner: 'codex', model: 'm2'}]}),
+    [['template-error', 'prompt-token-invalid']]);
+  // 부르다 던진 오류는 그 오류의 code가 무엇이든(고정 목록의 다른 낱말이어도) spawn-error다.
+  for (const error of [new Error('FakeSecret'), Object.assign(new Error('FakeSecret'), {code: 'exec-value-missing'}), null])
+    assert.deepEqual(await visit({exec: 'fake --model {model}', spawn: async () => { throw error; }}), [['template-error', 'spawn-error']]);
+  // 원인을 모르는 오류(부른 뒤의 이상한 답)는 원인 칸을 비운다.
+  assert.deepEqual(await visit({exec: 'fake --model {model}', spawn: async () => null}), [['template-error', undefined]]);
+});
+
+test('TODO-329: exec 틀 오류의 code는 실행 틀 경로에만 붙는다', () => {
+  const codeOf = fn => { try { fn(); } catch (error) { return error.code; } return 'no-throw'; };
+  const settings = {runners: {a: {exec: 'a {model}'}, b: {}, c: {exec: 'c {cwd}'}, d: {exec: 'd x{prompt}'}}};
+  const call = (runner, extra = {}) => () => execCommand(settings, runner, {model: 'm', prompt: 'p', cwd: '/w', ...extra});
+  assert.equal(codeOf(call('a', {model: ''})), 'exec-value-missing');
+  assert.equal(codeOf(call('b')), 'exec-template-missing');
+  assert.equal(codeOf(call('c', {cwd: ''})), 'exec-value-missing');
+  assert.equal(codeOf(call('d')), 'prompt-token-invalid');
+  // 원장에는 목록에 있는 코드만 옮긴다.
+  for (const code of ['exec-template-missing', 'exec-value-missing', 'prompt-token-invalid']) assert.equal(templateCauseOf({code}), code);
+  for (const error of [{code: 'EACCES'}, {code: {toString: () => 'spawn-error'}}, null, {get code() { throw new Error('x'); }}])
+    assert.equal(templateCauseOf(error), undefined);
+  assert.equal(codeOf(() => fillTemplate('x {conversation}', {})), undefined, '대화 이어 열기 틀과 함께 쓰는 함수에는 붙이지 않는다');
 });

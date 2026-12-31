@@ -24,10 +24,10 @@ const card = (role, extra = {}) => ({id: `task-${role}`, key: `qa/task-${role}`,
 const dispatch = role => ({kind: 'send', role, session: `kadan-${role}`, taskId: `task-${role}`, executionKey: `qa/task-${role}`, by: BOSS, t: stamp(0)});
 
 // screens: 역할 → (분 → 화면). workers: 발령받은 작업자. copy: 계정 창 키 전송 묶음(없으면 자동 선택 없음).
-async function simulate({screens = {}, workers = [W1], cards = null, until = 3, seed = [], copy = null, holdAlerts = () => [], profiles = {}, judge = false} = {}) {
+async function simulate({screens = {}, workers = [W1], cards = null, until = 3, seed = [], copy = null, holdAlerts = () => [], profiles = {}, startExtra = {}, judge = false} = {}) {
   let minute = 0;
   const roles = [...workers, BOSS, TOP];
-  const starts = roles.map((role, i) => start(role, i + 1, profiles[role] ? {roleProfile: profiles[role]} : {}));
+  const starts = roles.map((role, i) => start(role, i + 1, {...(profiles[role] ? {roleProfile: profiles[role]} : {}), ...startExtra[role]}));
   const entries = [...starts, ...workers.map(dispatch), ...seed];
   const records = [], sent = [], keys = [], notices = [], aiCalls = [];
   const controller = new AbortController();
@@ -751,4 +751,23 @@ test('오래된 진행 줄 아래에 새 정지 문구가 있으면 성공으로
   assert.deepEqual(r.records.filter(e => e.kind === 'account-copy' && e.result).map(e => [e.result, e.reason]), [['failed', 'result-unconfirmed']]);
   assert.deepEqual(r.opened(accountId(W1)).map(a => [a.recipient, a.copyResult, a.copyReason]), [[BOSS, 'failed', 'result-unconfirmed']]);
   assert.deepEqual(r.alerts.filter(a => a.id === ACCOUNT_USER_ALERT_ID).map(a => a.recipient), ['@user']);
+});
+
+test('TODO-059: 따옴표 섞인 claude 시작 기록도 계정 창을 자동 선택하고, 셸로 감싸거나 결합한 명령에는 키를 넣지 않는다', async () => {
+  const cases = [
+    ["'/opt/bin/claude' --settings '/path/s.json' --model m", "claude'", true],
+    ["'/opt/bin/kadan-claude' --model m", "kadan-claude'", true],
+    ['claude --model m', 'claude', true],
+    ["sh -c 'claude --model m'", 'sh', false],
+    ["bash -lc 'claude --model m'", 'bash', false],
+    ['claude --model m && echo x', 'claude', false],
+    ["'/opt/bin/claude' --model m && echo x", "claude'", false],
+    ["claude --model 'm", 'claude', false],
+  ];
+  for (const [cmd, harness, pressed] of cases) {
+    const claude = fakeClaude([W1]);
+    const r = await simulate({screens: claude.screens, copy: claude.copy, startExtra: {[W1]: {cmd, harness}}});
+    assert.equal(claude.panes.get(W1).keys.length > 0, pressed, cmd);
+    assert.equal(r.records.some(e => e.kind === 'account-copy' && e.result === 'accepted'), pressed, cmd);
+  }
 });
