@@ -93,7 +93,7 @@ function gather({home, deps, live}) {
   const hierarchy = deps.hierarchy(entries);
   // 못 읽은 결정이 있으면 그 역할만 건너뛴다. 누구 것인지 모르면 아무도 후보로 고르지 않는다(KDN-TODO-726).
   const read = deps.decisions(), {decisions, gaps} = Array.isArray(read) ? {decisions: read, gaps: []} : read;
-  const nameless = gaps.filter(gap => !gap.roles).flatMap(gap => gap.lines);
+  const nameless = [...new Set(gaps.filter(gap => !gap.roles).flatMap(gap => gap.lines))].sort((a, b) => a - b);
   if (nameless.length) throw new Error(decisionGapText({lines: nameless, unknown: true}));
   return {
     home, entries, gaps, projected: identity.project(entries),

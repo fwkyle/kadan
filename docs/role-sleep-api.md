@@ -145,6 +145,7 @@ curl 'http://127.0.0.1:8790/api/dashboard/sleeping'
 | `no-conversation` | `reason`: `not-recorded`(잠재움 기록에 대화 번호 없음) · `start-missing`(시작 기록을 찾지 못함) | 다시 열 대화를 정하지 못한다 |
 | `conversation-file-missing` | `reason: "file-missing"` | 대화 저장 파일이 없다 |
 | `cwd-missing` | `cwd` | 작업 폴더가 없다 |
+| `decision-unreadable` | 재 | false | `lines`(결정 기록에서 읽지 못한 줄 번호, 1부터) | 읽지 못한 결정이 이 역할이 물어 둔 것이거나, 누구 것인지 알 수 없음. 다른 역할의 것으로 읽히면 걸리지 않는다. `--force`로 넘길 수 없으니 결정 기록을 확인한 뒤 다시 부른다 |
 | `unknown` | `check`: `runner`·`cwd`·`stored`, `error` | 그 확인이 오류로 끝났다(`wakeable: null`) |
 
 - 여럿이 걸리면 **확정이 먼저**다: 이어 열기·모델 → 대화 → 작업 폴더. 확정이 하나라도 있으면 `false`다.
@@ -345,7 +346,7 @@ U+FFFF를 넘는 글자(이모지 등)가 전각 글자(`Ａ` U+FF21)보다 앞�
 - 이름이 없거나 판정 전에 오류가 나면 `results` 없이 `code`가 `usage`·`internal`인 객체 하나다.
 - **종료 코드**: 실패가 하나라도 있으면 1(탭 정리 미완료·보류 저장 오류 포함 — 그 역할은 잠들었다), 없고 거절이 있으면 2, 아니면 0.
   **분기는 종료 코드가 아니라 항목의 `ok`·`result`·`code`로 한다.**
-- `--force`는 `forceable: true`인 거절만 넘긴다. 깨울 수 없음이 확정된 거절은 넘기지 못한다 — 그래도 끄려면 `kadan stop`이다.
+- `--force`는 `forceable: true`인 거절만 넘긴다. 깨울 수 없음이 확정된 거절과 `decision-unreadable`은 넘기지 못한다 — 그래도 끄려면 `kadan stop`이다.
   `--force`로 owner인 열린 업무를 넘기면 세션을 끈 뒤 그 업무를 보류로 돌리고 `heldWorks`에 싣는다.
 - 판정 순서·원장에 남는 칸 등 명령의 나머지 동작은 [명령 문서](commands.md)에 있다.
 
@@ -430,7 +431,6 @@ U+FFFF를 넘는 글자(이모지 등)가 전각 글자(`Ａ` U+FF21)보다 앞�
 | `waiting-questions` | 재 | **true** | `count`(답을 요청한 발령도 센다) | 이 역할이 답할 질문이 열려 있음 |
 | `live-children` | 재 | **true** | `children`·`liveChildren`·`allIdle`·`roles`·`command` | 관계표 아래에 살아 있는 세션 |
 | `hierarchy-unreadable` | 재 | **true** | `error` | 등록된 관계표를 읽지 못함(`live-children` 자리). 깨우기는 이때 거절하지 않고 적은 순서로 깨운다 |
-| `decision-unreadable` | 재 | **true** | `lines`(결정 기록에서 읽지 못한 줄 번호, 1부터) | 읽지 못한 결정이 이 역할이 물어 둔 것이거나, 누구 것인지 알 수 없음. 다른 역할의 것으로 읽히면 걸리지 않는다. 든 일 거절 뒤에 온다 |
 
 ### 실패 코드 (`code`, `result: "failed"`, 종료 코드 1)
 

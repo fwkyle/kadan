@@ -136,3 +136,16 @@ test('040: start --resume은 직전에 같은 값의 --as로 뜬 역할만 받�
   r.ok(line.replace(ID, OTHER));
   assert.equal(conversationOf(r.last('w').cmd).conversationRef, OTHER);
 });
+
+test('040: 처음 띄울 때 없던 설정 명령은 복구 기록에 활성 프리셋 값으로 끼어들지 않는다', {skip: !hasTmux}, t => {
+  const settings = asSettings(), r = rig(t, 'cmd', settings), {worker} = settings.presets.B.roles;
+  const save = () => fs.writeFileSync(path.join(r.home, 'runner-settings.json'), JSON.stringify(settings));
+  delete settings.presets.B.roles.worker; save();
+  r.ok('kadan start w --hidden --no-prompt --profile worker --as codex:gpt-t-astra:high');
+  const before = r.last('w');
+  assert.equal('settingsCmd' in before, false);
+  const recover = r.recoverOf('w');
+  settings.presets.B.roles.worker = worker; save();
+  r.ok(recover);
+  assert.deepEqual(cells(r.last('w')), {...cells(before), overrideReason: '잠재움 기록 실패 복구'});
+});

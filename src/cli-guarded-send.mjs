@@ -127,6 +127,8 @@ export function guardedSend({
   else assertNotSoloLinkedMail(entries, role, {work: mailContext?.workKey, execution: mailContext?.executionKey, by});
   // 발령 검사 뒤에 등록된 검수 결과로 다시 보는 거절 이유(없으면 null). 중앙 카드 발령에서만 채운다.
   let resendWhy = () => null;
+  // 원장 잠금을 기다린 뒤 발령 조건(상태·담당·완료·결과)을 다시 본다. 재시도를 켠 중앙 카드 발령에서만 부른다.
+  let recheckDispatch = () => {};
   if (taskId != null) {
     const store=new CardStore(home);cards??=readCards();
     let card;
@@ -141,6 +143,11 @@ export function guardedSend({
           if (!fresh.result || fresh.result.at === card.result?.at) return null;
           return resendRefusal(reviewLockFacts(home,fresh,readers.readEntries(),store.listAddresses()),fresh,role);
         } catch (error) { return `발령 카드 확인 불가 (${card.key}): ${error.message}`; }
+      };
+      // 카드가 그대로면 그 카드만 읽고 끝난다. 바뀌었을 때만 원장까지 읽어 처음과 같은 검사를 한다.
+      recheckDispatch = () => {
+        if (store.get(card.key,{body:false}).revision === card.revision) return;
+        store.checkSend(card.key,role,store.listAddresses(),readers.readEntries());
       };
       if (taskId!==card.id&&taskId!==card.key) throw new Error('발령 대상과 실행 연결이 다릅니다');
       mailContext={...mailContext,executionKey:card.key};
@@ -319,6 +326,9 @@ export function guardedSend({
       error.delivery = 'not-sent';
       throw error;
     }
+    // 기다리는 사이 취소·보류·재배정된 카드는 보내지 않는다.
+    try { recheckDispatch(); }
+    catch (error) { error.delivery = 'not-sent'; throw error; }
   }
   if (mailContext?.replyTo) { entries = null; recheckReply(); }
 

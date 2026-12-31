@@ -54,8 +54,10 @@ export function decisionSkipWarning(skipped){
 }
 // 못 읽은 결정이 누구의 것이고 어느 업무·카드에 걸렸는지(KDN-TODO-726). 결정 하나(같은 ID)마다 한 묶음이고, ID를 모르는 줄은 줄마다 한 묶음이다.
 // 깨진 줄에서 안 읽히는 칸은 같은 결정의 다른 줄에서 찾는다. 끝내 못 찾으면 roles·links가 null(모름)이고, 부르는 쪽은 "없음"으로 보지 않는다.
+// 연결을 아는 줄은 카드 주소가 있거나 카드 없이 물은 채팅 결정이다. 주소 꼴이 아닌 work·card가 하나라도 섞이면 links는 null이다(칸이 아예 없는 줄은 다른 줄에서 찾는다).
 // lines는 사람이 세는 줄 번호(1부터)다. 화면에 나가므로 결정 본문은 싣지 않는다.
 // 데이터가 10배면? 못 읽은 줄이 없으면 아무것도 하지 않는다. 있으면 이미 읽은 줄을 한 번 더 훑는다.
+const isAddress=v=>typeof v==='string'&&/^[\p{L}\p{N}_-]+\/[\p{L}\p{N}_-]+$/u.test(v);
 function decisionGaps(rows,skipped){
  if(!skipped.length)return [];
  const groups=new Map();
@@ -67,13 +69,16 @@ function decisionGaps(rows,skipped){
  for(const row of rows)if(row?.id)groups.get(JSON.stringify(row.id))?.rows.push(row);
  return [...groups.values()].map(group=>{
   const roles=new Set(group.rows.map(row=>row?.requestedBy).filter(isRoleName)),links={works:new Set(),cards:new Set()};
-  let linked=false;
+  let linked=false,broken=false;
   for(const row of group.rows){
-   if(namedBy(row?.work)){links.works.add(row.work);linked=true;}
-   if(namedBy(row?.card)){links.cards.add(row.card);linked=true;}
-   if(row?.chat===true&&row.card===null&&row.work==='')linked=true; // 업무·카드 없이 물은 채팅 결정
+   const {work,card,chat}=row??{},noCard=chat===true&&card===null;
+   if(isAddress(work))links.works.add(work);
+   else if(work!==undefined&&work!=='')broken=true;
+   if(isAddress(card))links.cards.add(card);
+   else if(card!==undefined&&!noCard)broken=true;
+   if(isAddress(card)||noCard&&typeof work==='string')linked=true;
   }
-  return {lines:group.skipped.map(item=>item.index+1),skipped:group.skipped,roles:roles.size?roles:null,links:linked?links:null};
+  return {lines:group.skipped.map(item=>item.index+1),skipped:group.skipped,roles:roles.size?roles:null,links:linked&&!broken?links:null};
  });
 }
 // 한 역할이 물었을 수 있는 못 읽은 결정: {lines, unknown} 또는 null. unknown은 누구 것인지 모르는 줄이 있다는 뜻이다.
@@ -83,12 +88,18 @@ export function decisionGapFor(gaps,role){
 }
 export const decisionGapText=({lines,unknown})=>`결정 기록 ${lines.join('·')}번째 줄을 읽지 못함${unknown?' — 어느 역할의 결정인지 모름':''}`;
 // 업무에 걸렸을 수 있는 못 읽은 줄의 안내 한 줄(decisionSkipWarning과 같은 문구). 없으면 null.
-export function workGapWarning(gaps,work){
- return decisionSkipWarning(gaps.filter(({links})=>!links||links.works.has(work.key)||work.executions.some(c=>links.cards.has(c.key)))
-  .flatMap(gap=>gap.skipped));
+// card를 주면 그 실행에 걸렸을 수 있는 줄만 본다: 같은 업무의 다른 실행 카드에만 걸린 결정은 뺀다.
+export function workGapWarning(gaps,work,card=null){
+ const names=({links},key)=>links.cards.has(key);
+ return decisionSkipWarning(gaps.filter(gap=>{
+  if(!gap.links)return true;
+  const own=work.executions.some(c=>names(gap,c.key));
+  if(!own&&!gap.links.works.has(work.key))return false;
+  return card===null||!own||names(gap,card);
+ }).flatMap(gap=>gap.skipped));
 }
 // 대시보드 읽기 전용 목록({dashboard:true}). 결정 기록이 바뀌지 않았으면 DB를 다시 읽지 않고 직전 결과(같은 배열, 얼려 있음)를 돌려준다.
-const dashboardLists=new WeakMap();
+const dashboardLists=new WeakMap(),dashboardGaps=new WeakMap();
 function dashboardDecisionList(rows){
  let read=dashboardLists.get(rows);
  if(!read){
@@ -98,10 +109,21 @@ function dashboardDecisionList(rows){
  }
  return read;
 }
+// 못 읽은 결정의 임자도 같은 줄이면 한 번만 구한다. 이력은 지워지지 않아, 깨진 줄이 하나 생기면 조회마다 전체를 다시 훑게 되기 때문이다.
+function dashboardDecisionGaps(rows,skipped){
+ let gaps=dashboardGaps.get(rows);
+ if(!gaps){
+  gaps=decisionGaps(rows,skipped);
+  for(const gap of gaps){Object.freeze(gap.lines);Object.freeze(gap.skipped);Object.freeze(gap);}
+  dashboardGaps.set(rows,Object.freeze(gaps));
+ }
+ return gaps;
+}
 // 못 읽는 줄이 있는 결정만 빼고 {decisions, skipped}로 돌려준다(DecisionStore.readList의 본체).
 // gaps:true면 못 읽은 결정의 임자(decisionGaps)를 같은 줄에서 함께 구해 {decisions, skipped, gaps}로 준다.
 export function readDecisionList(home,{dashboard=false,gaps=false}={}){
  const rows=dashboard?dashboardDecisionRows(home):readStream(home,'decisions/events.jsonl',{optional:true});
  const read=dashboard?dashboardDecisionList(rows):readRows(rows);
- return gaps?{...read,gaps:decisionGaps(rows,read.skipped)}:read;
+ if(!gaps)return read;
+ return {...read,gaps:(dashboard?dashboardDecisionGaps:decisionGaps)(rows,read.skipped)};
 }

@@ -276,7 +276,10 @@ export function sleepOrder(roles, parents, callerRole = null) {
 export function describeResult(item, { out, err }) {
   const session = sessionOf(item.role);
   if (item.result === "refused") {
-    const also = item.also.length ? ` (함께: ${item.also.map(other => other.code).join(", ")})` : "";
+    // 못 읽은 결정은 코드만으로 어디를 볼지 알 수 없어 줄 번호를 붙인다.
+    const named = ({ code, details }) => code === "decision-unreadable" && details?.lines
+      ? `${code}(${details.lines.join("·")}번째 줄)` : code;
+    const also = item.also.length ? ` (함께: ${item.also.map(named).join(", ")})` : "";
     out(`거절(${item.code}): ${item.role} — ${item.message}${also}`);
     return;
   }

@@ -6,14 +6,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {sleepRoles, sleepDeps} from '../src/commands/sleep.mjs';
+import {describeResult, sleepRoles, sleepDeps} from '../src/commands/sleep.mjs';
 import {loadWallSnapshot} from '../src/commands/tree-wall.mjs';
+import {readDecisionList} from '../src/decision-reader.mjs';
 import {DecisionStore} from '../src/decisions.mjs';
 import {defaultDeps, formatReport, runIdleRoles} from '../src/idle-roles.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {operationsFlowDetail, operationsFlowIndex, operationsFlowSummaries} from '../src/operations-flow.mjs';
 import {startDigest} from '../src/secretary-resume.mjs';
 import {appendStream, createDatabase, writeStorageMarker} from '../src/storage.mjs';
+import {workCommand} from '../src/work-command.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {dashboardFixture} from './helpers/dashboard-fixture.mjs';
 import {settingsWith} from './helpers/runner-table.mjs';
@@ -53,12 +55,12 @@ function world() {
     return {report, mails, candidates: report.candidates.map(c => c.role).sort(),
       why: role => report.skipped.find(item => item.role === role)?.reason};
   };
-  const sleep = (roles, force = false) => {
+  const sleep = (roles, force = false, over = {}) => {
     const out = [];
     const deps = {...sleepDeps(home, floor), settings: () => settingsWith(), modelChoices: () => new Map([['gpt-6-sol', ['low']]]),
       stored: () => true, hierarchy: () => null, confirmIdle() {}, repoRoot: () => undefined, selfStop: {isSelf: () => false},
       lookup: ({session}) => ({conversation: ID,
-        conversationStart: startDigest(readLedger(home).findLast(e => e.kind === 'start' && e.session === session))})};
+        conversationStart: startDigest(readLedger(home).findLast(e => e.kind === 'start' && e.session === session))}), ...over};
     const {results, exitCode} = sleepRoles({home, roles, floor, force, env: {}, deps, out: l => out.push(l), err: l => out.push(l)});
     return {exitCode, out: out.join('\n'), of: role => results.find(item => item.role === role)};
   };
@@ -109,11 +111,15 @@ test('726 kadan sleep: 깨진 줄의 역할만 거절하고 다른 역할은 재
   const run = w.sleep(['작업A', '검수B']);
   assert.equal(run.exitCode, 2);
   const item = run.of('작업A');
-  assert.deepEqual([item.result, item.code, item.forceable, item.details.lines], ['refused', 'decision-unreadable', true, [2]]);
+  assert.deepEqual([item.result, item.code, item.forceable, item.details.lines], ['refused', 'decision-unreadable', false, [2]]);
   assert.match(item.message, /결정 기록 2번째 줄을 읽지 못함/);
   assert.equal(run.of('검수B').result, 'slept');
   assert.deepEqual(w.stopped, ['kadan-검수B']);
-  assert.equal(w.sleep(['작업A'], true).of('작업A').result, 'slept', '--force면 확인 못 한 채 재운다');
+  assert.match(item.message, /결정 기록을 확인한 뒤 다시 시도/);
+  assert.doesNotMatch(item.message, /--force/, '넘길 수 없는 거절에 --force를 권하지 않는다');
+  const forced = w.sleep(['작업A'], true).of('작업A');
+  assert.deepEqual([forced.result, forced.code], ['refused', 'decision-unreadable'], '--force로도 확인 못 한 채 재우지 않는다');
+  assert.deepEqual(w.stopped, ['kadan-검수B']);
 });
 
 test('726 업무 목록: 못 읽은 결정이 걸린 업무는 미지정 대신 모름이고, 상관없는 업무는 그대로다', () => {
@@ -155,4 +161,92 @@ test('726 전체 수집(tree-wall)이 결정 목록을 넘겨준 길에서도 �
   const snapshot = loadWallSnapshot();
   const summary = operationsFlowSummaries(f.home, [works.get(key)], {inputs: snapshot.operationsInputs}).get(key);
   assert.equal(summary.followup.state, 'unknown');
+});
+
+test('726 kadan sleep: 못 읽은 결정은 --force로 넘는 거절보다 앞에 오고, 다른 거절 뒤에 붙으면 줄 번호를 함께 보인다', () => {
+  const w = world();
+  w.append(brokenBy('작업A'));
+  // 대화 파일 확인 오류(--force 가능)와 겹치면 못 넘는 쪽이 앞이다.
+  const unsure = w.sleep(['작업A'], false, {stored: () => { throw new Error('확인 오류 주입'); }}).of('작업A');
+  assert.equal(unsure.code, 'decision-unreadable');
+  assert.deepEqual(unsure.also.map(item => item.code), ['wake-check-failed']);
+  const run = w.sleep(['작업A'], false, {handoverOpen: () => true}), item = run.of('작업A');
+  assert.equal(item.code, 'handover-open');
+  assert.match(run.out, /함께: decision-unreadable\(2번째 줄\)/);
+  const lines = [];
+  describeResult({...item, also: [{code: 'busy', details: {}}]}, {out: line => lines.push(line), err() {}});
+  assert.match(lines[0], /\(함께: busy\)$/, '다른 코드는 그대로다');
+});
+
+test('726 idle-roles: 역할을 모르는 결정 둘이 번갈아 깨져도 줄 번호는 오름차순이다', () => {
+  const w = world(), nameless = id => ({...good, id, requestedBy: 7});
+  for (const id of ['bad-a', 'bad-b', 'bad-a']) w.append(nameless(id));
+  assert.match(w.idle().why('작업A'), /결정 기록 2·3·4번째 줄을 읽지 못함/);
+});
+
+const FLOW_BODY = '# 검수\n\n## 읽고 시작할 것\n- /abs/AGENTS.md — 규칙\n';
+test('726 업무 목록: 병렬 실행 중 못 읽은 결정이 걸린 실행만 모름으로 보이고, 걸리지 않은 실행은 그대로다', () => {
+  const f = dashboardFixture({count: 3}), works = new WorkStore(f.home), ctx = {home: f.home, by: '감독'}, key = 'demo/work-parallel';
+  workCommand(['create', key], {title: '병렬', goal: '목표', scope: '격리', acceptance: '확인', owner: '감독', 'repo-path': f.home, board: 'demo'}, ctx);
+  const bodyFile = path.join(f.home, 'parallel-body.md');
+  fs.writeFileSync(bodyFile, FLOW_BODY);
+  const [a, b] = ['검수-가', '검수-나'].map(assign => {
+    workCommand(['execute', key], {revision: String(works.get(key).revision), phase: 'review', round: '1', title: '검수', note: '검수', assign,
+      'body-file': bodyFile}, ctx);
+    return works.get(key).executions.at(-1).key;
+  });
+  const look = () => [operationsFlowIndex(f.home).works.find(w => w.key === key).followup, operationsFlowDetail(f.home, key).followup];
+  // 목록은 업무 한 줄만, 상세는 실행별 상태까지 준다. 업무 한 줄은 두 곳이 같아야 한다.
+  const states = () => {
+    const [index, detail] = look();
+    assert.deepEqual([index.state, index.next], [detail.state, detail.next]);
+    return {state: detail.state, next: detail.next, steps: detail.executions.map(step => step.state)};
+  };
+  assert.deepEqual(states(), {state: 'parallel', next: `다음 행동 미지정: ${a} / 다음 행동 미지정: ${b}`,
+    steps: ['unspecified', 'unspecified']});
+  const row = {...f.decisions.list()[0], chat: undefined, work: undefined, requestedProfile: 'boss', question: SECRET};
+  appendStream(f.home, 'decisions/events.jsonl', {...row, id: 'bad-a', card: a});
+  assert.deepEqual(states(), {state: 'parallel', next: `후속 근거 확인 필요: ${a} / 다음 행동 미지정: ${b}`,
+    steps: ['unknown', 'unspecified']});
+  // 업무에만 걸렸거나 어디에 걸렸는지 모르면 미지정 실행 모두가 모름이다.
+  appendStream(f.home, 'decisions/events.jsonl', {...row, id: 'bad-work', card: null, chat: true, work: key});
+  assert.deepEqual(states(), {state: 'parallel', next: `후속 근거 확인 필요: ${a} / 후속 근거 확인 필요: ${b}`,
+    steps: ['unknown', 'unknown']});
+  assert.doesNotMatch(JSON.stringify(look()), new RegExp(SECRET));
+});
+
+test('726 못 읽은 결정의 연결: 주소 꼴이 아닌 칸이 섞이면 걸린 업무를 모름으로 두고, 온전한 연결은 그 업무만 본다', () => {
+  const row = {id: 'q', requestedBy: '감독', requestedProfile: 'boss'};
+  const linksOf = cells => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-skip-links-'));
+    createDatabase(home); writeStorageMarker(home, 'sqlite');
+    for (const cell of [cells].flat()) appendStream(home, 'decisions/events.jsonl', {...row, ...cell});
+    const {gaps} = readDecisionList(home, {gaps: true});
+    assert.equal(gaps.length, 1);
+    return gaps[0].links && [[...gaps[0].links.works], [...gaps[0].links.cards]];
+  };
+  for (const cells of [{card: ' '}, {card: ''}, {card: 'demo/r1', work: ['demo/hit']}, {card: 'demo/r1', work: 7}, {card: 'demo/r1', work: '  '},
+    {card: 7, work: 'demo/hit'}, {card: ' demo/r1 '}, {card: null}, {card: null, work: 'demo/hit'}, {work: 'demo/hit'}, {chat: true, card: ' ', work: 'demo/hit'},
+    {chat: true, card: null}, {}, [{card: 'demo/r1'}, {card: 'demo/r1', work: ['demo/hit']}]]) {
+    assert.equal(linksOf(cells), null, JSON.stringify(cells));
+  }
+  assert.deepEqual(linksOf({card: 'demo/r1'}), [[], ['demo/r1']]);
+  assert.deepEqual(linksOf({card: 'demo/r1', work: 'demo/hit'}), [['demo/hit'], ['demo/r1']]);
+  assert.deepEqual(linksOf({chat: true, card: null, work: 'demo/hit'}), [['demo/hit'], []]);
+  assert.deepEqual(linksOf({chat: true, card: null, work: ''}), [[], []], '업무 없이 물은 채팅 결정은 어느 업무에도 걸리지 않는다');
+  // 깨진 줄에 칸이 아예 없으면 같은 결정의 다른 줄에서 찾는다.
+  assert.deepEqual(linksOf([{card: 'demo/r1', work: 'demo/hit'}, {}]), [['demo/hit'], ['demo/r1']]);
+});
+
+test('726 대시보드: 결정이 바뀌지 않았으면 못 읽은 결정의 임자를 다시 계산하지 않고, 새 줄이 붙으면 다시 계산한다', () => {
+  const w = world();
+  w.append(brokenBy('작업A'));
+  const read = () => readDecisionList(w.home, {dashboard: true, gaps: true}).gaps, first = read();
+  assert.equal(first.length, 1);
+  assert.equal(read(), first);
+  assert.ok(Object.isFrozen(first) && Object.isFrozen(first[0]) && Object.isFrozen(first[0].lines));
+  w.append(brokenBy('검수B'));
+  assert.deepEqual(read().map(gap => [...gap.roles]), [['작업A'], ['검수B']]);
+  assert.equal(first.length, 1);
+  assert.equal('gaps' in readDecisionList(w.home, {dashboard: true}), false, '묻지 않은 호출에는 싣지 않는다');
 });

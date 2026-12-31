@@ -326,7 +326,10 @@ export function cmdStart(argv, flags, { createOnly = false, unusedOnly = false }
         asLaunch = {...asLaunch, resumedCells: resumed.cells,
           cmd: withStopHook(withInlineScreen(resumed.cmd), ledgerHome(), message => console.error(message), { roleProfile })};
       }
-      try { asSettingsCmd = launchFor(settings, roleProfile, asLaunch.settingsPreset ?? undefined)?.cmd ?? null; } catch { /* 설정 명령은 참고 칸이다 */ }
+      // --resume은 직전 시작 기록의 칸만 잇는다. 지금 활성 프리셋의 명령을 섞지 않는다.
+      if (flags.resume === undefined) {
+        try { asSettingsCmd = launchFor(settings, roleProfile, asLaunch.settingsPreset ?? undefined)?.cmd ?? null; } catch { /* 설정 명령은 참고 칸이다 */ }
+      }
     } catch (error) { die(error.message, 2); }
   }
   // 실행 모델 설정이 있으면 --cmd 없이도 역할 기본 명령을 채운다. 다른 명령은 이유를 남긴다(2026-09-23 [kyle] 승인 1단계).

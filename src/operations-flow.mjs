@@ -267,7 +267,8 @@ function followupFor(home,work,executions,context,now=stamp()){
   ??context.decisions.filter(d=>d.work===work.key||work.executions.some(c=>c.key===d.card));
  const transfers=context.transfers??[];
  const followup=workFollowup(work,executions.map(c=>({...c,resolutionOwnerAt:resolutionOwnerAt(home,c,transfers)})),
-  {automatic,decisions,error,transfers,decisionGap:workGapWarning(context.decisionGaps??[],work)});
+  {automatic,decisions,error,transfers,decisionGap:workGapWarning(context.decisionGaps??[],work),
+   stepGap:key=>workGapWarning(context.decisionGaps,work,key)});
  const identity=context.identity||taskIdentity(context.cards||[]),keys=new Set(work.executions.map(x=>x.key));
  // 목록(operationsFlowSummaries)은 문맥에서 한 번 센 표를 더한다. 표가 없는 문맥(상세·시험)은 예전처럼 직접 거른다.
  const linkedWatchCalls=context.watchCallsByKey?[...keys].reduce((n,key)=>n+(context.watchCallsByKey.get(key)??0),0)

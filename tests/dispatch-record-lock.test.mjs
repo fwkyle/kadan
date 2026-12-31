@@ -10,8 +10,10 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {CardStore} from '../src/card-store.mjs';
-import {readLedger} from '../src/ledger.mjs';
-import {openDatabase} from '../src/storage.mjs';
+import {guardedSend} from '../src/cli-guarded-send.mjs';
+import {appendLedger, readLedger} from '../src/ledger.mjs';
+import {BRIEF_RECORD_RETRIES} from '../src/start-brief.mjs';
+import {createDatabase, openDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {workCommand} from '../src/work-command.mjs';
 
@@ -152,3 +154,43 @@ test('429: 배정 기록에 --dispatch를 함께 요청했는지가 남고, 그 
     rallyRound: '1', rallyStep: 'fix'}, {revision: 1, by: '감독', note: '배정', manual: true});
   assert.equal('dispatchRequested' in cards.get(key), false);
 });
+
+// 잠금이 풀리기를 기다리는 동안 카드가 바뀌면 화면에 넣기 직전에 발령 조건을 다시 본다. 화면은 가짜 바닥, 잠금은 실제 SQLite다.
+for (const [name, change, refused] of [
+  ['취소', {status: 'cancelled'}, /중앙 카드 발령 불가.*cancelled/],
+  ['보류', {status: 'hold'}, /중앙 카드 발령 불가.*hold/],
+  ['담당 변경', {role: 'other-worker'}, /중앙 카드 발령 불가.*other-worker/],
+  ['메모만 추가', {}, null],
+]) {
+  test(`429: 보내기 전 잠금을 기다리는 사이 카드가 바뀌면(${name}) ${refused ? '화면에 넣지 않는다' : '그대로 한 번 보낸다'}`, t => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-dispatch-wait-')), before = process.env.KADAN_BUSY_TIMEOUT_MS;
+    process.env.KADAN_BUSY_TIMEOUT_MS = '20';
+    t.after(() => { if (before === undefined) delete process.env.KADAN_BUSY_TIMEOUT_MS; else process.env.KADAN_BUSY_TIMEOUT_MS = before; });
+    createDatabase(home); writeStorageMarker(home, 'sqlite');
+    const session = `kadan-${ROLE}`, screens = [];
+    appendLedger({kind: 'start', role: ROLE, session, floor: 'tmux', panePid: '42', by: '감독', roleProfile: 'worker', cwd: home,
+      cmd: 'codex -p lite --model worker-model -c model_reasoning_effort="high"'}, home);
+    const cards = new CardStore(home);
+    const {key} = cards.create({repo: 'repo-a', id: 'exec-wait', repoPath: home, body: '# 구현\n\n## 읽고 시작할 것\n- /abs/AGENTS.md — 규칙\n'});
+    cards.update(key, {status: 'assigned', scope: '격리', board: 'repo-a', role: ROLE, rallyId: 'r', rallyTitle: '구현', rallyRound: '1',
+      rallyStep: 'implementation'}, {revision: 1, by: '감독', note: '배정', manual: true});
+    let holder = openDatabase(home);
+    const release = () => { holder?.exec('ROLLBACK'); holder?.close(); holder = null; };
+    holder.exec('BEGIN IMMEDIATE');
+    const floor = {name: 'tmux', alive: () => true, pid: () => '42', read: () => '›',
+      send: (_session, message) => { screens.push(message); return {keyDelivery: 'sent', inputAcceptance: 'unconfirmed'}; }};
+    const send = () => guardedSend({floor, session, home, role: ROLE, taskId: key, message: ORDER, roleProfile: 'worker', recordedPid: '42',
+      env: {KADAN_ROLE: '감독', KADAN_HOME: home}, recordRetries: BRIEF_RECORD_RETRIES, recordRetrySleep: () => {
+        if (!holder) return;
+        release();
+        cards.update(key, change, {revision: 2, by: '감독', note: '기다리는 사이 변경', manual: true});
+      }});
+    try {
+      if (refused) assert.throws(send, error => error.delivery === 'not-sent' && refused.test(error.message));
+      else send();
+    } finally { release(); }
+    assert.equal(cards.get(key).revision, 3, '기다리는 사이에 실제로 바뀌었다');
+    assert.equal(screens.length, refused ? 0 : 1);
+    assert.equal(readLedger(home).filter(e => e.kind === 'send').length, refused ? 0 : 1);
+  });
+}
