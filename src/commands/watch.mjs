@@ -76,14 +76,24 @@ export function assertNoChoiceDialog(selectedFloor, session) {
   if (choiceDialog(screen)) hold("KADAN_CHOICE_DIALOG", "전송 보류: 받는 창이 사람 선택 창에 멈춰 있다 — 감시기는 이 창에 글·키를 넣지 않는다. 사람이 창에서 고르거나 닫으면 다시 보낸다");
 }
 
+// 복사 모드 조회가 됐고 복사 모드가 아니면 앞선 해제 실패는 지난 일이다. seen: 강제 없이 본 보류 사유(없으면 null).
+const forgetCopyMode=(tracker,role,seen)=>{
+  if (!['KADAN_PANE_IN_MODE','KADAN_PANE_MODE_UNKNOWN'].includes(seen?.code)) tracker.copyModeLeft(role);
+};
+
 // 입력 보호로 밀린 횟수는 tracker가 받는 창 단위로 센다. 5번 연속이면 guardFor가 입력 보호를 뺀다(슈퍼감독 창은 30초만 본다).
 function guardedWatchSend(tracker,args,role,guard) {
   const {send,...rest}=args;
   try {
     assertNoChoiceDialog(rest.floor,rest.session);
     // 이미 해제해 봤지만 안 풀린 복사 모드면 또 해제하지 않는다(같은 순회의 다른 알림, 사유가 바뀌어 다시 보내는 보고).
-    const mode=tracker?.copyModeStuck(role)?rest.floor.notificationHold?.(rest.session,guard):null;
-    if (mode?.code==='KADAN_PANE_IN_MODE') throw Object.assign(new Error(mode.message),{code:mode.code,delivery:'not-sent'});
+    if (tracker?.copyModeStuck(role)) {
+      const seen=rest.floor.notificationHold?.(rest.session,guard);
+      if (seen?.code==='KADAN_PANE_IN_MODE') {
+        throw Object.assign(new Error(seen.message),{code:seen.code,delivery:'not-sent'});
+      }
+      forgetCopyMode(tracker,role,seen);
+    }
     const receipt=send({...rest,notificationGuard:tracker?tracker.guardFor(role,guard):guard});
     tracker?.delivered(role,receipt);
     return receipt;
@@ -200,8 +210,7 @@ export function watchWindowHold(role,options={}) {
   // 또 보면 일하는 중이라는 이유로 화면 안정 기록이 지워져 전달이 끝없이 밀린다. tmux는 복사 모드 확인이 빠져 더 본다.
   if (selectedFloor.name!=='tmux'&&forcedIdleMsFor(humanIdleMs)!==null) return null;
   const stuck=selectedFloor.notificationHold?.(session,{humanIdleMs});
-  // 복사 모드 조회가 됐고 복사 모드가 아니면 앞선 해제 실패는 지난 일이다.
-  if (!['KADAN_PANE_IN_MODE','KADAN_PANE_MODE_UNKNOWN'].includes(stuck?.code)) tracker.copyModeLeft(role);
+  forgetCopyMode(tracker,role,stuck);
   if (!stuck||forceFrees(selectedFloor,stuck,tracker.copyModeStuck(role))
     ||!isNotificationHold({...stuck,delivery:'not-sent'})) return held;
   tracker.heldIfGuard(role,{...stuck,delivery:'not-sent'});

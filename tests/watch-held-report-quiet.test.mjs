@@ -376,7 +376,11 @@ test('794 창 확인 없이 바로 보내는 다른 경보도 안 풀린 복사 
   const held = e => e.code === 'KADAN_PANE_IN_MODE' && e.delivery === 'not-sent';
   for (let n = 0; n < 3; n++) assert.throws(() => f.reports.send('boss', '새 경보'), held);
   assert.deepEqual([f.cancels, f.pastes], [1, 0]);
-  f.mode = '0';
+  // 풀린 것을 봤으면 그 전송이 다른 이유로 실패해도 기억을 지운다.
+  Object.assign(f, {mode: '0', panes: '9|0'});
+  assert.throws(() => f.reports.send('boss', '새 경보'));
+  assert.equal(f.tracker.copyModeStuck('boss'), false);
+  f.panes = '3|0';
   f.reports.send('boss', '새 경보');
   assert.deepEqual([f.cancels, f.pastes], [1, 1]);
 });
