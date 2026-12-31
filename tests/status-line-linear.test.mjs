@@ -141,8 +141,14 @@ const elapsed = (run, times) => {
   const {user, system} = process.threadCpuUsage(started);
   return (user + system) / 1000;
 };
+// 같은 횟수로 ROUNDS번 재서 모두 BATCH_MS 이상일 때만 정한다. 한 번만 재면 첫 호출의 컴파일 비용이 8ms를 넘을 때 1번으로
+// 정해지고, CPU 시간이 1ms 눈금인 우분투 CI에서는 그 뒤가 전부 0.0ms였다(PR #767). 모자란 값이 하나 나오면 바로 두 배로 간다.
 function timesOf(run) {
-  for (let times = 1; ; times *= 2) if (elapsed(run, times) >= BATCH_MS) return times;
+  for (let times = 1; ; times *= 2) {
+    let enough = 0;
+    while (enough < ROUNDS && elapsed(run, times) >= BATCH_MS) enough++;
+    if (enough === ROUNDS) return times;
+  }
 }
 function growthOf(run, short, long) {
   const times = timesOf(() => run(short));
