@@ -242,7 +242,7 @@ test('인계는 선임을 끄기 직전 같은 조회를 부르고 stop 사건�
   for (const alive of [true, false]) {
     const order = [], records = [];
     let up = alive;
-    const handover = new Handover({home: ledgerHome(),
+    const handover = new Handover({readTable: () => new Map([[process.pid, {ppid: 1}]]), home: ledgerHome(),
       floor: {alive: name => name === 'kadan-new' || up, pid: name => name === 'kadan-new' ? '200' : '100',
         stop: () => { order.push('stop'); up = false; }},
       readEntries: () => [], record: entry => records.push(entry), start() {}, send() {},

@@ -55,7 +55,7 @@ function fixture(options = {}) {
   const env = { KADAN_ROLE: '비서' };
   let clock = Date.parse('2026-11-24T00:00:00Z');
   const f = { home, hierarchy, context, toCwd, rows, live, liveBefore: [...live], sends, stops, starts, closed, notifications, from, to };
-  const h = new Handover({ home, env, readEntries: () => rows, record: e => rows.push(e), now: () => clock,
+  const h = new Handover({readTable: () => new Map([[process.pid, {ppid: 1}]]),  home, env, readEntries: () => rows, record: e => rows.push(e), now: () => clock,
     sleep: ms => { clock += ms; f.onSleep?.(); }, watchAlive: () => true,
     floor: { name: options.floor ?? 'tmux', alive: s => live.has(s), pid: s => live.get(s), stop: s => { stops.push(s); live.delete(s); } },
     start: (...args) => { starts.push(args); throw new Error('시험: --existing 인계가 후임을 띄우려 했다'); },

@@ -12,6 +12,8 @@ import {inspectDispatchRunnerGuard} from '../src/dispatch-runner-guard.mjs';
 import {inspectCardSendIdentity, commandWords} from '../src/ai-identity.mjs';
 import {adoptCommand} from '../src/adopt.mjs';
 import {TABLE, settingsWith} from './helpers/runner-table.mjs';
+import {workCommand} from '../src/work-command.mjs';
+import {makeCard, workFields} from './helpers/preset-pin-rig.mjs';
 
 const ID = '0197aaaa-1111-4222-8333-444455556666';
 const OLD = 'claude --model claude-haiku-5-5 --effort low --dangerously-skip-permissions';
@@ -774,4 +776,22 @@ test('KDN-TODO-497 --model-from-settings: 맡은 열린 업무의 고정 프리�
   // 감독은 지금 그대로 기본 프리셋이다(업무를 읽지도 않는다).
   for (const items of [[work('own', 'A', {role: 'x', owner: 'w'})], 'broken'])
     assert.deepEqual(pick(go(items, {profile: 'conductor'})), [null, 'claude-sonnet-5-5', 'B']);
+});
+test('KDN-TODO-497 실제 업무·카드 저장소: 맡은 업무의 프리셋으로 다시 뜬 세션은 그 업무의 발령 검사를 통과한다', () => {
+  const settings = registered(settingsOf(), {runner: 'claude', model: 'claude-opus-5-5', effort: 'high'});
+  settings.presets.A = {roles: {worker: {runner: 'claude', model: 'claude-opus-5-5', effort: 'high'}}};
+  const go = pinned => {
+    const f = fixture(), repo = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-restart-model-repo-'));
+    fs.writeFileSync(path.join(f.home, 'runner-settings.json'), JSON.stringify(settings));
+    if (pinned) {
+      workCommand(['create', 'pin/w'], {...workFields(repo), preset: 'A'}, {home: f.home, by: 'boss'});
+      makeCard(f.home, repo, 'c1', 'w', 'implementation', 'pin/w');
+    }
+    f.run(OPTION, settings);
+    return inspectDispatchRunnerGuard({home: f.home, role: f.role, session: f.session, profile: 'worker', phaseProfile: 'worker',
+      identity: inspectCardSendIdentity({entries: f.entries, session: f.session, currentPid: '200'}),
+      readSettingsFn: () => settings, workPreset: 'A', hasWork: true});
+  };
+  assert.equal(go(false).code, 'runner-or-model', '대조군: 업무를 모르면 기본 프리셋으로 떠서 그 업무의 발령이 거절된다');
+  assert.equal(go(true).result, 'pass');
 });

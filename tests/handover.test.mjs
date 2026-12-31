@@ -31,7 +31,7 @@ function fixture(options={}) {
  const live=new Map([[`kadan-${from}`,10],['kadan-p-작업자',20]]);
  const sends=[],stops=[],sleeps=[];const env={KADAN_ROLE:'비서'};
  const f={home,hierarchy,statePath,context,rows,live,sends,stops,sleeps,env,from,to};
- const h=new Handover({home,env,readEntries:()=>rows,record:e=>rows.push(e),sleep:ms=>sleeps.push(ms),
+ const h=new Handover({readTable: () => new Map([[process.pid, {ppid: 1}]]), home,env,readEntries:()=>rows,record:e=>rows.push(e),sleep:ms=>sleeps.push(ms),
   watchAlive:pid=>{f.onWatchAlive?.();return pid!==DEAD_WATCH},
   floor:{name:'tmux',alive:s=>live.has(s),pid:s=>live.get(s),stop:s=>{stops.push(s);if(!options.stopFails)live.delete(s)}},
   start:(role,cmd,cwd)=>{

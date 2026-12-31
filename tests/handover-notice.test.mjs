@@ -49,7 +49,7 @@ function fixture({existing = false} = {}) {
       if (error) throw error;
       f.delivered.push({role, message}); f.onStep(`전송 ${role}`);
     }};
-  const h = new Handover({home, floor, env, readEntries: () => readLedger(home), sleep: () => {},
+  const h = new Handover({readTable: () => new Map([[process.pid, {ppid: 1}]]), home, floor, env, readEntries: () => readLedger(home), sleep: () => {},
     watchAlive: () => true,
     record: entry => {
       appendLedger({...entry, by: resolveLedgerBy({env: h.env})}, home);

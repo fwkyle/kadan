@@ -224,7 +224,7 @@ function handoverWorld(profile = 'super') {
   fs.writeFileSync(hierarchy, JSON.stringify({[OLD]: '@user', 'qa-작업자': OLD}));
   fs.writeFileSync(context, '기준');
   const rows = [start(OLD, home, {panePid: 10, roleProfile: profile, cmd: 'codex'})], live = new Map([[SESSION, 10]]), stops = [], env = {};
-  const h = new Handover({home, env, readEntries: () => rows, record: e => rows.push(e), sleep: () => {}, watchAlive: () => true, send: () => {},
+  const h = new Handover({readTable: () => new Map([[process.pid, {ppid: 1}]]), home, env, readEntries: () => rows, record: e => rows.push(e), sleep: () => {}, watchAlive: () => true, send: () => {},
     floor: {name: 'tmux', alive: s => live.has(s), pid: s => live.get(s), stop: s => { stops.push(s); live.delete(s); }},
     start: (role, cmd, cwd) => { live.set(`kadan-${role}`, 30); rows.push({kind: 'start', role, session: `kadan-${role}`, panePid: 30, cmd, cwd}); }});
   const begin = (from, to) => h.begin(from, {to, hierarchy, context, atBoundary: true});

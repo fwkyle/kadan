@@ -330,7 +330,7 @@ function secretaryFixture() {
   const calls = [];
   const floor = {name: 'tmux', alive: () => Boolean(pane), pid: () => pane?.pid,
     stop: () => { calls.push('stop'); pane = null; }, create: o => { calls.push(o); pane = {pid: '30'}; return {panePid: '30'}; }};
-  const deps = {read: () => entries, record: e => entries.push(e), findTranscript: () => transcript, pendingCards: () => [],
+  const deps = {readTable: () => new Map([[process.pid, {ppid: 1}]]), read: () => entries, record: e => entries.push(e), findTranscript: () => transcript, pendingCards: () => [],
     closeWindow: () => ({}), openWindow: () => ({method: 'manual'}), beforeStop: () => {}};
   return {home, entries, floor, deps, calls, setPane: v => { pane = v; }};
 }

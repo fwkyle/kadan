@@ -46,7 +46,7 @@ function fixture({startFails = false, from = null} = {}) {
   const floor = {name: 'tmux', alive: s => live.has(s), pid: s => String(live.get(s)),
     stop: s => { if (!f.stopFails) live.delete(s); },
     send: (s, message) => { const error = f.fail(message); if (error) throw error; f.delivered.push({session: s, message}); }};
-  const h = new Handover({home, floor, env: {KADAN_ROLE: '비서', KADAN_HOME: home}, readEntries: () => rows, record,
+  const h = new Handover({readTable: () => new Map([[process.pid, {ppid: 1}]]), home, floor, env: {KADAN_ROLE: '비서', KADAN_HOME: home}, readEntries: () => rows, record,
     sleep: () => {}, watchAlive: () => true,
     start: role => {
       if (f.startFails) throw new Error('후임 시작 실패');
