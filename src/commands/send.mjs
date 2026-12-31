@@ -30,7 +30,7 @@ import { pendingCardsFor } from "../cli-start-support.mjs";
 import { sleepStop } from "../lifecycle-tail.mjs";
 import { readActiveHierarchy } from "../hierarchy-register.mjs";
 import { isPeerSuperMail } from "../peer-mail.mjs";
-import { humanIdleMsFor, isStorableMailHold } from "../notification-guard.mjs";
+import { humanIdleMsFor, isStorableMailHold, ROLE_LOCK_BUSY } from "../notification-guard.mjs";
 import {sessionOwner} from '../session-ownership.mjs';
 import {mailFailureExitCode} from '../mail-delivery-exit.mjs';
 import {printConductorLoadHint} from '../conductor-load-hint.mjs';
@@ -275,7 +275,11 @@ function deliverMessage(argv, flags, command) {
         ...(peer ? {notificationGuard:{humanIdleMs:humanIdleMsFor(lastStartFor(session,entries))}} : {}),
       });
     } catch (error) {
-      try { snapshot.refresh(); hintEntries = snapshot.entries; } catch { /* 안내는 선택이다 */ }
+      try {
+        // 잠금을 못 얻은 전송은 원장을 다시 보기 전에 멈췄다. 기다리는 동안 잠든 기록을 여기서 본다(다른 실패는 전송이 이미 다시 봤다).
+        if (error.code === ROLE_LOCK_BUSY) snapshot.refresh();
+        hintEntries = snapshot.entries;
+      } catch { /* 안내는 선택이다 */ }
       // 전달이 확인된 실패('sent': 기록만 실패)가 아니면 방금 쓴 차례를 되돌린다(best-effort).
       if (turnClaim && error.delivery !== 'sent') { revertTurnReturn(ledgerHome(), turnClaim); turnClaim = null; }
       // 붙여넣기 전에 멈춘 실패(입력 보호 보류·세션 없음·PID 변경)는 보관으로 돌린다(종료 0).
