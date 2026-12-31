@@ -219,12 +219,13 @@ function assertModelName(model) {
   if (!isArgvSafeModel(model))
     throw new Error(`모델 이름은 \`-\`로 시작할 수 없다(실행 명령에서 옵션으로 읽힌다): ${JSON.stringify(model)}`);
 }
-// 목록에서 빼기만 하는 저장인가: 지금 목록보다 짧고 새 항목이 없다. 그때는 남는 옛 이름을 다시 따지지 않는다.
-// 따지면 옛 이름이 둘 이상일 때 하나씩 뺄 수 없다.
+// 목록에서 빼기만 하는 저장인가: 지금 목록보다 짧고, 남은 항목이 모두 지금 목록에 같은 순서로 있다.
+// 그때는 남는 옛 이름을 다시 따지지 않는다. 따지면 옛 이름이 둘 이상일 때 하나씩 뺄 수 없다.
 function onlyRemoves(before, list) {
   const key = item => JSON.stringify([item?.runner, item?.model, item?.effort || null]);
-  const kept = new Set([].concat(before).map(key));
-  return list.length < before.length && list.every(item => kept.has(key(item)));
+  let kept = 0;
+  for (const item of [].concat(before)) if (kept < list.length && key(item) === key(list[kept])) kept++;
+  return list.length < before.length && kept === list.length;
 }
 export function assertSeniorModel({runner, model}) {
   if (runner === SENIOR_SCRIPT_RUNNER || isArgvSafeModel(model)) return;

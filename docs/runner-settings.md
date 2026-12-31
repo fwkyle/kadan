@@ -246,6 +246,7 @@ kadan start <역할> --profile worker --difficulty hard --fallback 1 --reason <�
 - 모델 이름은 `-`로 시작할 수 없고 빈칸을 넣을 수 없다. 역할 값·대체 후보·추가 검수자·즐겨찾기·실행기 모델 목록·가져오기·프리셋 복사가
   저장할 때 모두 거절한다(실행 명령에서 옵션으로 읽히기 때문이다). 이미 저장된 값은 그대로 읽히고, 지우거나 차단을 풀 수 있다.
   대체 후보·추가 검수자·즐겨찾기에 그런 이름이 여럿 남아 있으면 하나씩 뺄 수 있다. 다 빼기 전에는 새 항목을 넣거나 순서를 바꿀 수 없다.
+  프리셋·기계 공통을 한 벌로 저장할 때(화면의 편집 표·가져오기)는 하나씩 뺄 수 없으니, 그 한 벌에 든 옛 이름을 한 번에 모두 빼거나 바꾼다.
 - `start`의 start 기록에는 `launchSource`(`settings`/`override`/`fallback`), `settingsRevision`을 남긴다. `override`면 `overrideReason`과 그때의 설정 명령(`settingsCmd`)도 남긴다. `fallback`이면 `fallbackIndex`·`fallbackReason`·`settingsPreset`과 1순위 명령(`settingsCmd`, 있으면)을 남긴다.
 - 설정 파일이 없으면 `start`는 예전처럼 `--cmd`가 필요하다. 인계 후임 생성은 선임 명령을 이유("인계: 선임 실행 명령 유지")와 함께 그대로 쓴다.
 - `work auto-configure`는 작업자·검수자 세션을 실제로 띄운 모델의 계열이 같으면 거부한다.

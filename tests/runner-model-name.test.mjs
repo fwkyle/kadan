@@ -151,6 +151,11 @@ test('목록에 옛 이름이 둘 이상 남아도 하나씩 뺄 수 있고, 새
     set([]);
     assert.deepEqual(read(readSettings(home)), [], label);
     refused(home, () => set([p]), `${label}: 뺀 이름을 다시 넣기`);
+    // 빼면서 순서까지 바꾸면 옛 이름이 바른 후보 앞으로 올라간다. 남은 항목의 순서가 그대로일 때만 빼기로 본다.
+    const mixed = makeHome({edit: settings => put(settings, [good, item('other'), print])});
+    refused(mixed, () => save(mixed, {items: [print, good], ...meta(mixed)}), `${label}: 빼면서 순서 바꾸기`);
+    save(mixed, {items: [good, print], ...meta(mixed)});
+    assert.deepEqual(read(readSettings(mixed)), [good, print], label);
   }
 });
 
