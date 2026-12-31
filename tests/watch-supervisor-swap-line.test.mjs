@@ -374,3 +374,24 @@ test('KDN-TODO-096 swap→restart: 인계로 이어받은 고정 프리셋은 �
   assert.match(conductorLine([...swapped, stop('b'), start('b', SONNET, mark)], s, 'b'), active, '새로 뜬 같은 이름');
   assert.match(conductorLine([...swapped, stop('b'), {...again, modelFromSettings: true}], s, 'b'), active, '활성 프리셋 값으로 바꾼 재시작');
 });
+
+test('KDN-TODO-1174 다시 연 감독·복원된 감독도 인계로 이어받은 고정 프리셋을 잇고, 설정값으로 바꾼 세대는 잇지 않는다', () => {
+  const s = {...settings(), presets: {main: {roles: {conductor: OPUS}, fallback: {conductor: [DEEP]}},
+    B: {roles: {conductor: OPUS}, fallback: {conductor: [SONNET, GPT2]}}}};
+  const mark = {roleProfile: 'conductor'}, stop = {kind: 'stop', role: 'b', session: 'kadan-b'};
+  const first = start('b', SONNET, mark);
+  const swapped = [start('a', OPUS, {...mark, presetSource: 'preset', settingsPreset: 'B'}), first,
+    {kind: 'handover', phase: 'complete', from: 'a', to: 'b'}];
+  const digest = startDigest(first);
+  const pinnedB = /^대체 후보 2번 있음 .*codex --model gpt-6-astra/u, active = /^대체 후보 1번 있음 .*omo --model/u;
+  for (const [name, link] of Object.entries({reopenOf: {reopenOf: digest},
+    restoredFrom: {restoredFrom: 'tab-1', recoverySource: digest},
+    '탭 없이 복원': {recoverySource: digest}})) {
+    const again = start('b', SONNET, {...mark, ...link});
+    assert.match(conductorLine([...swapped, stop, again], s, 'b'), pinnedB, name);
+    const restarted = start('b', SONNET, {...mark, restartOf: startDigest(again)});
+    assert.match(conductorLine([...swapped, stop, again, stop, restarted], s, 'b'), pinnedB, `${name} 뒤 재시작`);
+    assert.match(conductorLine([...swapped, stop, {...again, modelFromSettings: true}], s, 'b'), active, `${name} 설정값`);
+  }
+  assert.match(conductorLine([...swapped, stop, start('b', SONNET, mark)], s, 'b'), active, '새로 뜬 같은 이름');
+});

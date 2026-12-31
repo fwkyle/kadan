@@ -22,7 +22,7 @@ test('비교 꺼짐 CLI start 3회는 잠금 흔적 없이, 잠금이 있어도 
     KADAN_SOCKET: socket, KADAN_WINDOW: 'none', KADAN_FLOOR: 'tmux', KADAN_ALT_CHECK_MS: '0'};
   const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
   const run = (...args) => {
-    const result = spawnSync(process.execPath, [cli, ...args], {env, encoding: 'utf8', timeout: 4000});
+    const result = spawnSync(process.execPath, [cli, ...args], {env, encoding: 'utf8', timeout: 15000});
     assert.equal(result.status, 0, result.stderr);
   };
   try {

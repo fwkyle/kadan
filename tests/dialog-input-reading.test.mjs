@@ -154,6 +154,41 @@ test('552 잘린 앞 블록의 닫는 줄 뒤에 아직 열린 블록 안의 창
   }
 });
 
+// ---- KDN-TODO-1176: 울타리 줄이 짝수여도 짝을 맞추면 아직 열린 블록 ----
+const STILL_OPEN = {
+  '닫힌 js 뒤 열린 네 개짜리 md': ['```js', '본문', '```', '', '````md', '```', ''],
+  '닫힌 js 뒤 열린 물결 md': ['```js', '본문', '```', '', '~~~md', '```', ''],
+  '맨 울타리 뒤 열린 네 개짜리': ['```', '본문', '```', '', '````', '```', ''],
+  '잘린 닫는 줄 뒤 열린 md 안의 블록': ['```', '', '````md', '```js', '```', ''],
+};
+const CLOSED = {
+  '블록 없음': [], 'js': ['```js', '본문', '```', ''], '네 개짜리 md': ['````md', '본문', '````', ''],
+  '물결 md': ['~~~md', '본문', '~~~', ''],
+  '맨 울타리': ['```', '본문', '```', ''], '블록 둘': ['```js', '본문', '```', '', '````md', '본문', '````', ''],
+  '네 개짜리 안의 온전한 블록': ['````md', '```js', '본문', '```', '````', ''],
+};
+test('1176 짝을 맞추면 아직 열린 블록 안의 창 인용은 알리기만 하고 읽기·조회·키가 모두 0이다', async () => {
+  for (const [name, lines] of Object.entries(STILL_OPEN)) {
+    assert.equal(accountSwitchDialog(under(lines, S.accountDialog())).strict, false, name);
+    for (const confirm of [S.copyConfirm(), S.rememberConfirm()])
+      assert.equal(accountCopyConfirm(under(lines, confirm)).strict, false, name);
+    for (const dialog of [S.accountDialog({marked: 2}), S.copyConfirm(), S.rememberConfirm(), titleOnly]) {
+      const screen = under(lines, dialog);
+      assert.deepEqual([choiceDialog(screen).kind, choiceDialog(screen).fenceUnsure], ['account', true], name);
+      assert.deepEqual(await observeThenReread(screen, S.accountDialog({marked: 2})),
+        {keys: [], records: [], reads: 0, lookups: 0, reasons: ['fence-unsure', 'fence-unsure']}, name);
+    }
+  }
+});
+test('1176 위의 블록이 정상으로 닫힌 진짜 계정 창은 전처럼 자동으로 고른다', async () => {
+  for (const [name, lines] of Object.entries(CLOSED)) {
+    const screen = under(lines, S.accountDialog({marked: 2}));
+    assert.deepEqual([accountSwitchDialog(screen).strict, choiceDialog(screen).fenceUnsure], [true, undefined], name);
+    const seen = await observeThenReread(screen, screen);
+    assert.deepEqual([seen.keys, seen.records], [['Enter', 'Enter'], ['attempt', 'accepted']], name);
+  }
+});
+
 test('552 아직 닫히지 않은 블록 안의 창 인용은 여전히 창이 아니다', () => {
   for (const lines of [['⏺ 예시입니다:', '', '````md', '```', '본문', '```'], ['⏺ 예시입니다:', '', '~~~md', '```'].concat('본문', '```'),
     ['⏺ 예시입니다:', '', '```text']]) {

@@ -863,7 +863,17 @@ function checkNotificationPane(session, guard, run) {
 // 붙여넣지 않고 알림 보류 사유만 돌려준다. 감시기가 예약 기록 전에 확인해 순회마다 기록이 쌓이지 않게 한다.
 export function notificationHold(session, guard, {run = tmuxOut} = {}) {
   // 강제 차례는 복사 모드를 해제하고 넣으므로 복사 모드 때문에 미리 밀지 않는다. 사람 입력 확인은 그대로 한다.
-  try { if (guard.force !== true) checkPaneMode(session, run); checkNotificationPane(session, guard, run); return null; }
+  // guard.release(강제 차례만): 해제가 되는지까지 본다. 안 되면 예약을 쓰기 전에 보류로 답해 순회마다 기록이 쌓이지 않는다(KDN-TODO-794).
+  // 사람 입력 확인 뒤에만, 그리고 창이 기록된 세대(guard.expectedPid)일 때만 건드린다. 다른 세대면 실제 전송의 PID 확인이 답한다.
+  try {
+    if (guard.force !== true) checkPaneMode(session, run);
+    checkNotificationPane(session, guard, run);
+    if (guard.force === true && guard.release === true) {
+      const pane = String(run(["display-message", "-p", "-t", `=${session}:`, "#{pane_pid}|#{pane_dead}"])).trim();
+      if (pane === `${guard.expectedPid}|0`) checkPaneMode(session, run, {release: true});
+    }
+    return null;
+  }
   catch (error) { return {code: error.code ?? "KADAN_NOTIFY_CHECK_FAILED", message: error.message}; }
 }
 
@@ -1065,7 +1075,8 @@ export function sendTmux(session, text, {run = tmuxOut, spawn = spawnSync, pid =
     if (notificationGuard?.force === true && !cardIdentity) {
       // 사람 입력으로 밀릴 차례면 복사 모드를 건드리기 전에 먼저 멈춘다.
       checkSendPane();
-      released = checkPaneMode(session, run, {release: true});
+      // 사전 확인(notificationHold)이 방금 해제했으면 그것도 해제하고 넣은 것이다.
+      released = checkPaneMode(session, run, {release: true}) === true || notificationGuard.copyModeReleased === true;
     } else checkMode();
     checkSendPane();
     run(["load-buffer", "-b", buffer, "-"], text);

@@ -1,6 +1,13 @@
 import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {appendLedger} from '../src/ledger.mjs';
+import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
+import {watchLedgerHandle} from '../src/watch-ledger-handle.mjs';
+import {createDatabase,writeStorageMarker} from '../src/storage.mjs';
 import {RateLimitRetry,terminal429} from '../src/watch-rate-limit.mjs';
 const failure='■ exceeded retry limit, last status: 429 Too Many Requests';
 const screen=n=>`${Array(n).fill(failure).join('\n')}\n\n›\n kimi/k3[1m] max`;
@@ -333,4 +340,85 @@ test('감시기: 읽지 못한 Retry-After 경보 뒤 같은 세대에 실제 �
  assert.ok(limits[0].includes(UNREAD));assert.ok(!limits[0].includes('kadan start'));assert.ok(!limits[0].includes('대체 후보'));
  assert.match(limits[1],/명시 한도.*대체 후보 1번 있음.*kadan start/su);
  assert.equal(resumes.length,0);
+});
+
+// ---- KDN-TODO-1171: 예약 중 오류 줄이 접혀 지문이 바뀐 뒤 새 지시가 온 화면 ----
+const OLD_429=`${failure}\n\n${REPLY}\n\n`;
+const FLAT=`${OLD_429}${failure}\n\n›`;
+const FOLD=`${OLD_429}■ exceeded retry limit, last status:\n  429 Too Many Requests\n\n›`;
+const NARROW=`${OLD_429}■ exceeded retry limit,\n  last status: 429 Too\n  Many Requests\n\n›`;
+const BUSY='• Working (3s • esc to interrupt)\n›';
+// frames: [초, 화면]. 10초마다 순회한다. sendAt: 새 지시가 들어온 초.
+function play1171(frames,sendAt,until=200) {
+ const f=fixture();
+ for(let sec=0;sec<=until;sec+=10) {
+  if(sendAt>sec-10&&sendAt<=sec)
+   f.entries.push({kind:'send',role:'worker',by:'boss',t:new Date(sendAt*1000).toISOString()});
+  f.seen.screen=frames.findLast(([at])=>at<=sec)[1];f.setTime(sec*1000);f.tick();
+ }
+ return f.sent.length;
+}
+test('1171 예약 중 오류 줄이 접힌 뒤 새 지시가 오면 지난 429를 다시 재개하지 않는다',()=>{
+ for(const [name,frames,sendAt] of [
+  ['접힘 → 지시',[[0,'›'],[10,FLAT],[20,FOLD]],25],['지시 → 접힘',[[0,'›'],[10,FLAT],[20,FOLD]],15],
+  ['접힘 → 지시 → 더 접힘',[[0,'›'],[10,FLAT],[20,FOLD],[30,NARROW]],25],['펴짐 → 지시',[[0,'›'],[10,FOLD],[20,FLAT]],25],
+  ['작업 중 → 지시 → 접힘',[[0,'›'],[10,FLAT],[20,BUSY],[30,FOLD]],25],
+  ['지시 → 작업 중 → 접힘',[[0,'›'],[10,FLAT],[20,BUSY],[30,FOLD]],15],
+  ['새 429가 한 순회 보였다 사라지고 옛 429만 남음',
+   [[0,FOLD],[10,'›'],[20,FLAT],[30,FLAT.replace(/›$/u,`${failure}\n\n›`)],[40,FLAT]],5],
+ ]) assert.equal(play1171(frames,sendAt),0,name);
+});
+test('1171 새 지시가 없거나 새 지시 뒤에 정말 새 429가 나면 전처럼 한 번 재개한다',()=>{
+ assert.equal(play1171([[0,'›'],[10,FLAT]],null),1,'접힘 없음');
+ assert.equal(play1171([[0,'›'],[10,FLAT],[20,FOLD]],null),1,'새 지시 없음');
+ const again=FOLD.replace(/›$/u,`${failure}\n\n›`);
+ assert.equal(play1171([[0,'›'],[10,FLAT],[20,again]],15),1,'지시 뒤 새 429');
+ assert.equal(play1171([[0,'›'],[10,FLAT],[20,FOLD],[40,again]],25),1,'접힘·지시 뒤 새 429');
+});
+// 운영 감시기와 같은 읽기: sqlite 원장 → 수집 손잡이의 접힌 상태(retry). 순회마다 새로 읽고 주소를 해석한다.
+function playHandle(frames,sendAt,solo) {
+ const home=fs.mkdtempSync(path.join(os.tmpdir(),'kadan-1171-'));
+ createDatabase(home);writeStorageMarker(home,'sqlite');
+ const role=solo?'memo':'worker',session=`kadan-${role}`,iso=ms=>new Date(ms).toISOString();
+ const cards=solo?[]:[{id:'t1',key:'r/t1',role,status:'assigned',workType:'execution'}];
+ const tasks=solo?[]:[{role,taskId:'t1',executionKey:'r/t1'}];
+ const reader=createWatchMailReader(home,null,{readCards:()=>cards,readWorks:()=>[]});
+ const seen={role,alive:true,pid:1,expectedPid:1,startedAt:'start'},live=new Map([[session,seen]]),sent=[];
+ let folds=0;
+ for(let sec=0;sec<=200;sec+=10) {
+  if(sendAt>sec-10&&sendAt<=sec)appendLedger({kind:'send',role,by:'boss',t:iso(sendAt*1000)},home);
+  seen.screen=frames.findLast(([at])=>at<=sec)[1];
+  const raw=reader.readEntries();folds+=Number(Boolean(watchLedgerHandle(raw)?.fold('retry')));
+  const record=e=>appendLedger({...e,t:iso(sec*1000)},home);
+  new RateLimitRetry({record,resume:()=>sent.push(sec)}).tick({now:sec*1000,tasks,
+   entries:reader.project(raw,cards),retryEntries:raw,
+   observations:solo?new Map():live,soloObservations:solo?live:new Map(),fresh:()=>true});
+ }
+ assert.equal(folds,21,'접힌 상태로 읽었다');
+ return sent.length;
+}
+test('1171 수집 손잡이의 접힌 상태로 읽어도 똑같이 막고, 새 429는 똑같이 재개한다(작업자·solo)',()=>{
+ const again=FLAT.replace(/›$/u,`${failure}\n\n›`);
+ for(const solo of [false,true]) {
+  assert.equal(playHandle([[0,'›'],[10,FLAT]],null,solo),1,`대조 ${solo}`);
+  assert.equal(playHandle([[0,'›'],[10,FLAT],[20,FOLD]],25,solo),0,`접힘 → 지시 ${solo}`);
+  assert.equal(playHandle([[0,FOLD],[10,'›'],[20,FLAT],[30,again],[40,FLAT]],5,solo),0,`앞 오류만 다시 보임 ${solo}`);
+  assert.equal(playHandle([[0,'›'],[10,FLAT],[20,FOLD],[40,again]],25,solo),1,`새 429 ${solo}`);
+ }
+});
+test('1171 두 칸이 없는 옛 예약·취소 기록도 전처럼 읽는다: 예약은 이어 재개하고, 새 지시 뒤 같은 화면은 막는다',()=>{
+ const fp=terminal429(FLAT,0).fingerprint;
+ const base={kind:'rate-limit-retry',by:'watch',key:'kadan-worker:start:1:no-success',role:'worker',
+  session:'kadan-worker',pid:1,taskId:'task'};
+ const old={...base,at:0,action:'scheduled',attempt:1,dueAt:60000,fingerprint:fp};
+ const send={kind:'send',role:'worker',by:'boss',t:new Date(5000).toISOString()};
+ const play=(rows,screen)=>{const f=fixture();f.entries.push(...rows);f.seen.screen=screen;
+  for(let sec=10;sec<=200;sec+=10){f.setTime(sec*1000);f.tick();}return f.sent.length;};
+ assert.equal(play([old],FLAT),1,'옛 예약');
+ assert.equal(play([old,send],FLAT),0,'옛 예약 뒤 새 지시');
+ const prior={...base,at:8000,action:'cancelled',reason:'inactive-or-screen-changed',priorFingerprint:fp,scheduledAt:0};
+ assert.equal(play([old,send,prior],FLAT),0,'지문 없는 옛 취소');
+ assert.equal(play([old,prior],FLAT),1,'새 지시 없는 옛 취소');
+ const byInput={...base,at:8000,action:'cancelled',reason:'input-changed',fingerprint:fp};
+ assert.equal(play([old,send,byInput],FLAT),0,'지문 있는 옛 취소');
 });

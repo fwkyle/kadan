@@ -186,13 +186,18 @@ test('사유가 바뀔 때마다 한 번씩 기록한다: 사람 입력 → 복�
 const tmuxFloor = f => {
   const run = args => {
     if (args[0] === 'capture-pane') return DONE;
-    if (args.includes('cancel')) { f.mode = '0';return ''; }
+    if (args.includes('cancel')) {
+      f.cancels++;
+      if (f.cancelFails) throw new Error('not in a mode');
+      f.mode = '0';return '';
+    }
     if (args.at(-1) === '#{pane_in_mode}') return f.mode;
-    if (args.at(-1) === '#{pane_pid}|#{pane_dead}') return '3|0';
+    if (args.at(-1) === '#{pane_pid}|#{pane_dead}') return f.panes ?? '3|0';
+    if (args.includes('paste-buffer')) f.pastes++;
     if (args[0] === 'list-clients') return `1 ${Math.floor(Date.now() / 1000) - f.typed}`;
     return '';
   };
-  Object.assign(f, {mode: '0', typed: 3600});
+  Object.assign(f, {mode: '0', typed: 3600, cancels: 0, pastes: 0});
   return {name: 'tmux', notificationHold: (session, guard) => notificationHold(session, guard, {run}),
     send: (session, text, {notificationGuard}) =>
       sendTmux(session, text, {run, spawn: () => ({}), expectedPid: 3, notificationGuard})};
@@ -300,6 +305,59 @@ for (const [name, [makeFloor, state]] of Object.entries(freed)) {
     assert.equal(f.delivery(report).delivery, 'sent');
   });
 }
+
+// KDN-TODO-794: 강제 차례에 실제 전송에서만 드러나던 두 보류. bossPid: 가짜 tmux 창의 PID가 시작 기록과 같아야 해제를 시도한다.
+const bossStart = (f, extra = {}) =>
+  appendLedger({kind: 'start', role: 'boss', session: 'kadan-boss', panePid: 3, ...extra}, f.home);
+for (const [name, makeFloor, state, code, free] of [
+  ['herdr 일하는 중 + 기록 보기', herdrFloor, {status: 'working', scroll: 4}, 'KADAN_HERDR_SCROLLED', {scroll: 0}],
+  ['tmux 복사 모드 해제 실패, 사람이 빠져나옴', tmuxFloor, {mode: '1', cancelFails: true}, 'KADAN_PANE_IN_MODE', {mode: '0'}],
+  ['tmux 복사 모드 해제 실패 뒤 해제 성공', tmuxFloor, {mode: '1', cancelFails: true}, 'KADAN_PANE_IN_MODE', {cancelFails: false}],
+]) {
+  test(`794 강제 차례에도 까닭이 그대로면 전달 0회·원장 0줄이고, 풀리면 바로 전달한다: ${name}`, () => {
+    const f = fixture({makeFloor});
+    bossStart(f);
+    Object.assign(f, state);
+    const report = f.submit('정체', '보류될 보고');
+    for (let n = 1; n <= NOTIFY_FORCE_AT + 4; n++) {
+      assert.deepEqual(f.cycle(), [], `순회 ${n}`);
+      assert.deepEqual([f.tracker.streaks.get('boss').code, f.tracker.streaks.get('boss').count], [code, n]);
+    }
+    assert.deepEqual(f.pasted, []);
+    if (makeFloor === tmuxFloor) assert.deepEqual([f.cancels, f.pastes], [4, 0], '해제 시도는 강제 차례마다 한 번뿐');
+    Object.assign(f, free);
+    f.cycle();
+    assert.deepEqual(f.pasted.map(p => p.role), ['boss']);
+    assert.equal(f.delivery(report).delivery, 'sent');
+  });
+}
+test('794 일하는 중 + 기록 보기에서 스크롤만 풀리면 일하는 중이어도 강제 차례 기준대로 넣는다(5번 전에는 넣지 않는다)', () => {
+  const f = fixture({makeFloor: herdrFloor});
+  Object.assign(f, {status: 'working', scroll: 4});
+  f.submit('정체', '보류될 보고');
+  f.cycle();
+  f.scroll = 0;
+  for (let n = 2; n <= NOTIFY_FORCE_AT; n++) { f.cycle();assert.deepEqual(f.pasted, [], `순회 ${n}`); }
+  f.cycle();
+  assert.deepEqual(f.pasted.map(p => p.role), ['boss']);
+});
+test('794 복사 모드를 미리 해제하고 넣어도 해제 기록이 남고, 사람 입력·다른 세대의 창에서는 해제하지 않는다', () => {
+  const run = (state, extra) => {
+    const f = fixture({makeFloor: tmuxFloor}), forced = [];
+    bossStart(f, extra);
+    f.tracker = new NotifyHoldTracker({record: e => forced.push(e)});f.start();
+    Object.assign(f, {mode: '1', ...state});
+    f.submit('정체', '보류될 보고');
+    for (let n = 1; n <= NOTIFY_FORCE_AT + 1; n++) f.cycle();
+    return {f, forced};
+  };
+  const freed = run({});
+  assert.deepEqual([freed.f.cancels, freed.f.pastes, freed.forced.map(e => e.copyModeReleased)], [1, 1, [true]]);
+  const typing = run({typed: 1}, {roleProfile: 'super'});
+  assert.deepEqual([typing.f.cancels, typing.f.pastes], [0, 0], '슈퍼감독 창에서 방금 친 사람');
+  const other = run({panes: '9|0'});
+  assert.deepEqual([other.f.cancels, other.f.pastes], [0, 0], '다른 세대의 창');
+});
 
 // 슈퍼감독 창(사람 입력 보호 2분)은 강제 차례에도 30초 안정을 본다. 순회마다 1분씩 흐르는 가짜 시계로 돌린다.
 function superCycles(makeFloor, state, count) {

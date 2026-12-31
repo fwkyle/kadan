@@ -171,6 +171,13 @@ export function makeHerdrFloor({ env = process.env, rpc = herdrRpc, entries = re
       const help = trustPromptHelp(socket(), pane, screen?.text ?? "");
       if (help) deny("KADAN_HERDR_TRUST_PROMPT", help);
     }
+    // 일하는 중이면서 기록 보기 중이면 기록 보기가 진짜 까닭이다: 강제 차례에 일하는 창에는 넣지만 기록 보기 중에는 넣지 않는다.
+    // 일하는 중이라고 답하면 사전 확인을 통과한 뒤 실제 전송에서 거절돼 순회마다 원장이 는다(KDN-TODO-794).
+    const scrolled = pane.scroll?.offset_from_bottom > 0;
+    const denyScrolled = () => deny("KADAN_HERDR_SCROLLED", "과거 기록 조회 중이라 전송을 보류한다");
+    const working = agent?.agent_status === "working" && agent.terminal_id === pane.terminal_id &&
+      !agent.launch_pending;
+    if (scrolled && working) denyScrolled();
     if (agent?.terminal_id !== pane.terminal_id || agent.launch_pending ||
       !["idle", "done", ...(allowWorking ? ["working"] : [])].includes(agent.agent_status)) {
       // 승인 대기는 강제 차례에도 넣지 않는다. 일하는 중(강제 차례에 넣음)과 다른 코드라야 알림이 곧 넣는다고 말하지 않는다.
@@ -179,7 +186,7 @@ export function makeHerdrFloor({ env = process.env, rpc = herdrRpc, entries = re
       deny(blocked ? "KADAN_HERDR_BLOCKED" : "KADAN_HERDR_NOT_READY",
         `입력 대기 확인 실패: ${agent?.agent_status ?? "unknown"}`);
     }
-    if (pane.scroll?.offset_from_bottom > 0) deny("KADAN_HERDR_SCROLLED", "과거 기록 조회 중이라 전송을 보류한다");
+    if (scrolled) denyScrolled();
     // 화면 모양으로 미제출 글을 판정하지 않는다(2026-10-17 [kyle]). 읽은 화면은 알림의 안정 검사(기본 30초, 슈퍼감독 창은 2분) 지문에만 쓴다.
     const visible = call("pane.read", { pane_id: pane.pane_id, source: "visible", format: "text", strip_ansi: true }).read;
     if (typeof visible?.text !== "string" || visible.truncated) deny("KADAN_HERDR_INPUT_UNKNOWN", "현재 화면 미확인");
