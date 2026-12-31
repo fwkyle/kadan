@@ -99,16 +99,26 @@ for (const file of ['cli.mjs', 'ab.mjs', 'w.mjs']) fs.writeFileSync(path.join(sh
 const {assertSingleWatch} = await import(process.env.SYSTEM);
 const {spawnSync} = await import('node:child_process');
 const before = process.title;
-try { assertSingleWatch(spawnSync, process.env.NAME); console.log('ready'); setInterval(() => {}, 1000); }
-catch (error) { console.log(error.message, process.title === before ? '(이름 그대로)' : ''); }
+// BLIND면 이미 떠 있는 감시기를 못 본 척해 둘이 함께 떠 있는 상태를 만든다.
+const ps = process.env.BLIND ? () => ({ status: 0, stdout: '' }) : spawnSync;
+try { assertSingleWatch(ps, process.env.NAME); console.log('ready'); setInterval(() => {}, 1000); }
+catch (error) {
+  console.log(error.message, process.title === before ? '(이름 그대로)' : '');
+  // 느린 기계에서 거절된 감시기가 이름을 바꾼 채 늦게 끝나는 상황을 늘 만든다. 시험이 기다리는 시간이 아니다.
+  setTimeout(() => {}, 300);
+}
 `);
-async function shortWatch(t, home, args = ['cli.mjs', 'watch']) {
+// 거절된 감시기는 이름을 바꾼 채 잠깐 더 살아 있다. 끝난 뒤에 돌려줘야 프로세스 목록에 함께 잡히지 않는다(KDN-TODO-1169).
+async function shortWatch(t, home, args = ['cli.mjs', 'watch'], env = {}) {
   const child = spawn('node', args, { cwd: shortDir, stdio: ['ignore', 'pipe', 'inherit'], env: {
     PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, KADAN_HOME: home, NAME: name(home),
-    SYSTEM: new URL('../src/watch-system.mjs', import.meta.url).href } });
-  t.after(() => child.kill());
+    SYSTEM: new URL('../src/watch-system.mjs', import.meta.url).href, ...env } });
+  const exited = once(child, 'exit');
+  t.after(async () => { child.kill(); await exited; });
   const [line] = await once(child.stdout, 'data');
-  return { pid: child.pid, said: String(line).trim() };
+  const said = String(line).trim();
+  if (said !== 'ready') await exited;
+  return { pid: child.pid, said };
 }
 
 test('명령줄이 짧아 이름이 잘려도 같은 홈의 두 번째 감시기를 거절하고, 이름이 같은 다른 폴더의 홈은 허용한다', async t => {
@@ -130,6 +140,14 @@ test('명령줄이 긴 감시기와 짧은 감시기도 같은 홈이면 서로 
   const short = await shortWatch(t, otherA);
   assert.equal(short.said, `watch가 이미 실행 중이다 (PID ${long.pid})`);
   assert.deepEqual(readWatchProcesses(spawnSync, name(otherA)).map((p) => p.pid), [long.pid]);
+});
+
+test('같은 홈의 감시기 둘이 실제로 함께 떠 있으면 목록에 둘 다 나온다', async t => {
+  const first = await shortWatch(t, otherA);
+  const second = await shortWatch(t, otherA, undefined, { BLIND: '1' });
+  assert.deepEqual([first.said, second.said], ['ready', 'ready']);
+  const pids = readWatchProcesses(spawnSync, name(otherA)).map((p) => p.pid);
+  assert.deepEqual(new Set(pids), new Set([first.pid, second.pid]));
 });
 
 test('짧은 감시기가 먼저 떠 있어도 명령줄이 긴 같은 홈의 감시기를 거절한다', async t => {

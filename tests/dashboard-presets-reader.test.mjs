@@ -296,6 +296,27 @@ test('틀린 모양의 강도·대체 후보·역할 묶음은 설정 손상이�
   } finally { app.close(); }
 });
 
+test('프리셋 설명(label)이 글자가 아니면 설정 손상이고, 빈 글자와 빠진 칸은 그대로 받는다', () => {
+  const readWith = (name, label) => {
+    const settings = baseSettings();
+    settings.presets[name].label = label; // undefined면 JSON에 칸이 남지 않는다.
+    const {collectedAt, ...result} = createDashboardPresetsReader(makeHome(settings))(urlOf());
+    return result;
+  };
+  for (const name of ['B', 'B-agy']) {
+    for (const label of [{x: 1}, {command: SECRET_COMMAND}, [], [SECRET_COMMAND], 123, 0, true, false]) {
+      assert.deepEqual(readWith(name, label), {settings: null, sessions: [],
+        settingsError: `실행 모델 설정 손상: 프리셋 ${name}의 설명(label)은 글자로 적거나 칸을 빼야 합니다`},
+      JSON.stringify(label));
+    }
+    for (const [label, shown] of [[undefined, name], [null, name], ['', ''], ['새 설명', '새 설명']]) {
+      const result = readWith(name, label);
+      assert.equal('settingsError' in result, false, result.settingsError);
+      assert.equal(result.settings.presets.find(preset => preset.name === name).label, shown);
+    }
+  }
+});
+
 test('묶음 칸을 빼면 빈 자리로 읽고, null이라고 적으면 설정 손상으로 알린다', () => {
   const omitted = baseSettings();
   delete omitted.presets.B.fallback;

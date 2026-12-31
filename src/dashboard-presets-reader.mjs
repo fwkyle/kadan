@@ -39,6 +39,10 @@ function pick(value, where) {
 
 function presetView(name, preset, activePreset) {
   if (!isGroup(preset)) throw damaged(`프리셋 ${name}의 값이 { } 꼴이 아닙니다`);
+  // 설명은 없거나 null이면 이름을 쓴다. 빈 글자는 그대로 받는다.
+  if (preset.label != null && typeof preset.label !== 'string') {
+    throw damaged(`프리셋 ${name}의 설명(label)은 글자로 적거나 칸을 빼야 합니다`);
+  }
   // 묶음은 칸을 뺐을 때만 빈 것으로 본다. null이라고 적은 묶음은 틀린 모양이다.
   if (preset.roles !== undefined && !isGroup(preset.roles)) {
     throw damaged(`프리셋 ${name}의 역할 값(roles)이 { } 꼴이 아닙니다`);

@@ -219,6 +219,14 @@ function assertModelName(model) {
   if (!isArgvSafeModel(model))
     throw new Error(`모델 이름은 \`-\`로 시작할 수 없다(실행 명령에서 옵션으로 읽힌다): ${JSON.stringify(model)}`);
 }
+// 실행기 이름과 강도도 실행 명령에 들어가므로 같은 까닭으로 저장할 때만 막는다(KDN-TODO-1168). 글자 규칙(VALUE)은 부르는 쪽이 먼저 본다.
+const OPTION_LIKE = '`-`로 시작할 수 없다(실행 명령에서 옵션으로 읽힌다)';
+function assertRunnerName(runner) {
+  if (runner.startsWith('-')) throw new Error(`실행기 이름은 ${OPTION_LIKE}: ${JSON.stringify(runner)}`);
+}
+function assertEffortName(effort) {
+  if (typeof effort === 'string' && effort.startsWith('-')) throw new Error(`강도는 ${OPTION_LIKE}: ${JSON.stringify(effort)}`);
+}
 // 목록에서 빼기만 하는 저장인가: 지금 목록보다 짧고, 남은 항목이 모두 지금 목록에 같은 순서로 있다.
 // 그때는 남는 옛 이름을 다시 따지지 않는다. 따지면 옛 이름이 둘 이상일 때 하나씩 뺄 수 없다.
 function onlyRemoves(before, list) {
@@ -266,7 +274,7 @@ export function checkChoice(settings, role, {runner, model, effort}, options,
   else if (role === SECRETARY_ROLE && secretaryRunnerProblem(settings, runner))
     throw new Error(`비서 자리는 같은 대화로 다시 열 수 있는 실행기만 고를 수 있다: ${runner} — ${secretaryRunnerProblem(settings, runner)}`
       + `(지금 고를 수 있는 실행기: ${secretaryRunners(settings).join(', ') || '없음'})`);
-  if (checkName) assertModelName(model);
+  if (checkName) { assertRunnerName(runner); assertModelName(model); assertEffortName(effort); }
   if (!choices.has(model)) throw new Error(`${runner}에서 고를 수 없는 모델: ${model}`);
   const efforts = choices.get(model);
   // 설명 AI는 대화형 spawn 틀이 아니라 한 번 호출(exec) 틀로 부른다. 틀이 없으면 이 실행기는 고를 수 없다.
@@ -529,6 +537,7 @@ export function initSettings(home, {runnersFile = path.join(home, 'agent-runners
     for (const r of source.runners ?? []) {
       const name = r?.id ?? r?.name;
       if (typeof name !== 'string' || typeof r.spawn !== 'string') continue;
+      assertRunnerName(name);
       const key = name === 'claude-code' ? 'claude' : name;
       if (detect && RUNNER_CANDIDATES.includes(key) && !detect.installed.includes(key)) continue;
       const spec = {spawn: r.spawn, ...(name === 'codex' ? {catalog: 'codex-models-cache'} : {models: []})};
@@ -653,6 +662,7 @@ export function changedRunnerFields(before, {spawn, table}) {
 // newOnly면 이미 등록된 실행기 이름을 설정 잠금 안에서 거절한다(화면의 '새 실행기 추가'가 늘 붙인다).
 export function setRunner(home, {runner, spawn, table, newOnly = false, ...meta}) {
   if (typeof runner !== 'string' || !VALUE.test(runner)) throw new Error('실행기 이름 필요');
+  assertRunnerName(runner);
   return change(home, {...meta, action: 'runner'}, next => {
     if (newOnly && Object.hasOwn(next.runners, runner))
       throw new Error(`이미 등록된 실행기 — 위 실행기 표에서 고치세요 (${runner})`);
@@ -686,6 +696,7 @@ export function setRunnerModel(home, {runner, model, efforts, newOnly = false, .
   assertModelName(model);
   const list = String(efforts ?? '').split(',').map(v => v.trim()).filter(Boolean);
   if (list.some(v => !VALUE.test(v))) throw new Error('강도 목록은 쉼표로 구분한 영문');
+  list.forEach(assertEffortName);
   return change(home, {...meta, action: 'model'}, next => {
     const spec = next.runners[runner];
     if (!spec) throw new Error(`등록되지 않은 실행기: ${runner}`);
@@ -847,9 +858,11 @@ export function addPreset(home, {name, from, ...meta}) {
       ...Object.entries(copy.fallback ?? {}).map(([role, items]) => [`${role} 대체 후보`, items])];
     for (const [where, value] of copied) {
       for (const item of [].concat(value)) {
-        if (item?.model == null) continue;
-        try { assertModelName(item.model); }
-        catch (error) { throw new Error(`복사할 프리셋 ${source}의 ${where}: ${error.message}`); }
+        try {
+          if (typeof item?.runner === 'string') assertRunnerName(item.runner);
+          if (item?.model != null) assertModelName(item.model);
+          assertEffortName(item?.effort);
+        } catch (error) { throw new Error(`복사할 프리셋 ${source}의 ${where}: ${error.message}`); }
       }
     }
     next.presets[name] = {...copy, label: `${source} 복사`};
