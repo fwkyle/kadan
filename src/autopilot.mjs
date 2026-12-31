@@ -16,7 +16,9 @@ import {WorkStore} from './work-store.mjs';
 import {notifyUser} from './user-notify.mjs';
 import {summarizeAutopilot, HELD_PREFIX} from './autopilot-summary.mjs';
 import {WINGMAN_LINES} from './autopilot-wingman.mjs';
-import {receivedRoles} from './autopilot-late.mjs'; // 서로 import한다: 함수 안에서만 쓴다(모듈 맨 위에서 부르지 않는다)
+// 아래 둘은 서로 import한다: 함수 안에서만 쓴다(모듈 맨 위에서 부르지 않는다)
+import {DELIVERY_KIND, receivedRoles} from './autopilot-late.mjs';
+import {replyHolder} from './decisions.mjs';
 import {MAIL_DELIVERY_EXIT_ENV, mailDeliveryOf} from './mail-delivery-exit.mjs';
 import {pidAlive, pidReused} from './pid-alive.mjs';
 import {processStartedAt} from './process-tree.mjs';
@@ -99,7 +101,23 @@ export function autopilotWingmanSnapshot(entries, now) {
   return {on: state.on, level: state.start?.level ?? LEVEL_CRUISE, wingman: on?.wingman ?? null, startedAt: on?.t ?? null, decideAfterMs: on ? storedDecideAfterMs(on) : null};
 }
 
+// 인계를 끝낸 옛 이름이면 지금 담당으로 바꾼다. 옛 이름 앞 새 우편은 kadan mail이 거절한다(KDN-TODO-538).
+// marks: [이름, 그 이름이 우편을 받는 시각(ISO, 지금이면 Infinity)] 목록. 한 후임으로 모이면 하나로 합친다.
+// 하나로 정할 수 없는 이름은 to에 넣지 않고 unclear(이름→이유)에만 담는다. 부르는 쪽은 보내지 않고 이유를 드러낸다.
+// 10배 점검: 원장은 한 번만 걸러 인계·시작·종료 줄만 남기고, 이름마다 그 줄만 본다.
+export function currentTargets(marks, entries) {
+  const rows = entries.filter(e => ['handover', 'start', 'stop'].includes(e?.kind));
+  const to = new Set(), unclear = new Map();
+  for (const [role, at] of marks) {
+    try { to.add(replyHolder(role, at, rows)); } catch (error) {
+      unclear.set(role, String(error?.message ?? error).slice(0, 200));
+    }
+  }
+  return {to: [...to], unclear};
+}
+
 // 열린 업무의 책임 감독에서 가장 가까운 슈퍼감독을 모아 중복을 뺀다. 관계표를 못 읽으면 이름을 추측하지 않고 실패한다.
+// 인계를 끝낸 이름은 지금 담당으로 바꿔 돌려준다. 하나로 정할 수 없는 이름은 to에도 남긴다(못 받은 이름으로 보이게).
 export function autopilotTargets({works, entries, by}) {
   const parents = readActiveHierarchy(entries);
   if (!parents) throw new Error('관계표를 읽지 못해 슈퍼감독을 정할 수 없습니다: 문구를 보내지 않았습니다');
@@ -108,8 +126,8 @@ export function autopilotTargets({works, entries, by}) {
     const found = nearestSuper(withEffectiveOwner(w, entries).owner, parents, profiles);
     if (found) all.add(found); else unreachable.push(w.key);
   }
-  all.delete(by);
-  return {to: [...all].sort(), unreachable};
+  const {to, unclear} = currentTargets([...all].map(role => [role, Infinity]), entries);
+  return {to: [...to, ...unclear.keys()].filter(role => role !== by).sort(), unreachable, unclear};
 }
 
 // 켜진 모든 단계(Cruise·Autopilot)에 가는 고정 줄. 금지 목록은 설계 2절의 수정본이다(고정 줄, 단계를 올려도 `--allow`로도 문구로도 못 풂).
@@ -149,7 +167,7 @@ export const PICKS_LINE = '새 일감은 `kadan autopilot picks --todo <TODO 경
 export const AUTO_CHECKLIST = [
   '각 실행기(claude·codex 등)의 권한 설정에 위 (2) 금지가 거부 규칙으로 걸려 있는지 kyle이 한 번 확인하세요. 카단은 검사하지 않습니다.',
   '머지가 곧 운영 배포인 저장소(push 기반 자동배포)가 열린 업무에 있는지 온톨로지 카드로 확인하세요. 관문 입력은 {pr(gh pr view), files(gh api --paginate --slurp …/pulls/N/files), requiredChecks(gh pr checks --required), repo(gh repo view의 머지 허용 세 칸)} 네 칸이고, requiredChecks가 비면(등록 검사 `kadan autopilot repo --required-checks`를 쓰는 저장소와 엄격으로 지정하지 않은 저장소) checkRuns(gh api --paginate --slurp repos/<소유자>/<이름>/commits/<head>/check-runs)를 더합니다. 켜진 모든 단계는 `kadan merge-gate`를 통과한 PR만 관문이 내준 머지 명령 그대로 머지하고, 정책이 보류한 저장소는 autopilot on --allow가 없으면 머지하지 않고 보류합니다.',
-  '낮에 `kadan autopilot picks --todo <TODO 절대경로>`(읽기 전용)로 일감 후보를 미리 볼 수 있습니다(Autopilot 단계에서 쓰입니다). TODO 항목 제목 뒤에 `[밤 허용]`을 달아야 (가) 후보가 되고, 미배정 ready 카드는 (라)로 함께 나옵니다. 새 일감은 이 둘에서만 고릅니다.',
+  '낮에 `kadan autopilot picks --todo <TODO 절대경로>`(읽기 전용)로 일감 후보를 미리 볼 수 있습니다(Autopilot 단계에서 쓰입니다). TODO 항목은 `- 태그: [밤 허용]` 줄이 있어야(옛 체크박스형은 제목 바로 뒤의 `[밤 허용]`도 읽습니다) (가) 후보가 되고, 미배정 ready 카드는 (라)로 함께 나옵니다. 새 일감은 이 둘에서만 고릅니다.',
 ];
 
 // 슈퍼감독에게 가는 우편 본문. 고정 줄(켜진 모든 단계 5개, autopilot이면 일감 고르기 줄까지 6개) + 사용자 문구.
@@ -354,8 +372,16 @@ export function finishAutopilot({home, by, phase = null, reason = null, deps: gi
   } catch (error) { warnings.push(`요약 알림을 보내지 못했습니다: ${String(error?.message ?? error).slice(0, 200)}${SEE_AGAIN}`); }
   // 이미 쓰인 문구를 근거로 슈퍼가 계속 움직이지 않게 같은 우편 경로로 종료를 알린다. 읽음은 요구하지 않는다. 실패는 끝 사건을 되돌리지 않고 warnings로 드러낸다.
   const send = deps.sendMail ?? sendAutopilotMail(home, by);
-  // 켤 때 명단에, 켠 뒤 이 켜짐 안내를 받은 역할(deliver·첫 안내)을 더한다.
-  for (const target of new Set([...(start.to ?? []), ...receivedRoles(entries, start)])) {
+  // 켤 때 명단에, 켠 뒤 이 켜짐 안내를 받은 역할(deliver·첫 안내)을 더한다. 그 뒤 인계했으면 지금 담당에게 보낸다.
+  // 늦게 받은 역할은 받은 시각부터 따라간다: 켠 뒤 넘긴 이름을 새 대화가 다시 써서 받았으면 그 새 대화가 받을 사람이다.
+  const late = entries.filter(e => e?.kind === DELIVERY_KIND && e.onAt === start.t && ['ok', 'sent'].includes(e.delivery));
+  const marks = [...new Set([...(start.to ?? []), ...receivedRoles(entries, start)])].flatMap(role => {
+    const times = late.filter(e => e.role === role).map(e => e.t);
+    return (times.length ? times : [start.t]).map(at => [role, at]);
+  });
+  const {to: targets, unclear} = currentTargets(marks, entries);
+  for (const [role, why] of unclear) warnings.push(`종료 우편이 ${role}에게 가지 않았습니다: ${why}`);
+  for (const target of targets) {
     try {
       const r = send(target, `[${MODE} 종료] ${REASON_TEXT[end.phase]}입니다. 위 문구는 더 이상 근거가 아닙니다.`);
       if (r && r.ok === false) warnings.push(`종료 우편이 ${target}에게 가지 않았습니다(${r.delivery ?? '알 수 없음'})`);

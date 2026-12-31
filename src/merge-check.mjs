@@ -1,6 +1,7 @@
 // 머지 직전 표시: 독립 검수가 본 커밋(검수 SHA)과 PR head를 나란히 보인다. 표시만 한다 — 머지를 막는 관문이 아니다.
 // PR head는 입력이다(슈퍼감독이 `gh pr view --json headRefOid`로 갖고 있는 값). 카단은 GitHub를 부르지 않는다.
 // 판정: 같음 / 같음(기각 있음) / 같은 커밋 검수 changes / 다름 / 모호 / 검수 SHA 없음 / 검수 pass 없음.
+// 같은 검수자가 같은 커밋에 pass를 낸 뒤 exception(검수 중단)을 내면 그 pass는 세지 않는다(withdrawPasses).
 // `같음(기각 있음)`은 검수자 한 명의 changes가 review-dismiss 기록으로 기각된 경우뿐이다(조건은 review-dismissal.mjs).
 // 10배 점검: CLI 명령(mergeCheck·latestPassReview)은 원장을 한 번 훑어 검증하되 업무에 연결된 줄만 본문을 받고,
 // 카드는 연결된 것만 읽는다(나머지는 주소만). 훑는 시간은 원장에, 메모리는 줄마다 쥐는 짧은 칸과 카드 주소 수에 비례한다.
@@ -33,6 +34,7 @@ function handedOver(card, role) {
 }
 
 // 업무에 연결된 review 단계 실행 중 낡지 않은 pass·changes 판정. 최근 것부터(같은 시각이면 나중에 연결된 것이 앞).
+// 같은 검수자의 뒤 exception으로 무효가 된 pass는 outcome이 WITHDRAWN이다. exception 자체는 담지 않는다.
 export function reviewsFromCenter(center, work, cardsByKey = null) {
   const byKey = cardsByKey ?? indexCardsByKey(center?.cards);
   const picks = [];
@@ -42,7 +44,7 @@ export function reviewsFromCenter(center, work, cardsByKey = null) {
     const card = byKey.get(link.key);
     if (!card || (link.phase !== 'review' && card.rallyStep !== 'review')) continue;
     const s = stage(card);
-    if (s.outcome !== 'pass' && s.outcome !== 'changes') continue;
+    if (!['pass', 'changes', 'exception'].includes(s.outcome)) continue;
     const role = typeof card.role === 'string' && card.role.trim() ? card.role.trim() : null;
     // 새 발령·확정 인계 없이 담당만 바뀐 changes는 담당을 비워 카드별로 센다: 지금 담당으로 묶으면 다른 카드의 pass에 가려진다.
     // 등록한 담당은 담당이 비워진 카드에서도 남긴다(커밋 없는 changes를 누가 냈는지 가릴 때 쓴다).
@@ -59,7 +61,7 @@ export function reviewsFromCenter(center, work, cardsByKey = null) {
       source: card.result?.reviewedShaSource ?? null,
     });
   }
-  return picks.sort(newerFirst);
+  return withdrawPasses(picks.sort(newerFirst)).filter(r => r.outcome !== 'exception');
 }
 
 // 카드 목록과 원장을 한 번 읽어 카드 중심 표를 만든다(entries는 부르는 쪽이 책임 감독 확인에 다시 쓴다).
@@ -101,8 +103,10 @@ const ENDED = new Set(['cancelled', 'superseded']);
 // 인계로 한 역할에 모인 다른 검수자의 판정이 changes와 부딪히면, 넘겨받은 실행의 담당을 비워 기각 길을 닫는다
 // (judgeDismissal은 담당 없는 판정이 하나라도 있으면 거절한다).
 // 부딪히지 않으면 명단은 지금 담당 그대로다. 넘겨받은 pass를 떼어 "다른 검수자의 pass"로 만들지 않는다.
+// 무효가 된 pass는 WITHDRAWN으로 남긴다. 빼면 그 검수자의 더 앞선 판정이 최신이 되어 기각 길이 열릴 수 있다.
 export function reviewRoster(work, byKey) {
   const roster = [];
+  const withdrawn = new Set(reviewsFromCenter(null, work, byKey).filter(r => r.outcome === WITHDRAWN).map(r => r.key));
   (work?.executions ?? []).forEach((link, index) => {
     const card = byKey.get(link.key);
     if (!card || (link.phase !== 'review' && card.rallyStep !== 'review') || ENDED.has(card.displayState)) return;
@@ -122,8 +126,11 @@ export function reviewRoster(work, byKey) {
   });
   const clashes = (a, b) => a.role === b.role && a.outcome && b.outcome && [a.outcome, b.outcome].includes('changes')
     && (a.reportedRole ?? a.role) !== (b.reportedRole ?? b.role) && (!a.sha || !b.sha || sameCommit(a.sha, b.sha));
-  return roster.map(entry =>
-    (entry.reportedRole && roster.some(other => clashes(entry, other)) ? {...entry, role: null} : entry));
+  return roster.map(entry => ({
+    ...entry,
+    ...(entry.reportedRole && roster.some(other => clashes(entry, other)) ? {role: null} : {}),
+    ...(withdrawn.has(entry.key) ? {outcome: WITHDRAWN} : {}),
+  }));
 }
 
 // 등록 당시 지문이 맞는 검수 결과 본문. 못 읽으면 null.
@@ -145,6 +152,26 @@ function roleGroupKey(review, index) {
   return `anon:${index}`;
 }
 
+// 무효가 된 pass의 outcome. 통과 근거로는 세지 않지만 목록에서 빼지도 않는다:
+// 그 pass가 있어서 거절이던 판정(커밋 없는 changes·모호·기각 명단)이 통과로 바뀌지 않게 한다.
+const WITHDRAWN = 'withdrawn';
+
+// 같은 묶음(roleGroupKey)이 같은 커밋에 뒤이어 exception을 낸 pass를 무효로 표시한다. reviews는 최근 것부터다.
+// changes는 건드리지 않고, exception보다 나중에 낸 pass도 그대로다. 다시 불러도 결과가 같다.
+// 10배 점검: 목록을 한 번 훑고, pass마다 그 묶음의 exception만 견준다(상주 대시보드도 부르는 경로).
+function withdrawPasses(reviews) {
+  const stopped = new Map();
+  return reviews.map((review, i) => {
+    if (review.outcome !== 'pass' && review.outcome !== 'exception') return review;
+    const group = roleGroupKey(review, i);
+    if (!stopped.has(group)) stopped.set(group, []);
+    const shas = stopped.get(group);
+    if (review.outcome === 'exception') shas.push(review.sha);
+    else if (shas.some(sha => sameCommit(sha, review.sha))) return {...review, outcome: WITHDRAWN};
+    return review;
+  });
+}
+
 // 아직 풀리지 않은 SHA 없는 changes 하나. 어느 커밋을 본 지적인지 모르므로 다음 둘 중 하나면 통과로 세지 않는다.
 // (1) 이 head의 최신 pass보다 나중에 등록됐다. (2) 이 head에 pass를 낸 담당이 그 뒤에 직접 등록했고, 다시 pass를 내지 않았다.
 // reviews는 최근 것부터다. 10배 점검: 검수 목록을 한 번만 훑는다(상주 대시보드도 부르는 경로).
@@ -152,9 +179,9 @@ function openChangesWithoutSha(reviews, headSha) {
   const passed = new Set(), waiting = new Map();
   for (const review of reviews) {
     const reporter = review.reportedRole || review.role?.trim() || null;
-    if (review.outcome === 'pass' && sameCommit(review.sha, headSha)) {
+    if (['pass', WITHDRAWN].includes(review.outcome) && sameCommit(review.sha, headSha)) {
       if (waiting.has(reporter)) return waiting.get(reporter);
-      passed.add(reporter);
+      if (review.outcome === 'pass') passed.add(reporter);
     } else if (review.outcome === 'changes' && !review.sha) {
       if (!passed.size) return review;
       if (reporter && !passed.has(reporter) && !waiting.has(reporter)) waiting.set(reporter, review);
@@ -164,18 +191,24 @@ function openChangesWithoutSha(reviews, headSha) {
 }
 
 // PR head와 같은 커밋(SHA)을 본 검수를 묶음(roleGroupKey)별 최신 1건씩 모아 판정한다(순수 함수, 대시보드 공유).
-export function judgeReviews(reviews, headSha) {
+export function judgeReviews(given, headSha) {
+  const reviews = withdrawPasses(given);
   const passes = reviews.filter(r => r.outcome === 'pass');
   const base = {reviewSha: null, review: null, passShas: []};
-  if (!passes.length) return {...base, result: '검수 pass 없음'};
+  if (!passes.length) {
+    // 무효가 된 pass만 있고 이 head에 changes가 남았으면 그 지적을 보인다(둘 다 거절이고, 다른 pass가 없어 기각 길도 열리지 않는다).
+    const left = reviews.some(r => r.outcome === WITHDRAWN)
+      && reviews.find(r => r.outcome === 'changes' && sameCommit(r.sha, headSha));
+    return left ? {...base, result: '같은 커밋 검수 changes', review: left, reviewSha: left.sha}
+      : {...base, result: '검수 pass 없음'};
+  }
   const passShas = passes
     .filter(r => r.sha)
     .slice(0, 5)
     .map(r => ({sha: r.sha, key: r.key}));
   if (!passShas.length) return {...base, result: '검수 SHA 없음', review: passes[0]};
-  const same = reviews.filter(
-    r => (r.outcome === 'pass' || r.outcome === 'changes') && r.sha && sameCommit(r.sha, headSha),
-  );
+  const near = reviews.filter(r => ['pass', 'changes', WITHDRAWN].includes(r.outcome) && sameCommit(r.sha, headSha));
+  const same = near.filter(r => r.outcome !== WITHDRAWN);
   if (!same.length) {
     return {
       ...base,
@@ -185,9 +218,9 @@ export function judgeReviews(reviews, headSha) {
       passShas,
     };
   }
-  const ambiguous = same.some(x => same.some(y => !sameCommit(x.sha, y.sha)));
+  const ambiguous = near.some(x => near.some(y => !sameCommit(x.sha, y.sha)));
   if (ambiguous) {
-    return {...base, result: '모호', passShas: same.map(r => ({sha: r.sha, key: r.key}))};
+    return {...base, result: '모호', passShas: near.map(r => ({sha: r.sha, key: r.key}))};
   }
   const byRole = [];
   const seen = new Set();
