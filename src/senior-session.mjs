@@ -21,6 +21,7 @@ import {splitGhostText} from './ghost-text.mjs';
 import {ALLOW_LIVE_FLOOR_ENV, isDefaultHome} from './live-floor-guard.mjs';
 import {composerHolds, composerReady, limitScreen, markerOf, readAnswerText, screenWorking,
   ANSWER_LIMIT_BYTES} from './senior-screen.mjs';
+import {insideAdvice, readRegularJson} from './senior-tab.mjs';
 import {agyArgv, agyAskLine, askSeatAgy, passGateAgy, prepareAgyWorkdir, removeAgyAsk, writeAgyAsk} from './senior-agy.mjs';
 
 export const SENIOR_MODE_FILE = 'senior-mode';
@@ -126,11 +127,10 @@ export function paneCommand({gate, argv}) {
 }
 
 const recordPath = dir => path.join(dir, 'session.json');
+// 정규 파일일 때만 읽는다(링크·폴더 거절 — 표지·탭 기록과 같은 읽기). 못 읽으면 까닭을 가리지 않고 null이다.
 export function readRecord(dir) {
-  try {
-    const value = JSON.parse(fs.readFileSync(recordPath(dir), 'utf8'));
-    return value && typeof value === 'object' && typeof value.session === 'string' ? value : null;
-  } catch { return null; }
+  const {value} = readRegularJson(recordPath(dir));
+  return value && typeof value === 'object' && typeof value.session === 'string' ? value : null;
 }
 // 임시 파일에 쓴 뒤 옮긴다: 부른 쪽과 감싼 프로세스가 같은 신호에서 함께 적어도 반쯤 쓴 기록이 남지 않는다.
 // (깨진 기록의 세션은 자기 것으로 확인할 수 없어 끄지 못하고 진행 중 자리로 계속 세어진다.)
@@ -264,15 +264,16 @@ const callEnded = (record, nowMs) =>
 
 // 소켓의 세션을 하나씩 가른다. 세션 목록에서 출발해 세션 옵션이 가리키는 기록을 찾는다(이름으로 추측하지 않고 advice/ 전체를 훑지 않는다).
 //  kept   — 끝난 호출의 세션이고 기록 대조(confirmOwn)가 맞다. 꺼도 되는 것은 이것뿐이다.
-//  active — 그 밖의 모두. 진행 중인 호출(running)뿐 아니라 기록이 없거나(no-record) 이 홈의 것이 아니거나(outside-home)
+//  active — 그 밖의 모두. 진행 중인 호출(running)뿐 아니라 기록이 없거나(no-record) 이 홈의 것이 아니거나(outside-home —
+//           링크를 푼 실제 경로로 본다) 호출 폴더의 실제 경로를 얻지 못하거나(call-dir-missing)
 //           대조가 안 되는(pid-differs 등) 세션도 보수적으로 진행 중 자리로 센다.
 // 읽기만 한다: tmux 명령은 list-sessions·display-message뿐이고 기록을 고치지 않는다.
 export function seniorSessionStates({home, run, now = Date.now}) {
-  const root = path.join(home, 'advice') + path.sep;
   return listSeniorSessions(run).map(row => {
     const base = {name: row.name, dir: row.dir};
     if (!row.dir) return {...base, state: 'active', why: 'no-record'};
-    if (!path.resolve(row.dir).startsWith(root)) return {...base, state: 'active', why: 'outside-home'};
+    const inside = insideAdvice(home, row.dir);
+    if (!inside) return {...base, state: 'active', why: inside === null ? 'call-dir-missing' : 'outside-home'};
     const record = readRecord(row.dir);
     if (!record || record.session !== row.name || record.dir !== row.dir) return {...base, state: 'active', why: 'no-record'};
     if (!callEnded(record, now())) return {...base, record, state: 'active', why: 'running'};

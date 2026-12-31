@@ -96,7 +96,8 @@ function checkEffort(settings, value, effort, readCodexModels) {
 
 // 첨부는 내용을 읽어 넣지 않고 경로만 프롬프트에 적는다(2026-11-23 [kyle]): 시니어가 파일을 직접 읽으므로 크기·개수 상한이 없다.
 // 절대경로이고 있는 파일이어야 한다.
-function checkAttachment(file) {
+// 실측 도구(scripts/senior-smoke.mjs)도 부르기 전에 이 검사를 쓴다.
+export function checkAttachment(file) {
   if (typeof file !== 'string' || !path.isAbsolute(file)) throw new Error(`첨부는 절대경로여야 한다: ${file}`);
   if (!fs.existsSync(file)) throw new Error(`첨부 파일이 없다: ${file}`);
   return file;
@@ -164,18 +165,23 @@ export function composeAdvicePrompt({question, card, attachments, readsRepo = tr
 export const seniorKeptLine = count => `세션 ${count}개를 남겼다 — 정리: kadan senior cleanup (목록만: kadan senior cleanup --dry-run)`;
 
 // 남긴 세션 상한을 넘겨 오래된 세션을 내보냈을 때의 한 줄. 탭을 닫았는지·못 닫았는지와 그 이유를 함께 보인다(결과를 버리지 않는다).
-// 닫지 못한 탭에는 두 갈래가 있다. 닫아 보다 못 닫은 것(실행 파일 없음·보호·닫기 오류)은 다음 정리가 다시 닫는다.
+// 닫지 못한 탭에는 두 갈래가 있다. 닫아 보다 못 닫은 것(실행 파일 없음·보호·닫기 오류)은 다음 정리가 다시 닫는다 —
+// 다만 표지를 남길 수 없었으면(manualClose) 다음 정리가 찾지 못하므로 까닭과 직접 닫을 탭을 알린다(KDN-TODO-473).
 // 탭 기록·표지를 믿을 수 없어 닫지 않은 것(untrustedTab)은 다음 정리도 그대로 둔다 — '다시 닫는다'고 약속하지 않는다.
+const manualCloseNote = ({why, rottieTerminalId, dir}) => `다음 cleanup은 이 탭을 다시 닫지 않는다(${tabWhy(why)}). ` +
+  `로티에서 직접 닫아라: 탭 ${rottieTerminalId}, 기록 ${path.join(dir, 'tab.json')}`;
 const tabNote = tab => !tab ? '탭 없음' : tab.tab === 'closed' ? '탭 닫음'
+  : tab.manualClose ? `탭 ${tab.tab}: ${tab.tabReason} — ${manualCloseNote(tab.manualClose)}`
   : untrustedTab(tab) ? `탭 닫지 않음: ${tabWhy(tab.tabReason)} — 표지는 그대로다`
   : `탭 ${tab.tab}: ${tab.tabReason} — 다음 kadan senior cleanup이 다시 닫는다`;
 export const seniorEvictedLine = evicted => `남긴 세션 상한(${SENIOR_KEPT}개)을 넘겨 오래된 세션 ${evicted.length}개를 껐다: ` +
   evicted.map(row => `${row.session}(${tabNote(row.tab ? row : null)})`).join(', ');
 
-const CLEANUP_WHY = {running: '진행 중인 호출', 'no-record': '기록 없음', 'outside-home': '이 홈의 기록이 아님'};
+const CLEANUP_WHY = {running: '진행 중인 호출', 'no-record': '기록 없음', 'outside-home': '이 홈의 기록이 아님', 'call-dir-missing': '호출 폴더를 찾지 못함'};
 const TAB_RECORD_WHY = {missing: '탭 기록이 없음', 'not-regular': '탭 기록이 정규 파일이 아님(링크·폴더)', 'too-big': '탭 기록이 너무 큼', unreadable: '탭 기록을 읽지 못함',
   'bad-json': '탭 기록이 깨짐', 'bad-shape': '탭 기록의 모양이 다름'};
 const TAB_WHY = {'marker-unreadable': '표지를 읽지 못함', 'marker-not-regular': '표지가 정규 파일이 아님(링크·폴더)', 'marker-folder-not-directory': '표지 폴더가 폴더가 아님(링크 등)',
+  'marker-not-written': '표지를 쓰지 못함',
   'marker-outside-home': '이 홈의 호출 폴더가 아님', 'marker-name-differs': '표지 이름이 호출 폴더와 다름', 'call-dir-missing': '호출 폴더를 찾지 못함',
   'tab-id-differs': '표지의 탭 id가 탭 기록과 다름', 'tab-id-missing': '탭 기록에 탭 id가 없음', 'tab-id-bad-shape': '탭 기록의 탭 id 형식이 다름',
   'tab-state-not-open': '탭 기록이 열림 상태가 아님',
@@ -197,11 +203,16 @@ export function seniorCleanupCommand(argv, flags, {home, by, env = process.env, 
   if (!dryRun) assertWritable(home);
   // --dry-run은 파일을 하나도 만들지 않는다(tmux 설정 파일·표지 폴더·잠금 포함).
   const run = seniorTmux({socket: seniorSocket(env, home), home, env, readOnly: dryRun});
-  const rows = cleanupSeniorSessions({home, run, dryRun, now, closeTab: dir => closeKeptTab({home, env, dir, rottie}),
+  const swept = cleanupSeniorSessions({home, run, dryRun, now, closeTab: dir => closeKeptTab({home, env, dir, rottie}),
     sweepTabs: ({seen, dryRun: dry, presence}) => sweepOpenTabs({home, env, rottie, seen, presence, dryRun: dry})});
-  if (!rows.length) return `남은 시니어 세션이 없다(소켓 ${run.socket})`;
+  // 한 번에 보는 표지 수를 넘겨 이번에 보지 않은 표지가 있으면 끝에 한 줄로 알린다(없으면 줄도 없다).
+  const rest = swept.find(row => row.action === 'tab-rest'), rows = swept.filter(row => row !== rest);
+  const restLine = rest ? [`이번에 보지 않은 탭 표지 ${rest.count}개가 남았다(한 번에 ${rest.limit}개까지, 오래된 것부터 본다). ` +
+    'kadan senior cleanup을 실행할 때마다 이어서 본다'] : [];
+  if (!swept.length) return `남은 시니어 세션이 없다(소켓 ${run.socket})`;
   // 세션을 끄며 그 탭을 다룬 결과. 탭 기록·표지를 믿을 수 없어 닫지 않았으면 그 이유를 말로 보인다(표지가 있었으면 그대로 있다).
   const tabNoteOf = tab => tab.tab === 'closed' ? `— 탭 closed${tab.tabReason ? `(${tab.tabReason})` : ''}`
+    : tab.manualClose ? `— 탭 ${tab.tab}(${tab.tabReason}) · ${manualCloseNote(tab.manualClose)}`
     : untrustedTab(tab) ? `— 탭 닫지 않음: ${tabWhy(tab.tabReason)} · 표지는 그대로다`
     : `— 탭 ${tab.tab}${tab.tabReason ? `(${tab.tabReason})` : ''} · 다음 cleanup이 다시 닫는다`;
   const head = {closed: '끔', 'would-close': '끌 것', left: '둠', 'tab-closed': '탭 닫음', 'tab-would-close': '탭 닫을 것', 'tab-left': '탭 둠'};
@@ -219,7 +230,7 @@ export function seniorCleanupCommand(argv, flags, {home, by, env = process.env, 
   const summary = dryRun
     ? `--dry-run: 아무것도 바꾸지 않았다. 끌 세션 ${count('would-close')}개, 둘 세션 ${count('left')}개${tabs ? ` · 세션 줄 밖의 탭: 닫을 것 ${count('tab-would-close')}개, 둘 것 ${count('tab-left')}개` : ''}`
     : `끈 세션 ${count('closed')}개, 둔 세션 ${count('left')}개${tabs ? ` · 세션 줄 밖의 탭: 닫음 ${count('tab-closed')}개, 남음 ${count('tab-left')}개` : ''}`;
-  return [`시니어 세션 ${rows.filter(row => !isTab(row)).length}개 (소켓 ${run.socket})`, ...rows.map(row => isTab(row) ? tabLine(row) : sessionLine(row)), summary].join('\n');
+  return [`시니어 세션 ${rows.filter(row => !isTab(row)).length}개 (소켓 ${run.socket})`, ...rows.map(row => isTab(row) ? tabLine(row) : sessionLine(row)), summary, ...restLine].join('\n');
 }
 
 // 헤드리스 길이 부를 수 있는 것은 고정된 codex 스크립트(scripts/senior.sh) 하나다. 등록 목록 전체를 본다(고른 한 명이 아니라):
@@ -311,7 +322,8 @@ export async function seniorCommand(argv, flags, {home, by, spawn = runJudgeProc
   const effortOf = call => call.onScreen ? {effortSource: EFFORT_FROM_MODEL} : {effort: call.value.effort ?? 'max'};
   const makeEntry = (call, fields) => ({kind: 'advice', by, role: by, card: card.key, askId, adviceId: call.adviceId, seniorIndex: call.index + 1, seniorCount: calls.length,
     question: question.trim().slice(0, QUESTION_PREVIEW), questionDigest: digest(question.trim()), ...(interactive ? {mode: 'interactive'} : {}),
-    ...(picked ? {source: 'flag', runner: call.value.runner} : call.onScreen ? {runner: call.value.runner} : {}),
+    // 실제로 쓴 실행기는 늘 적는다(KDN-TODO-341). 이 칸이 없는 옛 codex 줄은 고치지 않는다 — 읽는 쪽은 모름으로 본다.
+    ...(picked ? {source: 'flag'} : {}), runner: call.value.runner,
     model: call.value.model, ...effortOf(call),
     ...(flags.effort == null || call.onScreen ? {} : {effortOverride: true, settingsEffort: call.base.effort ?? 'max'}), settingsRevision: settings.revision, ...settingsCells(homeCells(seniorHome)),
     files: attachments.map(a => a.file), evidencePath: call.dir, ...call.tab, ...(call.opened.tabKey ? {tabKey: call.opened.tabKey} : {}),
