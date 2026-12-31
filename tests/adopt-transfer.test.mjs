@@ -434,6 +434,22 @@ test('KDN-TODO-288: 호출자 조상만 대화 파일을 열고 있으면 실행
   assert.equal(sourceAgent(codex), null);
 });
 
+test('KDN-TODO-1156: 대화 파일을 연 Claude 후보가 둘 이상이면 실행 권한 검사를 건너뛰지 않고 거절한다', () => {
+  const rows = {...PROXY_ROWS, 12: {...identity('12', '10'), executable: '/bin/claude'}};
+  const options = (pids, more = {}) => ({...proxyOptions(pids), inspect: pid => rows[pid], ...more});
+  const many = /원본 대화 프로세스 확인이 필요합니다.*둘 이상.*실행 권한 옵션/u;
+  assert.throws(() => sourceAgent(options(['11', '12'])), many);
+  assert.throws(() => sourceAgent(options(['50', '11', '12'])), many, '호출자 조상을 빼고도 둘이면 거절한다');
+  assert.throws(() => captureSource(options(['11', '12'])), many);
+  // 같은 PID가 두 번 나오거나 다른 실행기가 함께 연 것은 후보 둘이 아니다.
+  assert.equal(sourceAgent(options(['11', '11'])).pid, '11');
+  assert.equal(sourceAgent(options(['11', '40'])).pid, '11');
+  // Codex는 실행 옵션 검사가 없다. 지금처럼 원본 모름(null)으로 둔다.
+  const codex = options(['11', '12'], {conversation: {harness: 'codex', id: 'old', file: '/old.jsonl'},
+    inspect: pid => ({...rows[pid], executable: '/bin/codex'})});
+  assert.equal(sourceAgent(codex), null);
+});
+
 // 1라운드 검수 2639d641-2: 모르는 권한 항목이나 빠진 권한 값이 있으면 같다고 보지 않는다.
 test('KDN-TODO-290: 모르는 권한 항목이나 빠진 권한 값이 있으면 인수를 기록하지 않고 원본도 닫지 않는다', () => {
   const required = {claude: ['args', 'mode', 'sessionId'], codex: ['args', 'approval', 'sandbox']};

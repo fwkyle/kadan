@@ -116,7 +116,7 @@ function handoverMoments(role) {
 }
 
 // ---- 감시 주기 ----
-// states(분) → {entries, pid, locked, first?, screen?}. role의 세션만 이 상태를 따르고 나머지는 늘 살아 있다.
+// states(분) → {entries, pid, locked, first?, screen?, created?, pidNow?}(뒤의 둘은 watch-restart-gap.test.mjs와 같은 뜻). role의 세션만 이 상태를 따르고 나머지는 늘 살아 있다.
 // first: 그 순회의 첫 원장 읽기에만 보이는 옛 원장. work: 감독이 owner인 열린 업무.
 // leaf: 하위 없이 실행을 직접 맡고 비서의 질문도 받은 감독. 작업자 감시와 감독 점검 두 범위에 모두 든다.
 const QUESTION = {kind: 'send', mailId: 'q1', by: '비서', role: BOSS, t: stamp(0), expectReply: true, transport: 'mailbox'};
@@ -143,8 +143,8 @@ async function watch(role, states, {cycles = 9, seeded = [], leaf = false, work 
       return screen === undefined ? `${session} 화면 ${'abcdefghij'[minute % 10]}` : screen;
     }, list: () => [W, BOSS, TOP].flatMap(name => {
       const pid = name === role ? now.pid : PID[name];
-      return pid == null ? [] : [{session: sessionOf(name), pid}];
-    })},
+      return pid == null ? [] : [{session: sessionOf(name), pid, ...(name === role && now.created ? {created: now.created} : {})}];
+    }), pid: session => (session === sessionOf(role) ? now.pidNow ?? now.pid : '1')},
     sendAlert: (to, message) => sent.push(`${minute}분 ${to} ${message.split('\n')[0]}`), sendNudge: () => {}, print: () => {},
     userNotify: true, record: e => rows.push({...e, t: stamp(minute), minute}),
     spawn: (bin, args = []) => { if (/osascript/.test(bin)) popups.push(args.join(' ')); return {status: 0, stdout: ''}; },
@@ -507,4 +507,67 @@ test('자기 세션을 끄는 명령은 복원 잠금을 쥐지 않은 채 넘�
   assert.deepEqual([atHandoff, held(rig.lock), rig.stops, rig.recorded()], [false, false, [], 0]);
   assert.equal(rig.run({selfStop: null}).ok, true);
   assert.deepEqual([atStop, held(rig.lock), rig.recorded()], [true, false, 1]);
+});
+
+// ======== KDN-TODO-513: 감시기를 다시 켠 뒤의 감독 '모름'(빈 화면) ========
+const openUnknown = {kind: 'alert', id: HEALTH, alertKind: '모름', level: 'AMBER', role: BOSS, session: sessionOf(BOSS),
+  recipient: TOP, delivered: true, by: 'watch', t: stamp(0)};
+test('513: 열린 모름을 이어받은 감시기는 감독 화면이 계속 비어 있으면 닫지도 다시 알리지도 않는다', async () => {
+  for (const screen of ['', '  \n ']) {
+    const blank = {...live(BOSS), screen};
+    // 다시 켜기 전: 3순회째에 한 번 열린다.
+    opensAt(await watch(BOSS, minute => (minute < AT ? live(BOSS) : blank)), AT + 2, '모름', '열림');
+    assert.deepEqual(await watch(BOSS, () => blank, {seeded: [openUnknown]}), quiet);
+  }
+});
+
+test('513: 다시 켠 뒤 화면이 돌아와 있으면 첫 순회에 닫고, 빈 화면 뒤에 돌아오면 그 순회에 닫는다', async () => {
+  const closed = minute => ({alerts: [`${minute}분 ${HEALTH} 모름 해소`], sent: [], popups: 0});
+  assert.deepEqual(await watch(BOSS, () => live(BOSS), {seeded: [openUnknown]}), closed(0));
+  assert.deepEqual(await watch(BOSS, minute => ({...live(BOSS), ...(minute < 2 ? {screen: ''} : {})}), {seeded: [openUnknown]}), closed(2));
+});
+
+test('513: 닫힌 뒤의 빈 화면과, 열린 모름이 없던 재시작은 지금처럼 3순회째에 연다', async () => {
+  const again = await watch(BOSS, minute => ({...live(BOSS), ...(minute >= 2 ? {screen: ''} : {})}), {seeded: [openUnknown]});
+  assert.deepEqual(again.alerts, [`0분 ${HEALTH} 모름 해소`, `4분 ${HEALTH} 모름`]);
+  opensAt(await watch(BOSS, () => ({...live(BOSS), screen: ''})), 2, '모름', '열린 모름 없음');
+  opensAt(await watch(BOSS, () => ({...live(BOSS), screen: ''}), {seeded: [openUnknown, {...openUnknown, resolved: true}]}), 2, '모름', '이미 닫힘');
+});
+
+test('513: 읽기 실패·PID 불일치로 열린 모름도 닫혔다 다시 열리지 않고, 세션이 사라지면 그대로 이어진다', async () => {
+  const blind = {...live(BOSS), screen: new Error('화면 읽기 실패(시험)')};
+  for (const state of [blind, {...alive, pid: '999'}]) assert.deepEqual(await watch(BOSS, () => state, {seeded: [openUnknown]}), quiet);
+  const mixed = await watch(BOSS, minute => (minute === 1 ? blind : {...live(BOSS), screen: ''}), {seeded: [openUnknown]});
+  assert.deepEqual(mixed, quiet);
+});
+
+// ======== KDN-TODO-244: 재시작 근거가 없는 감독의 새 시작(`kadan stop` 뒤 `kadan start`) ========
+const startedBoss = at => {
+  const stopped = [...base(), {kind: 'stop', role: BOSS, session: sessionOf(BOSS), by: TOP, t: stamp(at - 0.1)}];
+  const entries = [...stopped, {...base()[1], panePid: '200', t: stamp(at)}], first = alive.entries;
+  return {
+    end: {entries, pid: '200', locked: false},
+    '목록에는 없고 그 직후 새로 떴음': {entries, first, pid: null, pidNow: '200', locked: false},
+    '원장은 옛것, 목록은 새 PID': {entries, first, pid: '200', locked: false},
+    '세션은 떴고 시작 기록은 아직': {entries: stopped, pid: '200', created: (T0 + at * MIN) / 1000, locked: false},
+  };
+};
+for (const [name, options] of SCOPES) test(`244: 새로 시작한 지 1분 안의 살아 있는 감독은 죽음·모름이 아니다(${name})`, async () => {
+  const at = startedBoss(AT - 0.2);
+  for (const gap of Object.keys(at).slice(1)) assert.deepEqual(await watch(BOSS, upTo(BOSS, at[gap], at.end), options), quiet, gap);
+});
+
+test('244: 1분 안이라도 감독 프로세스가 없으면 바로 죽음이고, 1분이 지나도 어긋나 있으면 모름이다', async () => {
+  const at = startedBoss(AT - 0.2);
+  opensAt(await watch(BOSS, upTo(BOSS, {...at.end, first: alive.entries, pid: null})), AT, '죽음', '프로세스 없음');
+  opensAt(await watch(BOSS, upTo(BOSS, at['세션은 떴고 시작 기록은 아직'])), AT + 1, '모름', '기록이 끝내 없음');
+});
+
+test('513: 이어받기는 원장을 더 읽지 않는다(열린 모름이 있든 없든 순회마다 읽기 횟수가 같다)', async () => {
+  const readsWith = async seeded => {
+    const reads = {};
+    await watch(BOSS, () => ({...live(BOSS), screen: ''}), {seeded, onRead: minute => { reads[minute] = (reads[minute] ?? 0) + 1; }});
+    return reads;
+  };
+  assert.deepEqual(await readsWith([openUnknown]), await readsWith([]));
 });

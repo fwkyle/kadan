@@ -3,7 +3,8 @@
 import { taskIdentity } from "../task-identity.mjs";
 import { CardStore } from "../card-store.mjs";
 import { floor } from "../floor.mjs";
-import { ledgerHome, readLedger, readRecoveryLedger } from "../ledger.mjs";
+import { ledgerHome, readRecoveryLedger } from "../ledger.mjs";
+import { createReadAhead } from "../read-ahead.mjs";
 import { die } from "../cli-basics.mjs";
 import { pendingCardsFor } from "../cli-start-support.mjs";
 import { readSettings } from "../runner-settings.mjs";
@@ -63,7 +64,9 @@ export function cmdClaude(argv, flags) {
   if (floor.name !== "tmux") die("claude refresh는 tmux 바닥에서만 쓴다", 2);
 
   const home = ledgerHome();
-  const entries = readLedger(home);
+  // 역할마다 보내기·끄기 직전에 원장을 다시 본다(세대 확인). 처음 한 번만 전체를 읽고 그 뒤에는 붙은 줄만 이어 읽는다.
+  const { readEntries } = createReadAhead(home);
+  const entries = readEntries();
   const cards = new CardStore(home).listSummaries();
   const pendingCards = (all, role) => pendingCardsFor(taskIdentity(cards).project(all), role);
   const live = floor.list().filter((item) => item.alive !== false && String(item.session).startsWith("kadan-"));
@@ -75,14 +78,14 @@ export function cmdClaude(argv, flags) {
   }
 
   if (nudge) {
-    const results = runNudge({ entriesOf: () => readLedger(home), floor, pendingCards, roles: chosen,
+    const results = runNudge({ entriesOf: readEntries, floor, pendingCards, roles: chosen,
       intervalSec, sleep: sleepMs,
       guard: isSecretaryCaller(entries, process.env.KADAN_ROLE) ? secretaryGuard({ by: process.env.KADAN_ROLE,
         readRows: () => readRecoveryLedger(home, [AUTO_CONTINUE_RESUME_KIND]),
         record: row => appendLedger(row, home) }) : null,
       pressKey: (session, key, options) => sendTmuxKey(session, key, { ...options,
         humanIdleMs: humanIdleMsFor(entries.findLast(e => e.kind === 'start' && e.session === session)) }),
-      send: ({ escaped, ...options }) => guardedSend({ ...options,
+      send: ({ escaped, ...options }) => guardedSend({ ...options, readEntries,
         record: entry => appendLedger(entry.kind === 'send'
           ? { ...entry, nudge: true, ...(escaped ? { escaped: true } : {}) } : entry, home) }),
     });
@@ -109,7 +112,7 @@ export function cmdClaude(argv, flags) {
   const settings = readSettings(home);
   const results = runRefresh({
     roles: chosen,
-    entriesOf: () => readLedger(home),
+    entriesOf: readEntries,
     floor,
     pendingCards,
     restart: ({ role, session, flags: restartFlags }) => restartRole({ home, role, session, flags: restartFlags, floor, settings, deps }),

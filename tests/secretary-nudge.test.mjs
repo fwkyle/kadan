@@ -313,9 +313,14 @@ test('화면이 그대로면 Enter 한 번, 비서 아닌 호출에는 Enter 직
     const r = pasting({ screen });
     assert.deepEqual(r.ops.filter(op => op === 'key:Enter'), ['key:Enter'], screen);
   }
-  const plain = pasting({ during: genericDialog(), guard: null });
+  const plain = pasting({ guard: null });
   assert.ok(plain.ops.includes('key:Enter'));
   assert.equal(plain.given[0].beforeEnter, undefined);
+  // 비서 아닌 호출도 1초 사이 선택 창이 뜨면 바닥(sendTmux)이 Enter를 누르지 않는다(KDN-TODO-126).
+  const covered = pasting({ during: genericDialog(), guard: null });
+  assert.ok(covered.ops.includes('paste-buffer'));
+  assert.ok(!covered.ops.includes('key:Enter'));
+  assert.equal(covered.given[0].beforeEnter, undefined);
 });
 
 // ee73824c-2 = 05ea52ba-2: 로그인 만료는 사람이 /login 해야 한다.

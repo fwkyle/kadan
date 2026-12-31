@@ -5,10 +5,12 @@
 // 결정식 검사 하나만 한다: 감시기가 이미 읽은 화면(collectRoles)에 정상 감시와 같은 낱말표 판정(currentStopPhrases)을 한 번 돌린다.
 // 화면을 새로 읽지 않고 원장을 읽지 않고 AI를 부르지 않고 키를 보내지 않는다. 상태도 두지 않는다(같은 화면이면 같은 경보 id라
 // 기존 경보 중복 막기가 한 번만 알린다). 정체 시간·자동 재개·큐 재개는 대기 세션에 붙지 않는다.
-// 세션이 사라진 것은 알리지 않는다(대기 세션의 죽음은 이 검사의 범위 밖이다).
+// 세션이 사라진 것은 아래 assessWaitingGone이 따로 본다.
 import { WORKER_PHRASES, phraseOfLine, currentStopPhrases } from "./watch-stop-phrases.mjs";
 import { shortDigest, changeDigest } from "./watch-roles.mjs";
 import { workingClockText, withoutWorkingResumeStops } from "./watch-status-line.mjs";
+import { lastLifecycle, startPid } from "./lifecycle-tail.mjs";
+import { watchEntries } from "./watch-ledger-handle.mjs";
 
 // 대기 표시 실행의 화면이 일하는 표시 없이 이 시간 동안 그대로면 한 번 알린다(아래 assessWaitingCap). 설정이 아닌 상수다.
 // 감독 정기 점검(SUPERVISOR_CHECK_MS, 1시간)과 같은 값: 감독이 "하위 결과 대기"로 한 번 정상 판정을 받는 동안에는 조용하고,
@@ -56,6 +58,70 @@ export function assessWaitingStops(waitingSessions, observations) {
   return alerts;
 }
 
+// 대기 표시 실행의 세션이 이어서 이만큼의 순회에 없으면 한 번 알린다(KDN-TODO-481). 끄기 기록이 세션보다 늦게 적히는 틈을 넘기는 값이다.
+export const WAITING_GONE_CYCLES = 3;
+export const waitingGoneId = (session) => `waiting-stop:${session}:gone`;
+
+// 세대: 그 세션의 마지막 수명 기록. 관측값의 startedAt과 견주지 않는다 — 살아 있는 세션을 다시 연 start(명령 없음)가 있으면
+// startedAt은 처음 띄운 시각이라 늘 다르고, 그 세대가 정말 사라져도 끝내 알리지 못한다.
+const generationOf = (last) => `${last?.kind}|${last?.t}|${startPid(last)}`;
+
+// 다시 읽은 원장으로 본 "사라진 것이 아닌 세션": 마지막 수명 기록이 stop(끄기·재우기·재시작·교대한 선임 종료)이거나,
+// 이번 순회가 본 기록(seen) 뒤에 새 start가 적혔거나(복구·끝난 재시작), 지금 세대가 시작된 뒤 이 역할의 책임을 넘긴
+// 인계 기록이 있다. 돌려주는 함수를 그 순회의 모든 세션이 같이 쓴다:
+// 인계 기록은 여기서 한 번만 읽어, 세션이 한꺼번에 많이 사라져도 세션마다 다시 읽지 않는다.
+export function endedOnPurpose(entries) {
+  const handedAt = new Map();
+  for (const e of watchEntries(entries, ["handover"])) {
+    if (e?.kind !== "handover" || (e.phase !== "transferred" && e.phase !== "complete")) continue;
+    handedAt.set(e.from, Math.max(handedAt.get(e.from) ?? 0, Date.parse(e.t) || 0));
+  }
+  return ({ session, role }, seen) => {
+    const last = lastLifecycle(entries, session);
+    return last?.kind === "stop" || generationOf(last) !== generationOf(seen)
+      || handedAt.get(role) >= Date.parse(last?.t);
+  };
+}
+
+// 감시기를 다시 켤 때 원장에 열려 있던 사라짐 경보를 이어받을 상태. last: 그 세션의 마지막 수명 기록, loggedAt: 경보가 적힌 시각.
+// 경보 뒤에 끄기나 새 시작이 적혔으면 앞 세대의 경보라 이어받지 않는다(null). 새 세대의 사라짐을 가리지 않게 한다.
+export function restoredGone(last, loggedAt) {
+  if (last?.kind !== "start" || Date.parse(last.t) > Date.parse(loggedAt)) return null;
+  return { generation: generationOf(last), cycles: WAITING_GONE_CYCLES, open: true, ended: false };
+}
+
+// previous: 세션 → {generation, cycles, open, ended}. 감시기 메모리에만 두고, 열린 경보만 재시작 때 이어받는다(위 restoredGone).
+// 세대가 바뀌면 앞 세대의 셈과 경보를 버리고 처음부터 센다.
+// last(session): 이번 순회가 읽은 원장의 마지막 수명 기록(접힌 상태 조회 한 번). stop이면 셈도 경보도 버린다.
+// confirm(entry, last): 원장을 다시 읽은 결과. 'alert' 알린다 / 'ended' 사라진 것이 아니다(그 세대는 다시 묻지 않는다) /
+// 'retry' 못 읽었다(다음 순회에 다시). 셈이 찬 세션에만 부른다.
+// 세션이 있거나, 대기 표시가 풀렸거나, PID만 다르면 셈하지 않는다. 한 세션에 대기 실행이 여럿이어도 경보는 하나다.
+// 이 데이터가 10배면? 메모리는 사라진 대기 세션 수에 비례한다. 원장이 10배여도 매 순회의 일은 그대로다.
+export function assessWaitingGone(previous, waitingSessions, observations, { last, confirm }) {
+  const states = new Map(), alerts = [], gone = new Map();
+  for (const entry of waitingSessions ?? []) {
+    if (observations.get(entry.session)?.alive !== false) continue;
+    gone.set(entry.session, [...(gone.get(entry.session) ?? []), entry]);
+  }
+  for (const [session, [entry, ...others]] of gone) {
+    const seen = last(session), generation = generationOf(seen), kept = previous.get(session);
+    if (seen?.kind === "stop") continue;
+    const before = kept && kept.generation === generation ? kept : null;
+    const cycles = (before?.cycles ?? 0) + 1;
+    const settled = before?.open === true || before?.ended === true;
+    const answer = settled || cycles < WAITING_GONE_CYCLES ? null : confirm(entry, seen);
+    const open = before?.open === true || answer === "alert", ended = before?.ended === true || answer === "ended";
+    states.set(session, { generation, cycles, open, ended });
+    if (!open) continue;
+    alerts.push({
+      id: waitingGoneId(session), kind: "대기중정지", level: "AMBER", role: entry.role, session,
+      taskId: entry.taskId, executionKey: entry.executionKey ?? null, otherExecutions: others.length,
+      dispatcher: entry.by, waitingAt: entry.card.activityAt, waitingNote: waitingNote(entry.card),
+    });
+  }
+  return { states, alerts };
+}
+
 // 대기 시간 상한(마지막 그물, 2026-11-20): 대기 표시 실행의 화면이 일하는 표시 없이 capMs 동안 그대로면 `대기중장기정지` 1회.
 // Why: 위 정지 화면 검사는 이미 아는 문구만 본다. 모르는 오류 화면이나 문구 검사가 놓치는 모양에 멈춘 대기는 여전히 조용했다.
 // 화면 문구를 읽지 않고 두 가지만 본다: (1) 턴이 도는 중인가 — 화면 아래에 일하는 줄이 있고 그 줄의 시계 글자가 직전 순회와 다르다.
@@ -96,7 +162,7 @@ export function assessWaitingCap(previous, waitingSessions, observations, {
     const id = capId(entry);
     const before = previous.get(id);
     const seen = observations.get(entry.session);
-    // 세션이 사라졌으면 상태를 버린다(대기 세션의 죽음은 이 검사의 범위 밖이다. 열린 경보는 해소로 닫힌다).
+    // 세션이 사라졌으면 상태를 버린다(사라진 것은 위 assessWaitingGone이 본다. 열린 경보는 해소로 닫힌다).
     if (!seen || seen.alive === false) continue;
     // 제외는 화면과 무관하게 확인되므로 화면을 못 읽은 순회에도 먼저 본다. 미루면 답을 기다린 시간까지 이어 세게 된다(검수 74a82ac8-3).
     if (excluded(entry)) continue;

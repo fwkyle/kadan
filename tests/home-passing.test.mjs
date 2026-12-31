@@ -237,7 +237,7 @@ test('계정 창 자동 선택: tmux 호출이 넘긴 home의 설정만 쓰고, 
   const live = [`has-session -t ${at}`, `display-message -p -t ${at}: #{pane_pid}|#{pane_dead}`];
   const key = name => [...live, `display-message -p -t ${at}: #{pane_in_mode}`,
     `list-clients -t ${at} -F #{client_created} #{client_activity}`, `show-options -t ${at}: -qv @kadan_human_input`,
-    'beforeKey', `send-keys -t ${at}: ${name}`];
+    live[1], 'beforeKey', `send-keys -t ${at}: ${name}`];
   // 화면 읽기 → 생존 확인 두 번 → 키 셋 → 거절(허용 밖 키는 호출 없음, PID 불일치는 확인까지만, 화면 확인 없음은 호출 없음)
   const want = [`capture-pane -p -J -t ${at}:`, live[1], live[1], ...['Up', 'Down', 'Enter'].flatMap(key), ...live];
   const shape = dir => want.map(line => (line === 'beforeKey' ? line : conf(dir) + line));

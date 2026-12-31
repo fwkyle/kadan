@@ -65,7 +65,9 @@ import {
 import { eligibleStallAlerts } from "./watch-judge.mjs";
 import { assessIdleStop, IDLE_STOP_AFTER_MS, hasOpenQuestion } from "./watch-status-line.mjs";
 import { assessHoldWorking, resumeBlockedRoles } from "./watch-hold-working.mjs";
-import { assessWaitingStops, assessWaitingCap } from "./watch-waiting-stop.mjs";
+import {
+  assessWaitingCap, assessWaitingGone, assessWaitingStops, endedOnPurpose, restoredGone, waitingGoneId,
+} from './watch-waiting-stop.mjs';
 import { assessSupervisorIdle, buildIdleNudge, waitingExcluder } from "./watch-supervisor.mjs";
 import { superProfiles } from "./super-role.mjs";
 import {
@@ -177,6 +179,26 @@ function restartUnderway({session, alive, expectedPid, home, readEntries}) {
     const last = lastLifecycle(readEntries(), session);
     if (last?.kind === "stop") return last.restart === true || !alive;
     return Boolean(last?.restartOf) && String(startPid(last)) !== String(expectedPid);
+  } catch { return false; }
+}
+
+// 재시작 근거가 없어도 새로 시작한 지 1분 안이고 프로세스가 살아 있으면 죽음이 아니다(`kadan stop` 뒤 `kadan start`, KDN-TODO-244).
+// 순회가 원장이나 세션 목록을 읽은 뒤 새로 시작했거나, 세션은 떴는데 시작 기록이 아직이면 그 순회에는 없거나 PID가 다르게 보인다.
+// 근거는 다시 읽은 원장의 마지막 수명 기록이다: 1분 안의 start이고 그 PID가 지금 살아 있는 PID와 같다.
+// 이번 세션의 시작 기록이 아직이면(마지막 기록이 이 세션의 생성보다 앞선다) 세션 목록의 생성 시각이 1분 안인 것으로 대신한다.
+// 생성 시각은 초 단위로 버린 값이라 이 세션의 시작 기록보다 늦지 않다. 기록이 이미 있는데 PID가 다르면 가리지 않는다.
+// 목록에 없던 세션은 지금 살아 있는지 바닥에 한 번 더 묻는다. 확인하지 못하면 근거 없음이다(가리지 않는다).
+// 이 데이터가 10배면? 위 restartUnderway와 같다: 새로 사라졌거나 어긋난 세션에만 원장 재읽기 한 번과 PID 조회 한 번까지다.
+const JUST_STARTED_MS = 60_000;
+function justStarted({session, seen, created, now, floor, readEntries}) {
+  const recent = at => Math.abs(now - at) < JUST_STARTED_MS;
+  try {
+    const last = lastLifecycle(readEntries(), session);
+    const recorded = last?.kind === "start" && !(Date.parse(last.t) < created * 1000);
+    if (!recorded && seen.alive === true && recent(created * 1000)) return true;
+    if (last?.kind !== "start" || !recent(Date.parse(last.t))) return false;
+    const pid = seen.alive === true ? seen.pid : floor.pid(session);
+    return pid != null && String(pid) === String(startPid(last));
   } catch { return false; }
 }
 
@@ -356,6 +378,7 @@ export async function runWatch({
   // 감독 세션의 화면 지문·생존 추적. 작업자 상태와 분리해 둔다 — 같은 맵에 넣으면 감독이 정체 AI·완료후보
   // 경로로 흘러든다. 유휴 판정(놀고 있음)과 죽은 감독 건너뛰기에만 쓴다.
   let supervisorStates = new Map();
+  let startingSessions = new Set();   // 앞 순회에 막 시작했다고 봐준 세션(justStarted)
   let queuedStates = new Map();
   let idleStopStates = new Map();
   // 일시정지 중 작업 감지: 지난 순회 상태와, 이미 경보를 낸 hold(카드@역할@hold 진입 시각). 메모리에만 둔다.
@@ -363,6 +386,7 @@ export async function runWatch({
   const holdWorkingAlerted = new Set();
   // 대기 시간 상한: 대기 실행마다 화면이 그대로인 시간(경보 id → 상태). 메모리에만 둔다(재시작하면 첫 판정에서 대기 표시 시각부터 이어 센다).
   let waitingCapStates = new Map();
+  let waitingGoneStates = new Map();   // 사라진 대기 세션 → {generation, cycles, open, ended}(assessWaitingGone)
   let waitingCapJudged = false; // 켜진 뒤 대기 시간 상한을 한 번이라도 판정했는가(첫 판정만 대기 표시 시각부터 이어 센다)
   const pendingCompletions = new Map();
   // 재시작 첫 순회에 같은 경보를 다시 본내지 않게, 원장의 미해소 경보를 직전 상태로 복원한다.
@@ -536,7 +560,16 @@ export async function runWatch({
         // 열려 있던 작업자 죽음은 그 상태를 이어받는다. 비워 두면 여전히 죽어 있어도 첫 순회에 해소로 닫힌다(죽음은 산 것을 본 뒤에만 열린다).
         // 다시 살아 있거나, 그 사이 일부러 껐거나, 감시 대상에서 빠졌으면 이번 순회의 기존 판정이 닫는다.
         if (a.session && a.id === `death:${a.session}`) roleStates.set(a.session, {role: a.role, alive: false, deathActive: true});
+        // 열려 있던 감독 모름도 이어받는다(위 seedAlertState 결과만 쓴다. 새 원장 읽기 없음).
+        if (a.kind === '모름' && a.session && a.id === `supervisor-health:${a.session}`) {
+          supervisorHealth.seedUnknown(a.session);
+        }
         if (a.id.startsWith('hold-working:')) holdWorkingAlerted.add(a.id.slice('hold-working:'.length));
+        // 열려 있던 대기 세션 사라짐도 같은 세대면 이어받는다(이미 읽은 원장만 본다). 세션이 돌아왔거나 세대가 바뀌었으면 첫 순회에 닫힌다.
+        if (a.session && a.id === waitingGoneId(a.session)) {
+          const gone = restoredGone(lastLifecycle(entries, a.session), seeded.loggedAt.get(a.id));
+          if (gone) waitingGoneStates.set(a.session, gone);
+        }
         // 열려 있던 대기 시간 상한 경보는 재시작 뒤 처음 본 화면을 기준으로 이어 둔다(첫 순회에 닫혔다가 1시간 뒤 다시 울리지 않게).
         if (a.id.startsWith('waiting-cap:')) waitingCapStates.set(a.id, {digest:null, stillMs:0, clockText:null, alert:a});
         // 감시 AI를 켠 경우에만 미해소 점검 오류도 복원한다. 성공한 다음 점검이 닫는다.
@@ -725,8 +758,8 @@ export async function runWatch({
     // 죽은 세션만 확인한다: 일부러 끈 것이면 작업자 감시도 죽음 경보를 내지 않는다(감독 점검과 같은 판정).
     // 방금까지 살아 있던 세션이 사라졌거나 PID가 어긋났으면 재시작 틈인지도 본다(assessRoles가 한 순회만 봐준다).
     // 직전 순회의 상태는 아래에서 이번 순회 값으로 바뀌므로 여기서 본다(감독의 상태는 supervisorStates에 있다).
-    const vanished = (s,o) => (roleStates.get(s)?.alive===true || supervisorStates.get(s)?.alive===true)
-      && (o.alive===false || (o.expectedPid!=null && String(o.pid)!==String(o.expectedPid)));
+    const lostNow = o => o.alive===false || (o.expectedPid!=null && String(o.pid)!==String(o.expectedPid));
+    const vanished = (s,o) => (roleStates.get(s)?.alive===true || supervisorStates.get(s)?.alive===true) && lostNow(o);
     const gapBySession = new Map();
     const inRestartGap = (s,o) => {
       if (!vanished(s,o)) return false;
@@ -734,15 +767,26 @@ export async function runWatch({
         home:homeNow(), readEntries}));
       return gapBySession.get(s);
     };
+    // 앞 순회에 막 시작했다고 봐준 세션은 그 1분이 끝날 때까지 이어서 확인한다. 이미 열린 죽음은 앞 상태가 살아 있음이 아니라 해당 없다.
+    const startedAt = new Map(liveItems.map(item => [item.session, item.created]));
+    const startingNow = new Map();
+    const inStartGap = (s,o) => {
+      if (!vanished(s,o) && !(startingSessions.has(s) && lostNow(o))) return false;
+      if (!startingNow.has(s)) startingNow.set(s, justStarted({session:s, seen:o, created:startedAt.get(s),
+        now:cycleAt, floor, readEntries}));
+      return startingNow.get(s);
+    };
     const workerObservations = new Map(scoped.map(([s,o]) => o.alive===false && intendedStop(entries,s) ? [s,{...o,stoppedOnPurpose:true}]
       : inRestartGap(s,o) ? [s,{...o,restarting:true}]
+      : inStartGap(s,o) ? [s,{...o,starting:true}]
       : [s,o]));
     // 감독 응답 점검도 같은 틈을 그 순회 한 번만 봐준다. 다음 순회에는 직전 상태가 살아 있음이 아니라서 저절로 빠진다.
     // 이미 열린 감독 죽음·모름은 봐주지 않는다(봐주면 닫혔다 다시 울린다).
     const supervisorGaps = new Set([...(supervisorScope?.sessions ?? [])].filter(s => {
       const o = roles.observations.get(s);
-      return o && !activeAlerts.some(a => a.id === `supervisor-health:${s}`) && inRestartGap(s,o);
+      return o && !activeAlerts.some(a => a.id === `supervisor-health:${s}`) && (inRestartGap(s,o) || inStartGap(s,o));
     }));
+    if (!observationError) startingSessions = new Set([...startingNow].filter(([, starting]) => starting).map(([s]) => s));
     // 사람 선택 창(watch-choice-dialog.mjs): 읽은 모든 역할 화면에 결정식 판정을 돌린다. 슈퍼감독·비서(excluded)는 계정 창만 다룬다.
     // 계정 창은 조건이 맞으면 여기서 자동 선택한다(자동 행동 보류 중에는 누르지 않는다). 슈퍼감독 프로필 표는 창이 보인 주기에만 필요하고,
     // 원장 길이가 그대로면 다시 만들지 않는다(dialogExclusion — 거르지 않은 원장 배열 mailEntries의 길이가 기준이다).
@@ -1127,6 +1171,21 @@ export async function runWatch({
     // 원장도 읽지 않고 상태도 두지 않는다. 받는 쪽은 다른 경보와 같은 경로(아래 explainAlertRoute)가 고른다.
     // 관찰 실패 주기에는 판정하지 않는다(열린 경보는 아래 observationError 이월이 그대로 둔다).
     const waitingStops=observationError||!scope ? [] : assessWaitingStops(scope.waitingSessions,withoutDrafts(roles.observations));
+    // 대기 세션이 사라졌는가. 매 순회에는 이미 읽은 세션 목록과 접힌 수명 상태만 본다. 셈이 찬 세션이 있는 순회에만 원장을 한 번 다시
+    // 읽어(그 순회의 모든 세션이 같이 쓴다) 그 사이 적힌 끄기·인계·새 시작을 확인한다. 원장이 10배면 그 한 번이 읽는 인계 건수만 10배다.
+    let ended = null;
+    const waitingGone = observationError || !scope
+      ? {states: waitingGoneStates, alerts: []}
+      : assessWaitingGone(waitingGoneStates, scope.waitingSessions, roles.observations, {
+          last: session => lastLifecycle(entries, session),
+          confirm: (entry, seen) => {
+            try {
+              ended ??= endedOnPurpose(readEntries());
+              return ended(entry, seen) ? 'ended' : 'alert';
+            } catch { return 'retry'; }
+          },
+        });
+    waitingGoneStates = waitingGone.states;
     // 백그라운드 셸 표시로 멈춤을 늦추는 중인 세션(held)도 화면이 그대로라서 나는 정체 후보(경보·정체 판정 AI)에서 뺀다.
     // 멈춤이 4분에 먼저 나가 5분의 정체를 대신하던 자리라, 멈춤만 늦추면 정체가 그 자리를 채운다. 상한이 지나면 멈춤이 나가고
     // 정체는 지금처럼 멈춤 세션에서 빠진다. 죽음·끊김·한도·완료후보는 이 집합과 무관하다.
@@ -1519,6 +1578,7 @@ export async function runWatch({
       ...idleStopAssessment.alerts.filter(a=>!confirmationDeferred(a)),
       ...holdWorking.alerts,
       ...waitingStops.filter(a=>!(isAutoContinueStopLine(a.line)&&resumedQuiet(a))),
+      ...waitingGone.alerts,
       ...waitingCap.alerts,
       ...(!observationError ? rateLimitRetry.alerts ?? [] : []),
       ...(!observationError ? (queueResume.alerts ?? []).filter(a=>!choice.handled.has(a.session)) : []),

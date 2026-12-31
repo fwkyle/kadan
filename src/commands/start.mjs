@@ -1,7 +1,7 @@
 // kadan start (HW-3-impl: cli.mjs에서 옮김)
 import { startRoleProfile } from "../role-instructions.mjs";
-import { activeReviewerModels, floorIdentityOf, isExtraReviewerRole, reviewerBoard, reviewerLaunch, reviewerLaunchAs, reviewerLaunchExtra } from "../reviewer-launch.mjs";
-import { releaseExtraReviewerPicks, reserveExtraReviewerPick } from "../extra-reviewer-picks.mjs";
+import { reviewerLaunchAs } from "../reviewer-launch.mjs";
+import { pickReviewerLaunch, releaseExtraReviewerPicks } from "../extra-reviewer-picks.mjs";
 import { pickCompareLaunch } from "../runner-compare.mjs";
 import { findAllBlocked, lacksEffort, launchFor, launchForFallback, launchForHard, readSettings, HARD_ROLE, PROFILE_ROLES } from "../runner-settings.mjs";
 import { settingsCells, slotHome } from "../runner-slots.mjs";
@@ -26,6 +26,8 @@ import { normalizeAiCommand } from "../ai-identity.mjs";
 import { startConversationCertainty } from "../conversation-ref.mjs";
 import { die, sessionName, lastStartFor } from "../cli-basics.mjs";
 import {sessionOwner} from '../session-ownership.mjs';
+import { knownPid } from "../restart.mjs";
+import { createReadAhead } from "../read-ahead.mjs";
 import { guardedSend } from "../cli-guarded-send.mjs";
 import { BRIEF_RECORD_RETRIES, briefStartedRole, briefRetryOptions, latestStartOf, sameGenerationCheck } from "../start-brief.mjs";
 import { autopilotState } from "../autopilot.mjs";
@@ -145,6 +147,18 @@ function blockedLaunchMessage(settings, launch, hard) {
     + `${change}, ${unblock}로 차단을 풀거나, ${as} 실행기:모델[:강도]로 다른 모델을 지정하라`;
 }
 
+// 시작 기록을 남기지 못한 세션을 닫고 결과 글을 돌려준다. 이름만 보고 끄지 않는다: 창을 여는 사이 방금 만든 프로세스가 사라지고
+// 같은 이름에 다른 세션이 떴을 수 있다. 지금 pane PID가 이번에 만든 것과 같을 때만 끄고, 다르거나 모르면 두고 알린다(reopen.mjs와 같은 기준).
+export function closeUnrecordedStart({ floor, session, evidence }) {
+  const created = knownPid(evidence?.panePid ?? evidence?.rottiePid);
+  let current = null;
+  try { current = knownPid(floor.pid(session)); } catch { /* 모름으로 둔다 */ }
+  if (!created || !current) return `방금 만든 ${session}인지 확인하지 못해 닫지 않았다(직접 확인: kadan read ${session.replace(/^kadan-/, "")})`;
+  if (current !== created) return `${session}은 이번 호출이 만든 프로세스(pane PID ${created})가 아니라서(지금 ${current}) 닫지 않았다(직접 확인)`;
+  try { floor.stop(session); return `방금 만든 ${session}을 닫았다`; }
+  catch { return `방금 만든 ${session}을 닫지 못했다(직접 확인)`; }
+}
+
 export const START_USAGE =
   "사용법: kadan start <역할> [--hidden] [--cmd <명령> [--reason 이유] | --fallback N --reason 이유 | --as 실행기:모델[:강도] [--reason 이유]] [--profile secretary|super|conductor|worker|reviewer|solo (solo는 자유 세션: --cmd 필수, 관계표·지침·발령 없음)] [--preset 프리셋 | --work 업무키] [--difficulty normal|hard (hard도 --fallback N 가능: 어려운 일 작업자 자리의 대체 후보)] [--for 작업자역할] [--no-prompt]";
 
@@ -174,17 +188,19 @@ export function cmdStart(argv, flags, { createOnly = false, unusedOnly = false }
   if (!preflight.ok) die(preflight.message, 2);
   if (preflight.switched) console.error(`로티 경로 자동 교정: ${preflight.switched.from ?? "(없음)"} → ${preflight.switched.to} (켜진 로티 1개, 연결 확인)`);
   const session = sessionName(role);
+  // 이 명령의 원장 읽개: 처음 한 번만 전체를 읽고 그 뒤에는 붙은 줄만 이어 읽는다(결과는 readLedger와 같다). 원장이 10배면 그 한 번만 10배다.
+  const { readEntries } = createReadAhead(ledgerHome());
   let startEntries;
   try {
     // 이름 충돌과 이전 세대 안내는 같은 시작 전 원장으로 판단한다.
-    startEntries = readLedger(ledgerHome());
+    startEntries = readEntries();
     sessionOwner(startEntries, session, role);
   }
   catch (error) { die(error.message, 2); }
   const reusing = floor.alive(session);
   if (createOnly && reusing) throw sessionExists(session);
   if (unusedOnly && startEntries.some(e => e.kind === "start" && e.role === role)) throw sessionExists(session);
-  const roleProfile = startRoleProfile({home:ledgerHome(),role,profile:flags.profile,previous:reusing?lastStartFor(session):null,reusing});
+  const roleProfile = startRoleProfile({home:ledgerHome(),role,profile:flags.profile,previous:reusing?lastStartFor(session,readEntries()):null,reusing});
   // 자유 세션(solo)의 경계는 세션을 만들기 전에 모두 거절로 끝낸다(종료 2). 관계표는 읽기만 하고 고치지 않는다(solo-guard.mjs).
   if (roleProfile === SOLO_PROFILE && flags.parent !== undefined) die(soloParentMessage, 2);
   if (roleProfile === SOLO_PROFILE && !reusing && !(typeof flags.cmd === "string" && flags.cmd.trim())) die(soloCmdMessage, 2);
@@ -281,25 +297,11 @@ export function cmdStart(argv, flags, { createOnly = false, unusedOnly = false }
     if (!floor.alive(workerSession)) die(`작업자가 살아 있지 않다: ${flags.for}`, 2);
     try {
       const pickSettings = readSettings(ledgerHome());
-      // 목록 길은 원장을 짧은 예약 잠금 안에서 다시 읽는다(동시에 뜨는 다른 검수자의 예약을 함께 본다).
-      const extraPath = !asChoice && isExtraReviewerRole(role) && pickSettings?.extraReviewers?.length > 0;
-      const picking = {settings: pickSettings, entries: extraPath ? null : readLedger(ledgerHome()),
-        workerRole: flags.for, workerSession, currentPid: floor.pid(workerSession)};
+      const picking = {settings: pickSettings, workerRole: flags.for, workerSession, currentPid: floor.pid(workerSession)};
       // --as와 함께면 프리셋의 검수자 후보를 훑지 않고 지정한 값 하나만 본다(프리셋에 검수자 값이 없어도 된다).
-      if (asChoice) asLaunch = reviewerLaunchAs({...picking, choice: asChoice});
-      // --as 없이 둘째 이상 검수자(<판>-검수자-2…)를 띄우고 추가 검수자 목록이 있으면 그 목록에서 고른다(비면 지금처럼 프리셋 후보).
-      else if (extraPath) {
-        // 짧은 예약 잠금 안에서: 원장 읽기 → 쓰는 모델 모으기(예약 포함) → 고르기 → 예약 기록. 창·로티를 띄우는 동안은 잠금을 쥐지 않는다.
-        reviewSelection = reserveExtraReviewerPick({home: ledgerHome(), role, workerRole: flags.for, board: reviewerBoard(role),
-          pick: reservedModels => {
-            const entries = readLedger(ledgerHome());
-            const usedModels = activeReviewerModels({entries, selfRole: role, board: reviewerBoard(role), workerRole: flags.for,
-              identityOf: floorIdentityOf(floor)});
-            for (const [model, by] of reservedModels) if (!usedModels.has(model)) usedModels.set(model, by);
-            return reviewerLaunchExtra({...picking, entries, preset: explicitPreset, usedModels});
-          }});
-      }
-      else reviewSelection = reviewerLaunch({...picking, preset: explicitPreset});
+      if (asChoice) asLaunch = reviewerLaunchAs({...picking, entries: readEntries(), choice: asChoice});
+      // --as가 없으면 검수자 1은 프리셋 후보, 둘째 이상(<판>-검수자-2…)은 추가 검수자 목록에서 고른다(extra-reviewer-picks.mjs).
+      else reviewSelection = pickReviewerLaunch({...picking, home: ledgerHome(), role, floor, preset: explicitPreset, readEntries, seen: startEntries.length});
     } catch (error) { die(error.message, 2); }
   }
   // --as: 고른 값을 검사하고 명령을 만든다. 그 자리의 설정 명령이 있으면 기록에 함께 남긴다(무엇 대신 띄웠는지).
@@ -466,7 +468,7 @@ export function cmdStart(argv, flags, { createOnly = false, unusedOnly = false }
       // 다른 대화 번호·다른 실행기로 재개하면 이어감이 아니다(우편 세대 판정과 같은 답: mail-generation.mjs).
       const resumed = resumesSameConversation(startEntries, role, flags.cmd);
       const inherited = flags["inherit-mail"] === true || resumed;
-      const kept = inherited ? unreadForRole(mailboxLetters(readLedger(ledgerHome())), role, { current: true }) : null;
+      const kept = inherited ? unreadForRole(mailboxLetters(readEntries()), role, { current: true }) : null;
       nameCheck = { nameReuse: { previousStartAt: previous.t ?? null, previousUnread: inherited ? kept : previousUnread, inherited } };
       console.error(`이름 재사용: '${role}'은 ${previous.t ?? "예전"}에 쓴 이름이다. ${inherited
         ? `이전 세대 ${kept ?? "?"}건 이어감(${resumed ? "같은 대화 resume" : "--inherit-mail, 바로 앞 세대만"}).`
@@ -483,7 +485,7 @@ export function cmdStart(argv, flags, { createOnly = false, unusedOnly = false }
     console.log(`이미 살아 있음: ${session}`);
     const existingPid = floor.pid(session);
     evidence =
-      floor.name === "herdr" ? { ...lastStartFor(session), panePid: existingPid }
+      floor.name === "herdr" ? { ...lastStartFor(session, readEntries()), panePid: existingPid }
       : { panePid: existingPid };
   } else {
     try {
@@ -561,9 +563,7 @@ export function cmdStart(argv, flags, { createOnly = false, unusedOnly = false }
     // 시작 기록이 없는 세션은 다음 start에서 재사용으로 읽혀 막히고 감시에도 잡히지 않는다(2026-10-08).
     // 방금 만든 세션만 닫는다. 재사용한 세션은 남의 세대라 건드리지 않는다.
     if (reusing) throw error;
-    let closed = true;
-    try { floor.stop(session); } catch { closed = false; }
-    die(`시작 기록 실패 — ${closed ? `방금 만든 ${session}을 닫았다` : `방금 만든 ${session}을 닫지 못했다(직접 확인)`}: ${error.message}`);
+    die(`시작 기록 실패 — ${closeUnrecordedStart({ floor, session, evidence })}: ${error.message}`);
   }
   // 시작 기록이 원장에 남았으니 추가 검수자 예약은 더 필요 없다(실패로 끝나면 프로세스 종료 때 지운다).
   releaseExtraReviewerPicks();
@@ -643,7 +643,7 @@ export function cmdStart(argv, flags, { createOnly = false, unusedOnly = false }
   const pinnedPid = pid == null ? null : String(pid), pinnedTerminal = rottieTerminalId ?? evidence.rottieTerminalId ?? null;
   briefStartedRole({
     role, session, roleProfile, reusing, cmd: startedCmd, noPrompt: flags["no-prompt"] === true, floor,
-    ...(lateAutopilotFor({ role, roleProfile }) ?? {}),
+    ...(lateAutopilotFor({ role, roleProfile, read: () => readEntries() }) ?? {}),
     tries: Number(env.KADAN_START_BRIEF_TRIES) || undefined, intervalMs: Number(env.KADAN_START_BRIEF_INTERVAL_MS) || undefined,
     // 사람 최근 입력 보류면 보호 시간 뒤 같은 세대에만 제한 재시도한다(start-brief.mjs sendBriefWithHoldRetry).
     ...briefRetryOptions(env),

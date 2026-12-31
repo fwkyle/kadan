@@ -10,6 +10,8 @@ const BOTTOM_LINES = 14;
 const FOOTER_LINES = 8;
 // 한 도구로 억제되는 T의 상한. 감독 정기 확인 간격(1시간)과 같아, 처음 본 뒤 최대 T+여유만 억제된다.
 export const TOOL_TIMEOUT_MAX_MS = 60 * 60_000;
+// 적힌 시간이 지난 뒤에 더 기다리는 여유. 감독 정기 확인과 작업자 정체 판정이 같이 쓴다.
+export const TOOL_TIMEOUT_GRACE_MS = 60_000;
 const INPUT_LINE = /^[❯>](?: .*)?$/u;
 const RULE = /^─{3,}$/u;
 // watch-status-line.mjs의 claude 일하는 줄(`✢ Grooving… (32s · ↓ 1.7k tokens)`)과 같은 모양이되 들여쓰지 않은 줄만이다.
