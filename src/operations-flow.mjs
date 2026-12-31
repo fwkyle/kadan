@@ -75,10 +75,11 @@ function eventReader(home,state=null,given=null){
 
 // 업무마다 감시 호출 사건 전체를 다시 거르지 않게, 실행 주소별 감시 호출 수를 한 번만 센다(업무 수 × 감시 호출 수 → 감시 호출 수).
 // 작업 주소가 없는 호출과 주소를 풀지 못한 호출은 어느 실행에도 세지 않는다(바꾸기 전 식 `keys.has(resolve(...).key)`와 같다).
+// 주소가 글이 아닌 줄(숫자 등)도 건너뛴다: 한 줄 때문에 후속 계산 전체가 예외로 끝났다(KDN-TODO-798).
 export function watchCallCounts(watchCalls,identity){
  const counts=new Map();
  for(const e of watchCalls){
-  if(!e.taskId)continue;
+  if(!e.taskId||typeof e.taskId!=='string')continue;
   const key=identity.resolve(e.taskId,e.executionKey).key;
   if(key!==undefined)counts.set(key,(counts.get(key)??0)+1);
  }
@@ -272,7 +273,7 @@ function followupFor(home,work,executions,context,now=stamp()){
  const identity=context.identity||taskIdentity(context.cards||[]),keys=new Set(work.executions.map(x=>x.key));
  // 목록(operationsFlowSummaries)은 문맥에서 한 번 센 표를 더한다. 표가 없는 문맥(상세·시험)은 예전처럼 직접 거른다.
  const linkedWatchCalls=context.watchCallsByKey?[...keys].reduce((n,key)=>n+(context.watchCallsByKey.get(key)??0),0)
-  :context.watchCalls?context.watchCalls.filter(e=>e.taskId&&keys.has(identity.resolve(e.taskId,e.executionKey).key)).length:null;
+  :context.watchCalls?context.watchCalls.filter(e=>e.taskId&&typeof e.taskId==='string'&&keys.has(identity.resolve(e.taskId,e.executionKey).key)).length:null;
  const workFacts=workFactsOf(work),opened=workFacts.opened,ended=workFacts.ended;
  const terminal=['done','cancelled'].includes(work.status);
  const cycles=Math.max(0,...work.executions.filter(c=>['implementation','fix','review'].includes(c.phase)).map(c=>Number(c.round)||0));

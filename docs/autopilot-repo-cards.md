@@ -105,7 +105,7 @@ kadan autopilot repo <소유자/이름> --required-checks test --required-checks
 kadan autopilot repo <소유자/이름> --clear requiredChecks
 ```
 
-- 이름은 GitHub 검사 화면에 보이는 이름과 글자 그대로 같아야 한다. 쉼표로 나누지 않고 이름마다 `--required-checks`를 반복한다(매트릭스 이름에 쉼표가 들어간다). `--required-checks=값` 꼴은 종료 코드 2로 거절한다.
+- 이름은 GitHub 검사 화면에 보이는 이름과 글자 그대로 같아야 한다. 쉼표로 나누지 않고 이름마다 `--required-checks`를 반복한다(매트릭스 이름에 쉼표가 들어간다). `--required-checks=값`처럼 등호로 붙인 꼴은 어느 옵션이든, 모르는 옵션과 함께 종료 코드 2로 거절한다.
 - 역할 세션은 **Autopilot이 꺼져 있어도** `--quote "<kyle 원문>"`이 있어야 등록하거나 지울 수 있고, 원장 `autopilot-repo-policy` 사건에 원문과 쓴 역할이 남는다. 사람 셸은 원문 없이 쓴다.
 - 빈 목록은 저장하지 않는다. 등록을 지우면 [관문 기준](#관문-기준-엄격완화)을 따른다: 완화 저장소는 검사가 없어도 통과할 수 있고, 엄격 저장소는 거절한다.
 

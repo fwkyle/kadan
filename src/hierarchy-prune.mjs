@@ -15,7 +15,6 @@ import { storageSnapshot, storageTransaction, storageVersion } from './storage.m
 import { taskIdentity, taskConnectionError, taskEventKey } from './task-identity.mjs';
 import { withEffectiveOwner, workEntries } from './handover-state.mjs';
 import { isEnded } from './status-labels.mjs';
-import { trashTarget } from './trash-dir.mjs';
 
 // 죽음 알림 처리 시간으로 입증된 값은 없다. 보수적인 기본 유예 시간이다.
 export const PRUNE_GRACE_MS = 24 * 60 * 60_000;
@@ -144,6 +143,41 @@ export function readPruneSnapshot(home, onFullRead = null) {
   });
 }
 
+// 정리 전 사본의 자리와 이름. 휴지통은 사람이 비우는 곳이라 날마다 쌓이는 복구용 사본은 홈의 전용 폴더에 둔다(KDN-TODO-018).
+// 이름의 지문은 관계표의 실제 경로에서 만든다: 파일 이름만 같은 다른 관계표(`--file` 복사본 등)의 사본과 섞이지 않는다.
+const BACKUP_KEEP = 30;
+const backupTableId = file => hash(file).slice(0, 12);
+
+function writeBackup(home, file, text, at) {
+  const dir = path.join(home, 'backups', 'hierarchy-prune');
+  fs.mkdirSync(dir, {recursive: true, mode: 0o700});
+  // 링크를 따라가 다른 곳에 쓰거나 지우지 않는다.
+  if (!fs.lstatSync(dir).isDirectory()) throw new Error(`정리 전 사본을 둘 자리가 폴더가 아니다: ${dir}`);
+  fs.chmodSync(dir, 0o700);
+  const stamp = new Date(at).toISOString().replace(/[:.]/g, '-');
+  const backup = path.join(dir, `${path.basename(file)}.before-prune-${stamp}-${backupTableId(file)}-${randomUUID()}`);
+  fs.writeFileSync(backup, text, {flag: 'wx', mode: 0o600});
+  return backup;
+}
+
+// 같은 관계표의 사본을 최근 것부터 30개(방금 만든 것 포함)만 남긴다. 순서는 이름에 적힌 시각이다.
+// 이 기능이 만든 이름과 정확히 맞는 보통 파일만 지우고 링크·폴더·다른 이름은 그대로 둔다.
+// 지우지 못해도 정리를 막지 않는다: 남은 것은 다음 정리 때 다시 본다.
+// 관계표가 10배면 사본 하나가 10배일 뿐 개수는 그대로다. 정리를 적용할 때만(하루 한 번) 폴더 목록을 한 번 읽는다.
+function trimBackups(file, latest) {
+  const dir = path.dirname(latest), head = `${path.basename(file)}.before-prune-`;
+  const tail = new RegExp(`^\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}-\\d{3}Z-${backupTableId(file)}`
+    + '-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$');
+  try {
+    const old = fs.readdirSync(dir)
+      .filter(name => name.startsWith(head) && tail.test(name.slice(head.length)) && name !== path.basename(latest))
+      .map(name => path.join(dir, name))
+      .filter(target => fs.lstatSync(target).isFile())
+      .sort();
+    for (const target of old.slice(0, Math.max(0, old.length - (BACKUP_KEEP - 1)))) fs.unlinkSync(target);
+  } catch { /* 다음 정리 때 다시 본다 */ }
+}
+
 function assertNoOpenHandover(home, file) {
   const dir = path.join(home, 'handovers');
   if (!fs.existsSync(dir)) return;
@@ -157,7 +191,7 @@ function assertNoOpenHandover(home, file) {
   }
 }
 
-export function pruneHierarchy({home, floor, file, apply = false, now = Date.now, env = process.env,
+export function pruneHierarchy({home, floor, file, apply = false, now = Date.now,
   onFullRead = null, readSnapshot = () => readPruneSnapshot(home, onFullRead),
   readCurrentSnapshot = null}) {
   // 감시기는 파일을 이미 안다. 잠금 안에서 최신 목록을 얻는 길만 사전 전체 읽기를 생략한다.
@@ -189,10 +223,9 @@ export function pruneHierarchy({home, floor, file, apply = false, now = Date.now
     }
     if (!file && fs.realpathSync(activeHierarchyPath(current.snapshot.entries)) !== resolved) throw new Error('활성 관계표 변경: 새로 미리 보세요');
     if (!current.plan.removeCount) return result(current, false);
-    // 백업은 사본이다(원본을 남긴다). 휴지통 자리만 trash-dir가 정하고, 쓰기는 wx(덮어쓰지 않음) 그대로다. 못 쓰면 적용하지 않는다.
-    const stamp = new Date(now()).toISOString().replace(/[:.]/g, '-');
-    const backup = trashTarget(home, `${path.basename(resolved)}.before-prune-${stamp}-${randomUUID()}`, {env, now, mode:0o700});
-    fs.writeFileSync(backup, current.original, {flag:'wx', mode:0o600});
+    // 백업은 사본이다(원본을 남긴다). 못 쓰면 적용하지 않는다.
+    const backup = writeBackup(home, resolved, current.original, now());
+    trimBackups(resolved, backup);
     // SQLite는 마지막 확인과 파일 교체 동안 새 발령·카드 변경이 끼어들지 못하게 한다.
     // version==null은 저장소 없는 홈이다. 그때는 저장소를 다시 읽어 달라졌으면 중단한다.
     return storageTransaction(home, () => {

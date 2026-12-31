@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import {WorkStore} from './work-store.mjs';
 import {refreshWorkStatus} from './user-notify.mjs';
 import {CardStore,readFirstPaths} from './card-store.mjs';
-import {appendLedger,readLedger,readLinkedLedger} from './ledger.mjs';
+import {appendLedger,readLedger,readLinkedLedger,readRecoveryLedger} from './ledger.mjs';
+import {canonicalRoleName,isKnownRole} from './cli-basics.mjs';
+import {readActiveHierarchy} from './hierarchy-register.mjs';
 import {storageSnapshot} from './storage.mjs';
 import {taskIdentity} from './task-identity.mjs';
 import {automaticReviewCommand} from './automatic-review-command.mjs';
@@ -264,6 +266,22 @@ function backfillClose(args,flags,{home,by}){
  return backfillCloseCards(home,{apply:flags.apply===true,by});
 }
 
+// 책임 감독을 세션 이름(kadan-<역할>)으로 적으면 나중에 work complete가 "책임 감독이 다르다"로 막힌다(KDN-TODO-021).
+// 적은 이름의 역할이 없고 앞을 뗀 역할만 있을 때 역할 이름으로 바꾼다. 역할 이름 자체가 kadan-으로 시작하는 경우가 흔해
+// 둘 다 있거나 둘 다 없으면 그대로 둔다. 원장은 이름이 kadan-으로 시작할 때만 좁게 읽는다(시작·종료·관계표 경로).
+const SESSION_HEAD='kadan-';
+function ownerFromSession(home,given){
+ const name=typeof given==='string'?given.trim():'';
+ if(!name.startsWith(SESSION_HEAD))return null;
+ const role=name.slice(SESSION_HEAD.length);
+ if(!canonicalRoleName(role))return null;
+ const entries=readRecoveryLedger(home,['start','stop','hierarchy-loaded']),table=readActiveHierarchy(entries);
+ return !isKnownRole(entries,table,name)&&isKnownRole(entries,table,role)?{name,role}:null;
+}
+function tellOwnerChanged(changed){
+ if(changed)process.stderr.write(`책임 감독 이름을 세션 이름(${changed.name})에서 역할 이름(${changed.role})으로 바꿔 저장했습니다.\n`);
+}
+
 function workCommandInner(args,flags,context){
  const {home,by}=context;
  const [action='list',key]=args,store=new WorkStore(home);
@@ -286,8 +304,11 @@ function workCommandInner(args,flags,context){
  // 자유 세션(solo)은 업무 책임자·실행 담당이 될 수 없다(solo-guard.mjs). 책임자(--owner)는 저장소(work-store.mjs)가 쓰기 전에 막는다.
  // 실행 배정(--assign)만 여기서 먼저 막는다: 저장소까지 가면 실행 초안이 만들어진 뒤라 배정되지 않은 초안이 남는다.
  if(action==='execute'&&flags.assign!=null)assertNotSoloAssignee({home,role:flags.assign,what:'실행을 배정할'});
+ const renamed=['create','update'].includes(action)?ownerFromSession(home,flags.owner):null;
+ if(renamed)flags={...flags,owner:renamed.role};
  if(action==='create'){
   const work=store.create({key,title:flags.title,goal:flags.goal,scope:flags.scope,acceptance:flags.acceptance,owner:flags.owner,repoPath:flags['repo-path'],board:flags.board,preset:flags.preset,by});
+  tellOwnerChanged(renamed);
   // 책임 감독에게 쌓인 열린 업무 수(방금 만든 업무 포함). 새 업무를 이 감독에게 줄지 고를 때 본다. JSON은 필드만 더한다.
   return {...work,ownerOpenWorks:store.listMatching(w=>w.status==='open'&&w.owner===work.owner).length};
  }
@@ -362,6 +383,7 @@ function workCommandInner(args,flags,context){
   }
  }
  const changed=store.change(key,action,fields,{revision:flags.revision,by,note:flags.note});
+ tellOwnerChanged(renamed);
  return action==='update'&&flags.preset!==undefined?withRelaunchPreview(changed,context):changed;
 }
 

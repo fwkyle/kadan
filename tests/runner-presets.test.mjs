@@ -94,6 +94,38 @@ test('기본 프리셋: 감지 대상이 아닌 실행기는 파일에 적힌 �
   assert.deepEqual(Object.keys(value.runners).sort(), ['codex', 'other-tool']);
 });
 
+// 추가 검수자 자동 채우기(KDN-TODO-032). 모델 이름은 모두 가짜다.
+const listed = (slug, extra = {}) => ({slug, visibility: 'list', default_reasoning_level: 'medium',
+  supported_reasoning_levels: levels(['low', 'medium']), ...extra});
+
+test('기본 프리셋: 목록에 작업자와 다른 회사 모델이 있으면 추가 검수자에 하나만 넣는다', () => {
+  const models = [listed('claude-t-hidden', {visibility: 'hide'}), listed('gpt-t-a'), listed('gpt-t-b'), listed('mystery-t'),
+    listed('zai/glm-t-a', {default_reasoning_level: 'low'}), listed('claude-t-b')];
+  const r = init(['codex', 'claude'], () => ({models}));
+  assert.equal(r.roles.worker.model, 'gpt-t-a');
+  assert.equal(r.roles.reviewer, undefined, '검수자 1은 지금처럼 비운다');
+  const expected = [{runner: 'codex', model: 'zai/glm-t-a', effort: 'low'}];
+  assert.deepEqual(r.value.extraReviewers, expected);
+  assert.deepEqual(readSettings(r.dir).extraReviewers, expected);
+  assert.deepEqual(r.list.at(-1).after.extraReviewers, expected);
+  assert.equal(r.notes.filter(n => /추가 검수자/.test(n) && n.includes('zai/glm-t-a')).length, 1);
+});
+
+test('기본 프리셋: 다른 회사 모델이 없거나 회사를 모르면 추가 검수자 칸을 만들지 않는다', () => {
+  for (const [label, models] of [
+    ['같은 회사뿐', [listed('gpt-t-a'), listed('gpt-t-b')]],
+    ['둘째 모델의 회사를 모름', [listed('gpt-t-a'), listed('mystery-t')]],
+    ['작업자의 회사를 모름', [listed('mystery-t'), listed('gpt-t-a')]],
+    ['다른 회사 모델이 숨김', [listed('gpt-t-a'), listed('claude-t-a', {visibility: 'hide'})]],
+    ['다른 회사 모델에 강도가 없음', [listed('gpt-t-a'), listed('claude-t-a', {supported_reasoning_levels: []})]],
+  ]) {
+    const r = init(['codex', 'claude'], () => ({models}));
+    assert.equal(Object.hasOwn(r.value, 'extraReviewers'), false, label);
+    assert.equal(r.notes.some(n => /추가 검수자/.test(n)), false, label);
+  }
+  assert.equal(Object.hasOwn(init(['claude']).value, 'extraReviewers'), false, '모델 목록이 없는 실행기뿐');
+});
+
 test('이미 설정이 있는 홈(프리셋 B)에 init하면 거절하고 파일은 그대로다', () => {
   const dir = home();
   initSettings(dir, {by: 'kyle', reason: '시작', record: () => {}});
