@@ -63,7 +63,8 @@ type Resources = {
     verdict?: MemoryVerdict};
   ncpu: number | null;
 };
-function resourceFacts({current, ncpu}: Resources): [string, string][] {
+// 시험(gui/tests/resource-facts.test.ts)이 부르려고 내보낸다.
+export function resourceFacts({current, ncpu}: Resources): [string, string][] {
   const cpu: [string, string] = ["CPU 5분 부하",
     current.load5 === null ? "모름" : current.load5.toFixed(2) + " / " + (ncpu ?? "모름")];
   const verdict = current.verdict;
