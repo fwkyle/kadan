@@ -109,6 +109,11 @@ export function prepareServerRestore({home, read, hierarchy, bootTime, projectsD
     writeState(home, {attemptedAt: saved?.attemptedAt ?? 0, id, snapshotKey: observed.key});
     return plan;
   }
+  // 서버를 끝내 못 만들면 같은 손실을 매분 다시 본다. 이미 처리한 관찰인지 먼저 보고 원장을 읽는다(KDN-TODO-231).
+  // 상한 상태가 손상됐으면 여기서 던지지 않는다: 아래에서 직전 감독 목록을 만든 뒤 같은 오류로 끝낸다.
+  let saved = null, stateError = null;
+  try { saved = readState(home); } catch (error) { stateError = error; }
+  if (saved?.snapshotKey === observed.key) return null;
   let entries;
   try {
     entries = read();
@@ -120,8 +125,7 @@ export function prepareServerRestore({home, read, hierarchy, bootTime, projectsD
   // 수동 복원을 위한 직전 생존 목록은 그 뒤 stop·상한에 걸려도 보존한다. 명령·본문은 담지 않는다.
   loss.supervisorSessions = restoreCandidates(entries, parents, observed.snapshot, {ignoreStops: true})
     .filter(item => item.start).map(item => item.session);
-  const saved = readState(home);
-  if (saved?.snapshotKey === observed.key) return null;
+  if (stateError) throw stateError;
   const candidates = restoreCandidates(entries, parents, observed.snapshot);
   if (!candidates.length && !observed.reason) return null;
   const reviveState = readReviveState(home);
