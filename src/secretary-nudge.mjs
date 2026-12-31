@@ -45,15 +45,19 @@ const LOGIN_REFUSAL = '로그인 만료(/login 필요) — 비서는 보내지 �
 const loginExpired = screen => CLAUDE_LOGIN_TIMEOUT.test(claudeLimitLine(screen)?.line ?? '');
 const REPORT = ' — 비서는 보내지 않음. 안 풀렸으면 kyle에게 보고';
 
+const SAME_STOP_REFUSAL = `이번 멈춤에 이미 재개 시도 있음(감시기 또는 비서)${REPORT}`;
+// 비서가 최근에 풀어 준 같은 종류의 멈춤이고, 그 사이 새 지시·완료가 없었는가. rows는 재개 줄, entries는 발령·완료가 든 원장이다.
+const releasedAlready = (rows, entries, base) => {
+  const release = secretaryRelease(rows, base, base.stopKind);
+  return Boolean(release) && !instructedSince(entries, base.role, rowAt(release));
+};
+
 function priorRefusal(entries, base) {
   const mine = entries.filter(entry => entry?.session === base.session);
   const attempts = mine.filter(entry => entry.kind === KIND && entry.phase === 'attempt');
   const left = mine.filter(entry => entry.kind === KIND && entry.afterFingerprint);
-  const release = secretaryRelease(mine.filter(entry => entry.kind === KIND), base, base.stopKind);
   if ([...attempts, ...left].some(row => sameStop(row, base))
-    || (release && !instructedSince(entries, base.role, rowAt(release)))) {
-    return `이번 멈춤에 이미 재개 시도 있음(감시기 또는 비서)${REPORT}`;
-  }
+    || releasedAlready(mine.filter(entry => entry.kind === KIND), entries, base)) return SAME_STOP_REFUSAL;
   // 시각을 못 읽는 줄은 최근으로 본다(실패 닫힘).
   const recent = row => !(base.at - rowAt(row) >= RESUME_WINDOW_MS);
   if (attempts.filter(recent).length >= SESSION_RESUMES_PER_WINDOW) {
@@ -86,13 +90,21 @@ export function secretaryGuard({ by, readRows, record }) {
         return readRows().filter(row => row.kind === KIND && (row.phase === 'attempt' || row.afterFingerprint)
           && keys.some(key => sameStop(row, key)));
       };
+      // 메뉴를 닫자 다른 종류의 멈춤이 드러났으면 그 종류로도 앞선 비서 시도를 본다(이번 시도의 줄은 뺀다).
+      // 발령·완료는 claim이 받은 원장에서 본다: 이 확인 때문에 원장을 더 읽지 않는다.
+      const uncovered = latest => {
+        const stopKind = stopKindOf(latest);
+        return stopKind !== base.stopKind && releasedAlready(readRows().filter(row => row.kind === KIND && !own(row)),
+          entries, { ...base, stopKind });
+      };
       const claim = {
         assert(latest) {
           const rows = loginExpired(latest) ? null : matching(latest);
           const mine = rows?.filter(row => own(row) && row.phase === 'attempt').length;
           const reason = rows === null ? LOGIN_REFUSAL
             : mine > 1 || rows.some(row => !own(row)) ? `그새 같은 멈춤에 다른 재개 시도가 기록됨${REPORT}`
-            : mine < 1 ? `내 재개 시도 줄을 원장에서 다시 읽지 못함${REPORT}` : null;
+            : mine < 1 ? `내 재개 시도 줄을 원장에서 다시 읽지 못함${REPORT}`
+            : uncovered(latest) ? SAME_STOP_REFUSAL : null;
           if (reason) throw Object.assign(new Error(reason), { delivery: 'not-sent' });
         },
         // Escape로 드러난 화면도 다음 키 전에 같은 멈춤으로 남긴다(감시기가 새 지문으로 따로 보내지 않게). 못 쓰면 던진다.

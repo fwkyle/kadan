@@ -22,11 +22,12 @@ const last429 = lines => lines.findLastIndex(line => FINAL_429.test(line));
 
 // 429 줄과 입력창 사이에 AI의 확실한 새 응답이 있는가(KDN-TODO-034). 있으면 이미 회복된 화면이다.
 // 확실한 응답 = 첫 칸 `• ` 뒤가 한글로 시작하거나 문장 부호로 끝나는 줄. codex는 도구 실행·상태 안내에도 `•`를 쓰므로
-// 아는 머리말과 바로 아래에 `└`·`│`가 붙은 줄은 뺀다. 우편 안내 블록 안의 줄, 뒤에 다른 오류 줄이 있는 화면도 확실하지 않다.
+// 아는 머리말과 바로 아래에 `└`·`│`·`⎿`가 붙은 줄은 뺀다. 우편 안내 블록 안의 줄, 뒤에 다른 오류 줄이 있는 화면도 확실하지 않다.
 // 확실하지 않으면 모두 지금처럼 429로 본다.
 const CODEX_STATUS = new RegExp('^•\\s+(?:Ran|Running|Explor(?:ed|ing)|Edited|Added|Deleted|Updated|Proposed'
   + '|Call(?:ed|ing)|Search(?:ed|ing)|Open(?:ed|ing)|Brows(?:ed|ing)|View(?:ed|ing)|Generated|Wait(?:ed|ing)|Interacted|Spawned'
-  + '|Work(?:ed|ing)|Reconnecting|Context|Model|Fast|Permissions|You)\\b', 'u');
+  + '|Work(?:ed|ing)|Reconnecting|Context|Model|Fast|Permissions'
+  + '|You\\s+(?:ran|approved|canceled|did\\s+not\\s+approve))\\b', 'u');
 const AI_REPLY = /^•\s+(?:\p{Script=Hangul}|\S.*[.!?]\s*$)/u;
 function repliedAfter(lines, index) {
   let replied = false, notice = false;
@@ -34,8 +35,8 @@ function repliedAfter(lines, index) {
     const line = lines[at];
     if (/^\s*\[감시sh\]/u.test(line)) notice = true;
     if (notice) { if (/별개입니다\.?\s*$/u.test(line)) notice = false; continue; }
-    if (/^\s*[■✕×]/u.test(line)) replied = false;
-    else if (AI_REPLY.test(line) && !CODEX_STATUS.test(line) && !/^\s*[└│]/u.test(lines[at + 1] ?? '')) replied = true;
+    if (/^\s*[■✕×ⓘ]/u.test(line)) replied = false;
+    else if (AI_REPLY.test(line) && !CODEX_STATUS.test(line) && !/^\s*[└│⎿]/u.test(lines[at + 1] ?? '')) replied = true;
   }
   return replied;
 }

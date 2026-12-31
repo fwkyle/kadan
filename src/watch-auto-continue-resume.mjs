@@ -177,7 +177,7 @@ export class AutoContinueResume {
     this.rows = null;              // 원장의 auto-continue-resume 줄(처음 대상을 본 주기에 한 번 채운다)
     this.scanned = 0;              // 원장 배열에서 여기까지 훑었다
     this.secretaries = new Map();  // 세션 세대(세션:PID:시작 시각) → 비서 프로필인가(세대마다 한 번 정한다)
-    this.instructed = new Set();   // 비서가 풀어 준 뒤 새 지시·완료가 있었던 시도(세션:시각) — 원장을 다시 보지 않는다
+    this.releases = new Map();     // 비서 시도(세션:시각) → {instructed: 새 지시·완료가 있었나, generation·position: 원장을 본 데까지}
     this.drafts = new Map();       // 이번 주기에 재개 문구가 입력창에 남은 세션 → 입력창을 비운 화면(경보 판정용)
   }
 
@@ -255,16 +255,24 @@ export class AutoContinueResume {
     this.print(`[감시sh] 자동 계속 멈춤 재개 ${session}: failed(draft-left) — 재개 문구가 입력창에 남음`);
   }
 
-  // 비서가 풀어 준 같은 멈춤인가. 최근 비서 시도가 있을 때만 발령·완료 줄을 한 번 읽는다
-  // (그 뒤로는 건너뜀 줄이나 instructed가 막는다).
-  // 이 데이터가 10배면? 발령은 종류 색인에 없어 그 한 번이 원장을 흘려 읽는 시간만 10배다. 주기마다 하는 읽기는 없다.
+  // 비서가 풀어 준 같은 멈춤인가. 새 지문의 멈춤이고 최근 비서 시도가 있을 때만 발령·완료 줄을 본다.
+  // 원장 전체는 비서 시도마다 한 번만 훑고, 지문이 또 바뀌면 그 뒤에 새로 붙은 줄만 본다.
+  // 이 데이터가 10배면? 발령은 종류 색인에 없어 처음 한 번의 시간만 10배다. 같은 멈춤이 이어지는 주기에는 읽지 않는다.
   releasedBySecretary(entries, base) {
     const release = secretaryRelease(this.rows, base, "auto-continue");
-    const key = release && `${base.session}:${release.at}`;
-    if (!release || this.instructed.has(key)) return false;
-    if (!instructedSince(watchEntries(entries, ["send", "done"]), base.role, rowAt(release))) return true;
-    this.instructed.add(key);
-    return false;
+    if (!release) return false;
+    const key = `${base.session}:${release.at}`, seen = this.releases.get(key);
+    if (seen?.instructed) return false;
+    const handle = watchLedgerHandle(entries), generation = handle?.generation;
+    const position = handle?.position ?? entries.length;
+    const after = seen && seen.generation === generation && position >= seen.position ? seen.position : null;
+    const fresh = after === null ? watchEntries(entries, ["send", "done"])
+      : position === after ? []
+      : !handle ? entries.slice(after)
+      : handle.from === after ? handle.tail : handle.since(after);
+    const instructed = instructedSince(fresh, base.role, rowAt(release));
+    this.releases.set(key, { instructed, generation, position });
+    return !instructed;
   }
 
   baseRow(session, seen, fingerprint, now) {

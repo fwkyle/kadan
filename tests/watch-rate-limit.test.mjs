@@ -224,7 +224,8 @@ const tickOnce=screen=>{
  return {actions:f.entries.map(e=>e.action),alerts:watch.alerts};
 };
 test('429 뒤에 AI의 새 응답이 있으면 회복된 화면이다: 재개 예약도 한도 경보도 없다',()=>{
- for(const [name,between] of Object.entries({한국어:REPLY,영어문장:'• All 12 tests passed.','도구 뒤 응답':`• Ran npm test\n  └ ok\n\n${REPLY}`,
+ for(const [name,between] of Object.entries({한국어:REPLY,영어문장:'• All 12 tests passed.',
+  'You로 시작하는 영어 문장':'• You can now safely close the window.','도구 뒤 응답':`• Ran npm test\n  └ ok\n\n${REPLY}`,
   '응답 뒤 도구':`${REPLY}\n\n• Ran git status\n  └ clean`,'우편 안내 뒤 응답':`[감시sh] 미확인 우편 1건\n  본문\n원 작업과 별개입니다.\n\n${REPLY}`}))
   for(const error of [failure,QUOTA]) {
    assert.equal(terminal429(after429(between,error),0),null,name);
@@ -234,7 +235,9 @@ test('429 뒤에 AI의 새 응답이 있으면 회복된 화면이다: 재개 �
 // 새 응답인지 확실하지 않은 줄은 지금처럼 429로 멈춘 화면이다.
 const UNSURE={없음:'','가로선':'─'.repeat(40),'도구 실행':'• Ran npm test\n  └ • 통과했습니다.','모르는 도구':'• Fetched 문서 3개.\n  └ 결과',
  '편집':'• Edited src/a.mjs (+1 -0)\n    12 +한 줄.','작업 정리':'• Updated Plan\n  └ □ 시험을 돌린다.','모델 변경':'• Model changed to gpt-6.1-sol high',
- '권한 안내':'• You canceled the request to run npm test.','문장 아닌 영어':'• Investigating the watcher','들여쓴 점':'  • 다시 시도해 끝냈습니다.',
+ '권한 안내':'• You canceled the request to run npm test.','허용 안내':'• You approved codex to run npm test this time.',
+ '직접 실행 안내':'• You ran npm test.','도구 출력 표시(⎿)':'• Fetched 3 files.\n  ⎿  done',
+ '응답 뒤 ⓘ 오류':`${REPLY}\n\nⓘ This content can't be shown`,'문장 아닌 영어':'• Investigating the watcher','들여쓴 점':'  • 다시 시도해 끝냈습니다.',
  '처음 보는 표시':'∷ 다시 시도해 끝냈습니다.','Claude 표시':'⏺ 다시 시도해 끝냈습니다.','우편 안내':'[감시sh] 미확인 우편 1건\n• 앞 일을 끝냈습니다.\n원 작업과 별개입니다.',
  '끝을 모르는 안내':'[감시sh] 미확인 우편 1건\n• 앞 일을 끝냈습니다.','응답 뒤 다른 오류':`${REPLY}\n\n■ stream error: insufficient_quota`};
 test('429 뒤 줄이 새 응답인지 확실하지 않으면 지금처럼 재개를 예약하거나 한도로 막는다',()=>{

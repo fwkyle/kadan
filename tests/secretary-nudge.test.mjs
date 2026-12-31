@@ -485,6 +485,29 @@ test('비서가 풀어 준 뒤 다시 뜬 멈춤: 실제 원장 판독기에서�
   }
 });
 
+// 070290e3-4: 한도 메뉴를 Escape로 닫아 드러난 멈춤도 그 종류로 앞선 비서 시도를 다시 본다.
+test('메뉴를 닫자 드러난 멈춤이 비서가 이미 풀어 준 종류면 붙여넣지 않고, 다른 종류거나 새 지시 뒤면 보낸다', () => {
+  const again = /이번 멈춤에 이미 재개 시도 있음\(감시기 또는 비서\) — 비서는 보내지 않음\. 안 풀렸으면 kyle에게 보고$/u;
+  const cases = [['menu-auto', NEW_STOP, [], again], ['menu-auto 우편함 보관만', NEW_STOP, [said(5, { transport: 'mailbox' })], again],
+    ['menu-exact', STOPPED, [], /다른 재개 시도가 기록됨/u], ['menu-limit', LIMIT, [], null], ['menu-auto 새 지시 뒤', NEW_STOP, [said(5)], null]];
+  for (const [name, afterEscape, more, refusal] of cases) {
+    const entries = [...releasedBefore(10), ...more];
+    // 명령처럼 키 직전 재확인은 재개 줄만 읽는다(발령·완료는 claim이 받은 원장에서 본다).
+    const guard = secretaryGuard({ by: 'fixture-sec', record: row => entries.push(row),
+      readRows: () => entries.filter(row => row.kind === 'auto-continue-resume') });
+    const w = world(entries, LIMIT_MENU, { afterEscape, guard });
+    const [result] = runNudge(w.args);
+    assert.deepEqual(w.keys, ['Escape'], name);
+    assert.deepEqual([result.outcome, w.sends.length], refusal ? ['skipped', 0] : ['nudged', 1], `${name}: ${result.reason}`);
+    if (!refusal) continue;
+    assert.match(result.reason, refusal, name);
+    assert.deepEqual([resultsIn(entries).at(-1).result, resultsIn(entries).at(-1).delivery], ['failed', 'not-sent'], name);
+    const watcher = watcherOn(entries);
+    watcher.tick(afterEscape);
+    assert.equal(watcher.sent.length, 0, `${name}: 감시기도 이어 보내지 않는다`);
+  }
+});
+
 // ee73824c-6 = 05ea52ba-5
 test('비서에게 직접 가는 감시 경보는 감독용 안내 대신 비서 경계를 붙인다', () => {
   const calls = [];
