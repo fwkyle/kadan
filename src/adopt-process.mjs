@@ -57,8 +57,8 @@ export function findAgyConversation({lineage = ancestors(), run = spawnSync, use
 const insideConversation = (conversation, env) =>
   (conversation.harness === 'claude' ? env.CLAUDE_CODE_SESSION_ID : env.CODEX_THREAD_ID) === conversation.id;
 
-// 원본을 모르면 null이다(파일을 연 프로세스가 없거나 둘 이상). 다만 파일을 연 Claude가 호출자 조상뿐이면 던진다: 그 조상은 원본으로 쓰지
-// 않으므로 null로 넘기면 부르는 쪽의 실행 권한 옵션 검사(checkLaunchPermissions, Claude만 한다)가 조용히 빠진다.
+// 원본을 모르면 null이다(파일을 연 프로세스가 없음). 다만 파일을 연 Claude가 호출자 조상뿐이거나 둘 이상이면 던진다: 원본을 하나로 정할 수
+// 없는데 null로 넘기면 부르는 쪽의 실행 권한 옵션 검사(checkLaunchPermissions, Claude만 한다)가 조용히 빠진다. Codex는 둘 이상도 null이다.
 export function sourceAgent({conversation, env = process.env, inspect = processIdentity,
   lineage = ancestors(process.pid, inspect), run = spawnSync}) {
   const inside = insideConversation(conversation, env);
@@ -76,6 +76,10 @@ export function sourceAgent({conversation, env = process.env, inspect = processI
   if (conversation.harness === 'claude' && holders.length && !matches.length) {
     throw new Error('원본 대화 프로세스 확인이 필요합니다. 대화 파일을 연 AI가 이 명령을 실행한 쪽뿐이라 원본의 실행 권한 옵션을 알 수 없습니다. '
       + '원본 대화 안에서 kadan take를 실행하세요.');
+  }
+  if (conversation.harness === 'claude' && matches.length > 1) {
+    throw new Error('원본 대화 프로세스 확인이 필요합니다. 대화 파일을 연 Claude가 둘 이상이라 어느 쪽이 원본인지, 원본의 실행 권한 옵션이 무엇인지 알 수 없습니다. '
+      + '같은 대화를 연 다른 Claude를 끝내거나 원본 대화 안에서 kadan take를 실행하세요.');
   }
   return matches.length === 1 ? matches[0] : null;
 }

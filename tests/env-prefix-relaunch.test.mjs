@@ -85,7 +85,7 @@ const ROUTES = {
     const shared = {home: f.home, floor: f.floor, read: f.deps.read, readSettings: f.deps.readSettings};
     checkpointSecretary({...shared, lookup: f.deps});
     f.setAlive(false);
-    assert.equal(resumeSecretary({...shared, record: f.deps.record, startNew: () => assert.fail('새 비서'), onSettings() {}}), 'restored');
+    assert.equal(resumeSecretary({...shared, lookup: f.deps, record: f.deps.record, startNew: () => assert.fail('새 비서'), onSettings() {}}), 'restored');
     return f;
   },
 };

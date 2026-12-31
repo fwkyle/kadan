@@ -6,10 +6,11 @@ import {assessRoles, screenDisconnects, disconnectKind} from '../src/watch.mjs';
 import {changeDigest} from '../src/watch-roles.mjs';
 import {assessWaitingStops} from '../src/watch-waiting-stop.mjs';
 import {formatAlertBody} from '../src/watch-alert-body.mjs';
-import {STOP_PHRASES, WORKER_PHRASES, WORKER_SIGNATURES, SUPERVISOR_ERROR_PATTERN, currentUsageLimit, phraseOfLine, anyStopWordInBottom} from '../src/watch-stop-phrases.mjs';
+import {STOP_PHRASES, WORKER_PHRASES, WORKER_SIGNATURES, SUPERVISOR_ERROR_PATTERN, currentUsageLimit, phraseOfLine, anyStopWordInBottom, resumeHint} from '../src/watch-stop-phrases.mjs';
 import {claudeLimitLine} from '../src/claude-limit-line.mjs';
-import {autoContinueStop} from '../src/watch-auto-continue-resume.mjs';
-import {buildPreview, previewRow} from '../src/claude-refresh.mjs';
+import {classifyScreen} from '../src/watch-stopped-judge.mjs';
+import {autoContinueStop, AutoContinueResume} from '../src/watch-auto-continue-resume.mjs';
+import {buildPreview, claudeLimitMatch, previewRow} from '../src/claude-refresh.mjs';
 import {runNudge} from '../src/claude-nudge.mjs';
 
 // "기대 결과 표"를 한 줄씩 고정한다(발령 카드의 표 11행). 화면은 모두 합성이다: 문구와 줄 순서는 실측 화면에서 가져오고
@@ -339,4 +340,88 @@ test('자동 계속 취소 줄: 감독 오류 낱말·일하는 중 거부에 �
   assert.equal(anyStopWordInBottom(text), false);
   const active = ['❯ 계속', '', `∷ ${CANCELLED}`, '', RULE, '❯ ', RULE, '  ⚠ Usage limit reached · limit resets 4pm', '  Continuing automatically at 4pm · Esc to cancel'].join('\n');
   assert.deepEqual([...screenDisconnects(active).values()], ['⚠ Usage limit reached · limit resets 4pm']);
+});
+
+// ---- KDN-TODO-489: 로그인 만료 줄은 로그인 시간 초과와 같은 종류의 멈춤이지만, 자동으로 글을 넣는 대상은 아니다 ----
+const EXPIRED = 'Login expired · Please run /login';
+const EXPIRED_HEADS = ['⏺', '●', '∷', '◈'];
+
+test('로그인 만료 줄: 작업자·대기중정지 끊김 경보 1건, 멈춤 목록 사유는 login이고 --nudge 안내·전송·자동 재개·미리보기 대상은 없다', () => {
+  for (const head of EXPIRED_HEADS) {
+    const screens = {
+      실측꼴: screen(TOOL, `${head} ${EXPIRED}`, '', '✻ Churned for 1m 41s · done 12:07 AM', '', composer()),
+      입력아래: screen('❯ 계속', '', `${head} ${EXPIRED}`, '', composer()),
+      접힘: screen('❯ 계속', '', `${head} Login expired · Please run`, '  /login', '', composer()),
+      더좁게접힘: screen('❯ 계속', '', `${head} Login`, '  expired · Please', '  run /login', '', composer()),
+      두번: screen('❯ 계속', '', `${head} ${EXPIRED}`, '', `${head} ${EXPIRED}`, '', composer()),
+      취소줄아래: screen('❯ 계속', '', `${head} ${CANCELLED}`, '', `${head} ${EXPIRED}`, '', composer()),
+    };
+    for (const [name, text] of Object.entries(screens)) {
+      const label = `${head} ${name}`, alerts = [...stopAlerts(text), ...waitingAlerts(text)];
+      assert.deepEqual(alerts.map(a => a.kind), ['끊김', '대기중정지'], label);
+      for (const alert of alerts) {
+        // `∷` 줄은 첫 줄만으로 알아보므로 접히면 경보에 첫 줄만 실린다(로그인 시간 초과 줄과 같은 동작). 사유 판정은 아래처럼 이어 읽는다.
+        assert.ok(`${head} ${EXPIRED}`.startsWith(alert.line) && alert.line.includes('Login expired'), label);
+        assert.doesNotMatch(formatAlertBody(alert), /--nudge|이어감|교대/u, label);
+      }
+      assert.deepEqual(classifyScreen(text), {reason: 'login'}, label);
+      assert.equal(claudeLimitLine(text), null, label);
+      assert.equal(claudeLimitMatch(text), null, label);
+      assert.equal(resumeHint(`${head} ${EXPIRED}`, ROLE), null, label);
+      assert.equal(autoContinueStop(text), null, label);
+      assert.notEqual(previewOf(text).verdict, 'target', label);
+      assert.equal(run(text).sends.length, 0, label);
+    }
+  }
+});
+
+test('로그인 만료 줄: 감시기의 자동 재개(AutoContinueResume)가 아무것도 보내지 않는다. 자동 계속 멈춤 줄은 그대로 한 번 보낸다', () => {
+  const tick = text => {
+    const sent = [];
+    const seen = {...observe(text).get(SESSION), harness: 'claude', startedAt: '2026-11-23T00:00:00Z'};
+    new AutoContinueResume({sender: {hold: () => null, send: role => sent.push(role)}}).tick(
+      {observations: new Map([[SESSION, seen]]), entries: [], now: Date.parse('2026-11-23T02:00:00Z')});
+    return sent;
+  };
+  for (const head of EXPIRED_HEADS) assert.deepEqual(tick(screen('❯ 계속', '', `${head} ${EXPIRED}`, '', composer())), [], head);
+  assert.deepEqual(tick(screen('❯ 계속', '', STOP_AUTO, '', composer())), [ROLE], '대조: 이 시험의 전송 길은 살아 있다');
+});
+
+test('로그인 만료 줄: 일하는 중이거나 남의 글·인용이면 경보도 멈춤 사유도 없다', () => {
+  for (const head of ['∷', '⏺', '●']) {
+    const line = `${head} ${EXPIRED}`;
+    const quiet = {
+      running: [line, '', '  ⎿  Running… (12s)'], running_tight: [line, '  ⎿  Running… (12s)'], spinner: [line, '', '✻ Cogitating… (12s · esc to interrupt)'],
+      mail: [...MAIL_TOP, `  ${line}`, '  할 일: 확인하라.'], indented: [`  ${line}`], wrapped_input: ['❯ 이 화면을 봐 줘', line],
+      tool_output: ['⏺ Bash(tail screen.log)', `  ⎿  ${line}`], fenced: ['⏺ 예:', '', '```', line, '```'],
+      later_response: [line, '', '⏺ 로그인 뒤 이어서 했다.'], prose: [`⏺ 화면에 "${EXPIRED}" 줄이 있었다.`], after_login: [line, '', '❯ /login', '  ⎿  Login successful'],
+      no_symbol: [EXPIRED],
+    };
+    for (const [name, rows] of Object.entries(quiet)) {
+      const text = screen(...rows, '', composer());
+      assert.equal(stopAlerts(text).length + waitingAlerts(text).length, 0, `${head} ${name}`);
+      assert.equal(classifyScreen(text), null, `${head} ${name}`);
+      assert.equal(run(text).sends.length, 0, `${head} ${name}`);
+    }
+  }
+  // 응답 머리표로 시작하는 설명 글(구분자·`/login` 안내가 없음)은 AI 글이다.
+  for (const prose of ['⏺ Login expired 문구를 판독기가 읽는다.', '⏺ Login expired · 이 줄을 설명합니다.', '● Login expired: 화면 끝 문구다'])
+    assert.equal(stopAlerts(screen('❯ 계속', '', prose, '', composer())).length, 0, prose);
+});
+
+test('로그인 만료 줄: 목록 항목은 로그인 시간 초과와 같은 종류이고 넓은 낱말 검사(감독 오류·일하는 중 거부)에 들어가지 않는다', () => {
+  const [expired, timeout] = ['claude-login-expired', 'claude-login-timeout'].map(id => STOP_PHRASES.find(p => p.id === id));
+  for (const key of ['kind', 'action', 'scope', 'notice']) assert.deepEqual(expired[key], timeout[key], key);
+  assert.deepEqual([expired.resume, timeout.resume], [undefined, true]);
+  // 활성 한도 바닥글이 같이 보이면 로그인 시간 초과와 같이 새 줄이 이긴다(로그인하지 않으면 한도가 풀려도 이어지지 않는다). 전송은 0건이다.
+  const footer = [RULE, '❯ ', RULE, '  ⚠ Usage limit reached · limit resets 4pm', '  Continuing automatically at 4pm · Esc to cancel'];
+  for (const line of [EXPIRED, 'Login reached its time limit · Please run /login']) {
+    const both = ['❯ 계속', '', `⏺ ${line}`, '', ...footer].join('\n');
+    assert.deepEqual([...screenDisconnects(both).values()], [`⏺ ${line}`]);
+    assert.equal(line === EXPIRED ? run(both).sends.length : 0, 0);
+  }
+  const text = screen(TOOL, `⏺ ${EXPIRED}`, '', composer());
+  assert.equal(SUPERVISOR_ERROR_PATTERN.test(text), false);
+  assert.equal(new RegExp(WORKER_SIGNATURES.source, 'iu').test(text), false);
+  assert.equal(anyStopWordInBottom(text), false);
 });

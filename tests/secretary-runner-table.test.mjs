@@ -710,3 +710,43 @@ test('agy 로그인 기록이 같은 시각에 엇갈리면 로그 파일을 고
     assert.deepEqual(records.map(e => [e.result, e.detail]), [['held', 'agy-login-conflicting-evidence']]);
   }
 });
+
+// KDN-TODO-504: 표 길(version 2)도 세션을 만들기 전에 대화 파일이 남아 있는지 본다.
+test('대화 파일이 사라졌거나 확인하지 못하면 띄우기 전에 거절한다. stored 칸이 없는 표는 지금처럼 연다', () => {
+  for (const [cmd, file] of [[CLAUDE, `.claude/projects/-x/${ID}.jsonl`], [AGY, `.gemini/antigravity-cli/conversations/${ID}.db`]]) {
+    const f = fixture(cmd);
+    checkpointSecretary(f.deps);
+    f.setPane(null);
+    fs.renameSync(path.join(f.userHome, file), path.join(f.userHome, 'moved'));
+    assert.throws(() => resumeSecretary(f.deps), new RegExp(`대화 ${ID}의 저장 파일이 없습니다`));
+    assert.throws(() => resumeSecretary({...f.deps, lookup: {...f.deps.lookup, exists: () => { throw new Error('권한 없음'); }}}),
+      /확인하지 못했습니다.*권한 없음/);
+    assert.deepEqual(f.calls, []);
+    const settings = settingsWith();
+    for (const runner of Object.values(settings.runners)) delete runner.conversation?.stored;
+    assert.equal(resumeSecretary({...f.deps, readSettings: () => settings}), 'restored');
+  }
+});
+
+// 검수 exec-ac6de289 지적 4: 표를 못 찾은 것과 "표에 stored 칸만 없음"은 다르다. 대화 파일 자리의 폴더도 대화가 아니다.
+test('실행 모델 설정이나 그 실행기 칸이 없으면 띄우기 전에 거절하고, 대화 파일 자리에 폴더가 있어도 거절한다', () => {
+  for (const [cmd, file] of [[CLAUDE, `.claude/projects/-x/${ID}.jsonl`], [AGY, `.gemini/antigravity-cli/conversations/${ID}.db`]]) {
+    const f = fixture(cmd);
+    checkpointSecretary(f.deps);
+    f.setPane(null);
+    const partial = settingsWith();
+    for (const runner of Object.values(partial.runners)) delete runner.conversation;
+    for (const settings of [null, {...settingsWith(), runners: {}}, partial]) {
+      assert.throws(() => resumeSecretary({...f.deps, readSettings: () => settings}), /실행 모델 설정에 .*없어 대화 파일을 확인할 수 없습니다/);
+    }
+    assert.throws(() => resumeSecretary({...f.deps, readSettings: () => { throw new Error('설정 손상'); }}), /확인하지 못했습니다.*설정 손상/);
+    const stored = path.join(f.userHome, file);
+    fs.renameSync(stored, path.join(f.userHome, 'moved'));
+    fs.mkdirSync(stored);
+    assert.throws(() => resumeSecretary(f.deps), new RegExp(`대화 ${ID}의 저장 파일이 없습니다`));
+    assert.deepEqual(f.calls, []);
+    // 다시 띄우기(restart)는 비서를 끄기 전에 거절해야 한다: 끈 뒤 거절하면 비서가 꺼진 채 남는다.
+    f.setPane({pid: '20', dead: false, created: '100'});
+    assert.throws(() => checkpointSecretary(f.deps), /아직 저장되지 않았다/);
+  }
+});

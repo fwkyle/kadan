@@ -215,15 +215,17 @@ test('기대 결과 표 6: 용량 초과 부분 일치 두 반례는 어떤 너�
 const QUOTE_HEAD = '• This is the error message copied from the earlier run for reference only.';
 const quoteScreen = (gap, line = CAPACITY) => [QUOTE_HEAD, ...gap, line, '', COMPOSER].join('\n');
 
-test('좁은 창에서 접힌 답변의 인용은 정지가 아니다: 80·55·45칸 모두 0회, 같은 너비의 실제 사고 화면은 1회', async () => {
+// 답변이 한 줄로 다 보이는 너비(80칸)는 실제 사고(`• 한 줄 응답` 바로 아래 첫 칸 `■ …`)와 글자 모양이 같아 정지로 읽는다(KDN-TODO-479, 2026-12-31 감독 결정).
+test('좁은 창에서 접힌 답변의 인용은 정지가 아니다: 55·45칸 0회, 답변이 한 줄인 80칸은 1회, 같은 너비의 실제 사고 화면은 1회', async () => {
   for (const width of [80, 55, 45]) {
     for (const [name, gap] of [['바로 아래', []], ['빈 줄 하나 건너', ['']]]) {
       const screen = wrap(quoteScreen(gap), width);
       if (width < 77) assert.ok(!screen.split('\n')[1].startsWith('•') && !screen.includes(QUOTE_HEAD), `${width}칸: 답변이 접혀 있다`);
       const active = await simulate({screen: () => screen, card: () => running, until: 4});
-      assert.deepEqual(active.opened.map(e => e.alertKind), [], `${width}칸 ${name}: 실행 중 끊김 0회`);
+      const oneLine = width >= QUOTE_HEAD.length;
+      assert.deepEqual(active.opened.map(e => e.alertKind), oneLine ? ['끊김'] : [], `${width}칸 ${name}: 실행 중 끊김`);
       const held = await simulate({screen: () => screen, until: 4});
-      assert.deepEqual([held.alerts, held.keys, held.workerAI], [[], [], []], `${width}칸 ${name}: 대기 중 0회`);
+      assert.deepEqual([held.opened.map(e => e.alertKind), held.keys, held.workerAI], [oneLine ? ['대기중정지'] : [], [], []], `${width}칸 ${name}: 대기 중`);
     }
     // 양성 대조: 같은 너비의 실제 사고 화면은 실행 중 끊김 1회, 대기 중 대기중정지 1회.
     const incident = wrap(INCIDENT, width);
@@ -239,16 +241,19 @@ test('좁은 창에서 접힌 답변의 인용은 정지가 아니다: 80·55·4
   ]) assert.equal(screenDisconnects([...rows, '', '', '› ', ''].join('\n')).size, 0, rows[1]);
 });
 
-test('인용 판정은 오류 줄 위의 논리 줄을 본다: 어떤 너비에서도 답변 문단 아래는 0회, 도구 출력 아래는 1회', () => {
+test('인용 판정은 오류 줄 위의 논리 줄을 본다: 두 줄 이상인 답변 문단 아래는 0회, 한 줄 답변·도구 출력 아래는 1회', () => {
   const read = screen => [waitingStopScreen(screen) !== null, screenDisconnects(screen).size > 0];
   // 답변이 몇 줄로 접히든(30~100칸), 화면이 스스로 들여써 나눈 여러 줄 답변이든, 그 문단 바로 아래의 문장은 인용이다.
-  const paragraphs = [quoteScreen([]), quoteScreen(['']),
+  const paragraphs = [
     ['• This is the error message copied from the earlier run', '  for reference only. It shows what happened at 07:05.', '', CAPACITY, '', COMPOSER].join('\n'),
     ['⏺ 지난 실행의 오류를 참고로 그대로 옮깁니다', CAPACITY, '', COMPOSER].join('\n')];
   for (const screen of paragraphs) {
     const hits = WIDTHS.filter(width => read(wrap(screen, width)).some(Boolean));
     assert.deepEqual(hits, [], `정지로 읽은 너비: ${screen.split('\n')[0]}`);
   }
+  // `•` 한 줄로 다 보이는 너비에서만 읽고, 접혀 두 줄 이상이 되면 읽지 않는다(KDN-TODO-479).
+  for (const screen of [quoteScreen([]), quoteScreen([''])])
+    assert.deepEqual(WIDTHS.filter(width => read(wrap(screen, width)).every(Boolean)), WIDTHS.filter(width => width >= QUOTE_HEAD.length));
   // 도구 출력(`• Ran …` 아래의 `│ └` 줄, 그 아래 들여쓴 출력) 바로 아래의 오류는 답변 문단이 아니다: 모든 너비에서 읽는다.
   const tools = [INCIDENT, errorScreen(CAPACITY), `• Ran date\n  │ if test -e log; then wc -l log; fi\n\n${CAPACITY}\n\n${COMPOSER}`,
     `⏺ Bash(npm test)\n  ⎿  12 passed\n     and one more line of output\n\n${CAPACITY}\n\n${COMPOSER}`, `tool output\n\n${CAPACITY}\n\n› \n`];
@@ -327,11 +332,11 @@ test('기대 결과 표 9: #434 한도 화면 3종은 대기 경보 1개 또는 
 });
 
 test('범위 밖(알려진 한계, 요구가 아니라 지금 동작의 기록): 응답 한 줄 바로 아래의 오류, 대기 세션의 죽음', async () => {
-  // 오류 줄 바로 위가 응답 한 줄이면 현재 오류 덩어리 규칙이 인용·설명으로 보아 읽지 않는다(용량 초과·최종 429 둘 다).
+  // 오류 줄 바로 위가 응답 한 줄이면 현재 오류 덩어리 규칙이 인용·설명으로 보아 읽지 않는다. 고정 문장인 용량 초과만 예외로 읽는다(KDN-TODO-479).
   // 감시 범위 안이면 이 모양의 429는 자동 재개가 받지만 대기 세션에는 자동 재개가 없다.
-  for (const line of [CAPACITY, TERMINAL_429]) {
-    assert.equal(waitingStopScreen(`• 전체 시험을 돌리겠습니다.\n\n${line}\n\n${COMPOSER}`), null, line);
-    assert.equal(waitingStopScreen(`• 직전 답변입니다.\n${line}\n\n${COMPOSER}`), null, line);
+  for (const [line, found] of [[CAPACITY, CAPACITY], [TERMINAL_429, undefined]]) {
+    assert.equal(waitingStopScreen(`• 전체 시험을 돌리겠습니다.\n\n${line}\n\n${COMPOSER}`)?.line, found, line);
+    assert.equal(waitingStopScreen(`• 직전 답변입니다.\n${line}\n\n${COMPOSER}`)?.line, found, line);
   }
   // 대기 중 세션이 사라져도 알리지 않는다(이 검사는 살아 있는 세션의 화면만 본다).
   const died = await simulate({screen: () => IDLE, alive: minute => minute < 2, until: 6});
@@ -528,4 +533,73 @@ test('운영 읽기 경로: 감시 명령이 쓰는 원장·카드 읽기(지난
   assert.deepEqual(mails.map(m => m.role), [BOSS]);
   for (const text of [made.key, WAIT_NOTE, CAPACITY, `발령 ${LEAD}`]) assert.ok(mails[0].message.includes(text), text);
   assert.deepEqual([keys, aiCalls.filter(([, role]) => role === WORKER)], [[], []]);
+});
+
+// ---- KDN-TODO-033: 크레딧으로 계속 돈다는 경고는 한도 멈춤이 아니다 ----
+const CREDIT_WARNING = '■ Rate limit warning: weekly usage 100%, continuing with credits';
+
+test('KDN-TODO-033: 크레딧으로 계속 진행한다는 경고 줄은 한도 경보·대기중정지·재개 입력이 모두 0건이다', async () => {
+  const warnings = [CREDIT_WARNING, `${CREDIT_WARNING}.`, CREDIT_WARNING.replace('100%', '99.5%'), CREDIT_WARNING.replace('weekly', '5-hour')];
+  for (const line of warnings) {
+    assert.equal(waitingStopScreen(errorScreen(line)), null, line);
+    assert.equal(screenDisconnects(errorScreen(line)).size, 0, line);
+  }
+  // 좁은 창에서 접힌 모양: 들여쓴 이어진 줄, 낱말 중간에서 잘린 줄.
+  for (const rows of [['■ Rate limit warning: weekly usage 100%, continuing with', '  credits'],
+    ['■ Rate limit warning: weekly usage 100%,', '  continuing with credits'], ['■ Rate limit warning: weekly usage 100%, contin', ' uing with credits']])
+    assert.equal(screenDisconnects(errorScreen(...rows)).size, 0, rows[1]);
+  for (const width of WIDTHS) assert.equal(screenDisconnects(wrap(errorScreen(CREDIT_WARNING), width)).size, 0, `${width}칸`);
+  for (const card of [waiting, running]) {
+    const r = await simulate({screen: () => errorScreen(CREDIT_WARNING), card: () => card, until: 4});
+    assert.deepEqual([r.alerts, r.keys, r.workerAI], [[], [], []], card.activity);
+  }
+});
+
+test('KDN-TODO-033: 진짜 한도 멈춤은 경고 낱말이 섞여도 하나도 빠지지 않는다', async () => {
+  const real = ['■ Rate limit exceeded', '■ Error: API rate limit reached', '■ rate limit reached, please try again later', '✕ Rate limit hit',
+    '■ 429 Too Many Requests', TERMINAL_429, "■ You've hit your usage limit. Try again at Nov 20th, 2026 3:00 PM.",
+    '■ Rate limit warning: weekly usage 100%', '■ Rate limit warning: weekly usage 100%, out of credits',
+    '■ Rate limit warning: weekly usage 100%, not continuing with credits', '■ Rate limit warning: weekly usage 100%, credits exhausted, stopped',
+    '■ Rate limit exceeded, continuing with credits', `${CREDIT_WARNING} failed`, '■ Rate limit warning: 429 Too Many Requests, continuing with credits'];
+  for (const line of real) {
+    assert.ok(waitingStopScreen(errorScreen(line)), line);
+    assert.ok(screenDisconnects(errorScreen(line)).size > 0, line);
+  }
+  // 경고 아래에 진짜 오류가 딸려 있거나 뒤이어 떴으면 그 오류로 알린다.
+  assert.ok(screenDisconnects(errorScreen(CREDIT_WARNING, '  429 Too Many Requests')).size > 0);
+  assert.ok(screenDisconnects(errorScreen(CREDIT_WARNING, '  rate limit reached')).size > 0);
+  assert.equal(waitingStopScreen(errorScreen(CREDIT_WARNING, '', '■ Rate limit exceeded'))?.line, '■ Rate limit exceeded');
+  const r = await simulate({screen: () => errorScreen('■ Rate limit exceeded'), card: () => running, until: 4});
+  assert.deepEqual(r.opened.map(e => e.alertKind), ['한도']);
+});
+
+// ---- KDN-TODO-479: `•` 한 줄 응답 바로 아래 첫 칸에서 시작하는 고정 용량 초과 줄은 진짜 멈춤이다 ----
+test('KDN-TODO-479: 한 줄 응답 바로 아래의 용량 초과 줄은 실행 중 끊김 1회·대기 중 대기중정지 1회, 입력 0건', async () => {
+  const under = `${TOOL}\n\n• 전체 시험을 돌리겠습니다.\n${CAPACITY}\n\n${COMPOSER}`;
+  for (const width of WIDTHS) assert.equal(waitingStopScreen(wrap(under, width))?.line, CAPACITY, `${width}칸`);
+  const active = await simulate({screen: () => under, card: () => running, until: 4});
+  assert.deepEqual([active.opened.map(e => e.alertKind), active.keys], [['끊김'], []]);
+  const held = await simulate({screen: () => under, until: 4});
+  assert.deepEqual([held.opened.map(e => e.alertKind), held.keys, held.workerAI], [['대기중정지'], [], []]);
+});
+
+test('KDN-TODO-479: 인용(콜론 소개·들여쓴 줄·코드 울타리·⏺ 응답·두 줄 이상 응답)과 다른 문구·일하는 화면은 계속 0회', () => {
+  const quiet = {
+    '콜론 소개': ['• 지난 오류는 이렇습니다:', CAPACITY], '전각 콜론 소개': ['• 지난 오류는 이렇습니다：', '', CAPACITY],
+    '들여쓴 인용': ['• 지난 오류를 옮깁니다.', `  ${CAPACITY}`], '빈 줄 건너 들여쓴 인용': ['• 지난 오류를 옮깁니다.', '', `  ${CAPACITY}`],
+    '코드 울타리': ['• 지난 오류를 옮깁니다.', '```', CAPACITY, '```'], '열린 울타리': ['• 지난 오류를 옮깁니다.', '```', CAPACITY],
+    '⏺ 응답': ['⏺ 지난 오류를 옮깁니다.', CAPACITY], '● 응답이 아닌 들여쓴 •': ['  • 목록 항목입니다.', CAPACITY],
+    '두 줄 응답': ['• 지난 오류를 참고로', '  그대로 옮깁니다.', CAPACITY],
+    '뒤에 말이 붙음': ['• 지난 오류를 옮깁니다.', `${CAPACITY} 라고 나왔습니다.`],
+    '다른 오류 표시': ['• 지난 오류를 옮깁니다.', `✕${CAPACITY.slice(1)}`],
+    '429': ['• 지난 오류를 옮깁니다.', TERMINAL_429], '끊김': ['• 지난 오류를 옮깁니다.', '■ stream error'],
+  };
+  for (const [name, rows] of Object.entries(quiet)) {
+    const screen = [...rows, '', COMPOSER].join('\n');
+    assert.equal(waitingStopScreen(screen), null, name);
+    assert.equal(screenDisconnects(screen).size, 0, name);
+  }
+  // 그 아래에서 다시 일하고 있거나 새 응답이 이어졌으면 지난 줄이다.
+  for (const later of ['• Working (3m 10s • esc to interrupt)', '• 다시 시도해 끝냈습니다.'])
+    assert.equal(waitingStopScreen(`• 시험을 돌립니다.\n${CAPACITY}\n\n${later}\n\n${COMPOSER}`), null, later);
 });

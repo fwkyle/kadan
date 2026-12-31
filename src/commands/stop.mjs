@@ -6,9 +6,9 @@ import { createSelfStop, runSelfStopTail } from "../self-stop.mjs";
 
 export const STOP_USAGE = "사용법: kadan stop <역할>";
 
-// 비서를 끈 뒤 다시 띄우는 길. `kadan up`은 직접 끈 비서를 복원하지 않고(secretary-resume.mjs secretaryStart),
-// `kadan wake`은 기반 프로세스를 거절한다(reopen.mjs). 남는 길은 `kadan start`다.
-// 저장된 secretary-resume.json은 손으로 실행기를 바꾼 비서면 옛 대화라서 복사하라고 하지 않는다(PR #511 검수 2026-12-01).
+// 비서를 끈 뒤 다시 띄우는 길. 사람이 카단 역할 창 밖에서 친 `kadan up`은 저장된 같은 대화로 다시 연다
+// (secretary-resume.mjs resumeStopped). 역할 창의 up·`up --auto`는 거절하고, `kadan wake`은 기반 프로세스를 거절한다(reopen.mjs).
+// 저장된 복원 정보가 지금 비서와 다르거나(손으로 실행기를 바꿈) 없으면 `up`이 이유를 내고 거절한다. 그때와 실행기를 바꿀 때의 길은 `kadan start`다.
 // `kadan restart 비서`는 살아 있는 비서만 다시 띄우므로(restart.mjs) 끈 뒤의 길이 아니다.
 // 안내 명령은 docs/recovery.md "실행기를 바꾸는 절차"와 같은 것이다:
 // - `--inherit-mail`: 꺼져 있던 동안 온 미확인 우편과 책임을 새 비서가 이어받는다(없으면 이전 세대 것으로 끊긴다).
@@ -17,7 +17,9 @@ export const STOP_USAGE = "사용법: kadan stop <역할>";
 // - `kadan start`는 "사람이 끔" 표시를 풀지 않는다. 자동 되살리기 대상으로 되돌리는 것은 사람이 친 `kadan up`이다(revive.mjs clearForUp).
 export function secretaryStopHint(role) {
   return role === "비서"
-    ? "다시 띄우려면: 띄울 실행기의 명령(손으로 바꾼 비서면 바꾼 실행기 것)을 넣어 `kadan start 비서 --profile secretary --inherit-mail --cmd \"<띄울 실행기 명령>\"` (`kadan up`·`kadan wake`은 직접 끈 비서를 복원하지 않습니다. 저장된 옛 대화 파일은 지금 비서와 다를 수 있어 그대로 쓰지 마세요. 새 비서와 첫 대화를 한 뒤 `kadan up`을 한 번 치면 자동 되살리기 대상으로 돌아옵니다)"
+    ? "같은 대화로 다시 띄우려면: 사람이 카단 역할 창 밖의 터미널에서 `kadan up` (역할 창에서 친 `kadan up`·자동 실행·`kadan wake`은 직접 끈 비서를 복원하지 않습니다). "
+      + "`kadan up`이 거절하거나 실행기를 바꾸려면: `kadan start 비서 --profile secretary --inherit-mail --cmd \"<띄울 실행기 명령>\"` "
+      + "(새 비서와 첫 대화를 한 뒤 `kadan up`을 한 번 치면 자동 되살리기 대상으로 돌아옵니다)"
     : null;
 }
 

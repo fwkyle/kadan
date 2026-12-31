@@ -13,8 +13,8 @@
 import { terminal429, USAGE_LIMIT_LINE } from "./watch-rate-limit.mjs";
 import { securityFilterNotice } from "./watch-security-filter.mjs";
 import {
-  claudeLimitLine, claudeCancelledLine, claudeLimitFooter, joinNoticeRows, APOSTROPHE, DOT, NOTICE_HEAD,
-  CLAUDE_AUTO_CONTINUE_STOPPED, CLAUDE_AUTO_CONTINUE_CANCELLED, CLAUDE_LOGIN_TIMEOUT,
+  claudeLimitLine, claudeCancelledLine, claudeLoginExpiredLine, claudeLimitFooter, fenceTracker, joinNoticeRows, APOSTROPHE, DOT, NOTICE_HEAD,
+  CLAUDE_AUTO_CONTINUE_STOPPED, CLAUDE_AUTO_CONTINUE_CANCELLED, CLAUDE_LOGIN_TIMEOUT, CLAUDE_LOGIN_EXPIRED,
 } from "./claude-limit-line.mjs";
 import { CLAUDE_RESPONSE_HEADS, RESPONSE_HEADS } from "./done-marker.mjs";
 import { accountSwitchDialog, genericChoiceDialog } from "./choice-dialog.mjs";
@@ -80,6 +80,11 @@ export const STOP_PHRASES = [
   { id: "claude-login-timeout", kind: "끊김", action: "alert-supervisor", scope: ["worker"],
     pattern: CLAUDE_LOGIN_TIMEOUT, notice: true, resume: true,
     sample: "없음(TODO 원문 `Login reached its time limit · Please run /login`로 재구성, tests/claude-resume-stop.test.mjs)" },
+  // 로그인이 만료된 줄(KDN-TODO-489). 로그인 시간 초과와 같은 종류로 직속 감독에게 알리고 `kadan stopped`에서는 `login`이다.
+  // `/login`은 사람이 해야 하므로 감시기 자동 재개도 `--nudge` 대상·안내도 아니다(`resume` 없음, claudeLoginExpiredLine).
+  { id: "claude-login-expired", kind: "끊김", action: "alert-supervisor", scope: ["worker"],
+    pattern: CLAUDE_LOGIN_EXPIRED, notice: true,
+    sample: "claude `⏺ Login expired · Please run /login` (KDN-TODO-489에 적힌 실측 줄, tests/claude-resume-stop.test.mjs)" },
   // 한도 대기 중 Claude Code가 다시 켜져 자동 계속이 취소된 줄. 풀려도 혼자 이어가지 않아 직속 감독에게 알리기만 한다(KDN-TODO-1138, 2026-12-30 결정).
   // 감시기 자동 재개와 `--nudge` 대상이 아니라서 경보에 `--nudge` 안내를 붙이지 않는다(`resume` 없음, claudeCancelledLine).
   // 감독·슈퍼감독 화면에서는 5분 오류 점검(watch-supervisor-health.mjs)이 같은 자리 판정으로 읽는다. 낱말 검사에는 넣지 않는다(KDN-TODO-1146).
@@ -120,7 +125,7 @@ export const WORKER_PHRASES = withPattern("worker");
 // 줄 하나씩 읽는 낱말(현재 오류 덩어리의 각 줄, 일하는 중 거부용 넓은 검사). 용량 초과 문장은 여기 없다: 덩어리 전체를 이어 붙여
 // 따로 읽고(capacityStopLine), 넓은 검사에는 넣지 않는다 — 넣으면 문장이 화면 아래에 보이는 동안 시계가 도는 정상 작업이
 // '일하는 중 아님'이 되어 정체 판정 AI가 불린다(2026-11-19 검수).
-// 알림 줄 자리에서만 읽는 항목(`notice`: claude 멈춤 줄 셋, currentStopPhrases)도 여기 없다: 일하는 중 거부에 넣으면 화면 아래에 보이는 동안
+// 알림 줄 자리에서만 읽는 항목(`notice`: claude 멈춤 줄 넷, currentStopPhrases)도 여기 없다: 일하는 중 거부에 넣으면 화면 아래에 보이는 동안
 // 정상 작업이 정체 경로로 새고, 오류 덩어리 낱말 판정에 넣으면 다른 덩어리가 인용한 문장까지 읽는다.
 export const WORKER_SIGNATURES = new RegExp(sourceOf(WORKER_PHRASES.filter((p) => p.id !== "model-capacity" && !p.notice)), "giu");
 // 감독 5분 오류 낱말 검사에는 usage-limit을 섞지 않는다: 감독이 하위 작업자 한도 경보 우편이나 인용 문구를 화면에 띄웠을 때
@@ -294,12 +299,13 @@ function trimmedLines(screen) {
   return lines;
 }
 
-// 각 줄이 코드 울타리 안인지 함께 돌려준다.
+// 각 줄이 코드 울타리 안인지 함께 돌려준다(울타리 줄 자신도 안으로 본다). 여닫는 규칙은 한도 줄 판독과 같다(fenceTracker).
 export function linesWithFence(screen) {
-  let open = false;
-  return trimmedLines(screen).map((line) => {
-    if (FENCE.test(line)) { open = !open; return { line, inFence: true }; }
-    return { line, inFence: open };
+  const lines = trimmedLines(screen);
+  const track = fenceTracker(lines);
+  return lines.map((line, at) => {
+    const open = track(at) !== null;
+    return { line, inFence: open || FENCE.test(line) };
   });
 }
 
@@ -310,7 +316,9 @@ export function linesWithFence(screen) {
 // wrappedRows: 좁은 창에서 tmux가 접은 줄은 들여쓰기 없이(낱말 중간에서도) 이어진다. 덩어리 끝에서 위로, 빈 줄 없이 붙은 줄
 // wrappedRows개 안에서 가장 가까운 오류 표시 줄을 머리줄로 삼는다. 용량 초과 문장 판정에만 쓴다(capacityStopLine) —
 // 기본값(0)은 main과 같은 판정이다. 나머지 조건(빈 입력창·바닥글·코드 울타리·위쪽 소개 문단)은 그대로 적용되고,
-// 위쪽 소개 문단은 바로 위 한 줄이 아니라 접힌 줄을 거슬러 올라간 논리 줄로 본다(responseParagraphAt).
+// 위쪽 소개 문단은 바로 위 한 줄이 아니라 접힌 줄을 거슬러 올라간 논리 줄로 본다(responseParagraphAt). 다만 바로 위가 줄 맨 앞 `• …` 한 줄이고
+// 머리줄이 첫 칸 `■`면 응답이 있어도 읽는다(KDN-TODO-479, 2026-12-31 감독 결정): codex 응답의 이어지는 줄은 두 칸 들여 써서 첫 칸 `■`는 진짜 오류 줄이다.
+// 문장이 고정된 용량 초과라서 가능한 예외다. 429 같은 가변 문구는 글자만으로 인용과 가를 수 없어 넣지 않는다.
 export function currentErrorBlock(screen, { claudeHead = false, afterResponse = false, wrappedRows = 0 } = {}) {
   // tmux는 floor.read에서 추천 문구를 뺀 판정용 화면을 준다. 표시용 readView를 넣지 않는다.
   const rows = linesWithFence(screen);
@@ -351,7 +359,8 @@ export function currentErrorBlock(screen, { claudeHead = false, afterResponse = 
     const intro = above >= 0 ? lines[above] : "";
     // 접힌 줄을 이어 붙여 읽을 때(wrappedRows)는 위쪽도 같은 기준으로 논리 줄을 본다: 좁은 창에서는 응답 줄의 끝 조각만
     // 바로 위 줄에 남고 머리표(`•`)는 그 위 줄에 있다. 한 줄만 보면 접힌 응답의 인용이 현재 오류로 읽힌다(2026-11-19 재검수 2).
-    const response = wrappedRows > 0 ? responseParagraphAt(lines, above) : (CLAUDE_ERROR_HEAD.test(lines[head]) ? RESPONSE_INTRO : RESPONSE_HEAD).test(intro);
+    const oneLineAbove = lines[head].startsWith("■") && /^•\s/u.test(intro);
+    const response = wrappedRows > 0 ? !oneLineAbove && responseParagraphAt(lines, above) : (CLAUDE_ERROR_HEAD.test(lines[head]) ? RESPONSE_INTRO : RESPONSE_HEAD).test(intro);
     if ((!afterResponse && response) || /[:：]\s*$/u.test(intro)) return null;
   }
   return { head: lines[head], lines: lines.slice(head, end + 1) };
@@ -425,13 +434,19 @@ export function agyQuotaLine(screen) {
   return lines[at].trim();
 }
 
+// 크레딧으로 계속 돈다는 경고(`■ Rate limit warning: weekly usage 100%, continuing with credits`)는 멈춤이 아니다(KDN-TODO-033). 덩어리 전체가
+// 이 경고 한 문장이고 `, continuing with … credits`로 끝날 때만 `rate limit` 낱말을 뺀다. 다른 말이 하나라도 더 있거나 실제 한도 낱말이 섞이면 그대로 알린다.
+const CREDIT_WARNING = /^[■✕×ⓘ]ratelimitwarning:(?!.*(?:429|toomanyrequests|exceeded)).*[,;.]continuing(?:with|on|using)\w*credits\.?$/u;
+const continuesOnCredits = (block) => CREDIT_WARNING.test(squeeze((block?.lines ?? []).join("")));
+
 // 현재 오류 덩어리 안의 목록 낱말: Map(줄 키 → 줄). 덩어리가 아니면 빈 Map.
 export function currentStopPhrases(screen) {
   const found = new Map();
   const collect = (block, signatures) => {
+    const warning = continuesOnCredits(block);
     for (const line of block?.lines ?? []) {
       signatures.lastIndex = 0;
-      for (const match of line.matchAll(signatures)) found.set(lineKey(match[0], line), line.trim());
+      for (const match of line.matchAll(signatures)) if (!(warning && /^rate limit$/iu.test(match[0]))) found.set(lineKey(match[0], line), line.trim());
     }
   };
   collect(currentErrorBlock(screen), WORKER_SIGNATURES);
@@ -444,7 +459,7 @@ export function currentStopPhrases(screen) {
   // Claude 한도 줄은 `■` 머리줄 덩어리가 아니라 응답 문맥의 맨 줄이다. 빈 입력창 바로 위에 붙은 줄만 읽는 기존 판정(claudeLimitLine)을 쓰되,
   // 이 경보 경로에서는 실측 줄 꼴(`… limit · resets <시각> [(지역)]`이 줄 끝까지, 또는 맨 줄 + 바로 아래 슬래시 안내 줄)만 받는다 —
   // 도구 출력·응답 안의 맨 문구와 설명 문장은 한도로 올리지 않는다.
-  const picked = claudeLimitLine(screen);
+  const picked = claudeLimitLine(screen, { alert: true });
   // 멈춤 줄 둘(자동 계속 멈춤·로그인 시간 초과)도 같은 자리(빈 입력창 바로 위 응답 줄)에서 읽는다. 위에 한도 배너가 있어도 새 줄이 이긴다.
   const isResume = Boolean(picked && phraseOfLine(picked.line)?.resume);
   if (isResume) found.set(lineKey(picked.head.slice(0, 40), picked.line), picked.line);
@@ -454,7 +469,10 @@ export function currentStopPhrases(screen) {
     found.set(lineKey(claude.head.slice(0, 40), claude.line), claude.line);
     claudeMatched = true;
   }
-  if (!isResume && !claudeMatched) {
+  // 로그인 만료 줄은 로그인 시간 초과처럼 입력창에 가장 가까운 새 줄이라 아래 한도 바닥글보다 먼저다.
+  const expired = isResume || claudeMatched ? null : claudeLoginExpiredLine(screen);
+  if (expired) found.set(lineKey(expired.head.slice(0, 40), expired.line), expired.line);
+  if (!isResume && !claudeMatched && !expired) {
     const footerLimit = claudeLimitFooter(screen);
     // 활성 한도 바닥글이 보이면 지금의 멈춤은 한도다. 그 위에 남은 취소 줄은 따로 알리지 않는다.
     const cancelled = footerLimit ? null : claudeCancelledLine(screen);
@@ -473,7 +491,10 @@ export function currentUsageLimit(screen) {
   for (const [key, line] of currentStopPhrases(screen)) {
     if (phraseOfLine(line)?.id === "usage-limit") return { key, line };
   }
-  return null;
+  // 로그인 만료 줄은 작업자 경보에서 바닥글보다 먼저라 위 목록에 한도가 없다. 로그인 만료는 감독 경보 대상이 아니므로,
+  // 활성 한도 바닥글이 같이 보이면 여기서는 한도로 돌려준다(검수 74a82ac8-1).
+  const footer = claudeLoginExpiredLine(screen) ? claudeLimitFooter(screen) : null;
+  return footer ? { key: lineKey("usage limit reached", footer), line: footer } : null;
 }
 
 // 넓은 검사(일하는 중 거부 전용): 화면 아래 12줄 안에 목록 낱말이 하나라도 있으면 true. 덩어리·인용·코드 울타리 여부는 따지지 않는다.
