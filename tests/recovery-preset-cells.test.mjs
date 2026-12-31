@@ -32,7 +32,8 @@ function rig({role, profile, choice, startExtra, resumed = true}) {
   appendLedger({kind: 'start', floor: 'tmux', role: 't-작업자', session: 'kadan-t-작업자', cwd: home, panePid: '41', by: 'lead',
     cmd: fillLaunchCommand(settings, SONNET), roleProfile: 'worker', settingsRevision: 5}, home);
   appendLedger({kind: 'start', floor: 'tmux', role, session, cwd: home, panePid: '20',
-    cmd: `${fillLaunchCommand(settings, choice)}${resumed ? ` resume ${ID}` : ''}`,
+    // 이어 연 세션은 복원 기록과 같은 꼴(실행 파일 절대경로)로 떠 있던 것으로 둔다: 복원 앞뒤 명령이 같아야 결과를 글자까지 견줄 수 있다.
+    cmd: resumed ? `'/tools/codex' 'resume' '${ID}' '--model' '${choice.model}'` : fillLaunchCommand(settings, choice),
     roleProfile: profile, by: 'lead', rottieTerminalId: 'old', harness: choice.runner, model: choice.model, settingsRevision: 5,
     ...startExtra}, home);
   const startNow = () => readLedger(home).findLast(e => e.kind === 'start' && e.role === role);
@@ -89,8 +90,8 @@ test('추가 검수자 목록에서 뜬 검수자: 복원 앞뒤 발령 검사 �
   assert.deepEqual(r.dispatch('review'), before);
 });
 
-// 새 대화로 띄운 세션(설정 틀 그대로)은 복원 명령에 `resume <대화>`가 붙어, 칸과 무관하게 "강도·인자만 다름" 경고가 새로 붙는다
-// (restart·reopen도 같다. 막지 않는다). 위 두 시험은 처음부터 이어 연 세션이라 앞뒤 결과가 글자까지 같다.
+// 새 대화로 띄운 세션(설정 틀 그대로)은 복원 명령의 실행 파일 절대경로가 설정 명령과 달라, 칸과 무관하게 "강도·인자만 다름" 경고가
+// 새로 붙는다(막지 않는다). `resume <대화>`만 더 붙는 restart·reopen에는 이 경고가 없다(KDN-TODO-428). 위 두 시험은 처음부터 이어 연 세션이라 앞뒤 결과가 글자까지 같다.
 test('새 대화로 띄운 세션: 복원 뒤에도 거절되지 않고 인자 차이 경고로 통과한다', () => {
   for (const [step, input] of [
     ['implementation', {role: 'p-작업자', profile: 'worker', choice: GPT_B, startExtra: {presetSource: 'preset', settingsPreset: 'C'}}],

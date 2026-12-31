@@ -227,6 +227,40 @@ test('격리 CLI: 역할 안 nudge 허용, 충돌 옵션과 yes 사람 전용 �
   assert.deepEqual(JSON.parse(result.stdout), { results: [] });
 });
 
+test('KDN-TODO-402·11240458-5: claude refresh --nudge는 보낼 대상이 0·1·2명이어도 원장을 처음부터 한 번만 읽는다', () => {
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
+  const counter = new URL('./helpers/count-full-ledger-reads.mjs', import.meta.url).href;
+  // 가짜 tmux: 대상 수만큼 한도로 멈춘 세션을 보여 주고, Enter가 오면 그 세션의 한도 줄이 사라진다.
+  const tmux = `#!${process.execPath}
+const fs = require('node:fs'), args = process.argv.slice(2);
+const id = args.some(value => value.includes('nudge-2')) ? 2 : 1, sent = process.env.KADAN_HOME + '/sent' + id;
+const out = text => process.stdout.write(text);
+if (args.includes('list-sessions')) {
+  for (let i = 1; i <= Number(process.env.TARGETS); i++) out('kadan-nudge-' + i + '\\t0\\t1\\t10' + i + '\\n');
+} else if (args.includes('display-message')) {
+  const field = args.at(-1);
+  out(field === '#{pane_pid}' ? '10' + id : field === '#{pane_pid}|#{pane_dead}' ? '10' + id + '|0' : '0');
+} else if (args.includes('capture-pane')) out(fs.existsSync(sent) ? ${JSON.stringify(IDLE)} : ${JSON.stringify(INPUT)});
+else if (args.includes('send-keys') && args.at(-1) === 'Enter') fs.writeFileSync(sent, 'ok');
+`;
+  for (const targets of [0, 1, 2]) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nudge-reads-')), bin = path.join(home, 'bin'), reads = path.join(home, 'reads');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'tmux'), tmux, { mode: 0o755 });
+    for (const id of [1, 2]) appendLedger({ kind: 'start', session: `kadan-nudge-${id}`, role: `nudge-${id}`, panePid: `10${id}`,
+      cmd: 'claude --model claude-haiku-5-5', roleProfile: 'worker' }, home);
+    const result = spawnSync(process.execPath, ['--import', counter, cli, 'claude', 'refresh', '--nudge', '--json', '--interval', '0'], {
+      encoding: 'utf8', timeout: 15000,
+      env: { ...process.env, KADAN_HOME: home, KADAN_ROLE: 'nudge-test-sender', KADAN_SOCKET: `nudge-reads-${process.pid}`,
+        KADAN_TEST_READS: reads, TARGETS: String(targets), PATH: `${bin}${path.delimiter}${process.env.PATH}` },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout).results.map(row => row.outcome), Array(targets).fill('nudged'));
+    assert.equal(readLedger(home).filter(entry => entry.kind === 'send' && entry.nudge).length, targets);
+    assert.equal(fs.readFileSync(reads, 'utf8'), '1', `대상 ${targets}명`);
+  }
+});
+
 test('가짜 tmux의 실제 CLI 왕복: Escape·Enter·send 표시·결과 JSON, 재시작 없음', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nudge-roundtrip-'));
   const bin = path.join(home, 'bin');
