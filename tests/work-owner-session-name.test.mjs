@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
+import {sessionName} from '../src/cli-basics.mjs';
 import {appendLedger} from '../src/ledger.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 
@@ -16,14 +17,15 @@ const NOTICE = /책임 감독 이름을 세션 이름\(kadan-판-감독\)에서 
 
 function fixture(started, table = null) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-owner-name-'));
-  for (const role of started) appendLedger({kind: 'start', role, session: `kadan-${role}`, panePid: 1, by: '시험'}, home);
+  for (const role of started) appendLedger({kind: 'start', role, session: sessionName(role), panePid: 1, by: '시험'}, home);
   if (table) {
     const file = path.join(home, 'parents.json');
     fs.writeFileSync(file, JSON.stringify(table));
     appendLedger({kind: 'hierarchy-loaded', path: file, by: 'watch'}, home);
   }
   const env = {...process.env, KADAN_HOME: home, KADAN_ROLE: '시험-슈퍼감독', KADAN_NOTIFY: 'off'};
-  const run = args => spawnSync(process.execPath, [cli, 'work', ...args], {env, cwd: os.tmpdir(), encoding: 'utf8'});
+  const run = (args, extra = {}) => spawnSync(process.execPath, [cli, 'work', ...args],
+    {env: {...env, ...extra}, cwd: os.tmpdir(), encoding: 'utf8'});
   const create = (id, owner) => run(['create', `r/${id}`, '--title', 't', '--goal', 'g', '--scope', 's',
     '--acceptance', 'a', '--owner', owner, '--repo-path', home]);
   return {home, run, create, get: id => new WorkStore(home).get(`r/${id}`)};
@@ -81,4 +83,33 @@ test('옛 업무에 남은 세션 이름은 고쳐 쓰지 않는다', () => {
   const noted = f.run(['update', 'r/old', '--revision', '1', '--progress', '진행', '--note', '책임은 안 건드림']);
   assert.equal(noted.status, 0, noted.stderr);
   assert.equal(f.get('old').owner, 'kadan-판-감독');
+});
+
+test('역할 이름과 글자까지 같지 않으면 바꾸지 않는다(세션 이름만 겹치는 다른 이름·@user)', () => {
+  for (const [label, started, owner, table] of [
+    ['점이 든 역할의 세션 이름', ['real.name'], 'kadan-real-name'],
+    ['빈칸이 섞임', ['a-b'], 'kadan-a b'],
+    ['붙임표가 하나 더 있음', ['a-b'], 'kadan--a-b'],
+    ['점이 섞임', ['a-b'], 'kadan-a.b'],
+    ['관계표의 역할과 빈칸만 다름', [], 'kadan-a b', {'a-b': '@user'}],
+    ['사용자를 가리키는 예약 이름', [], 'kadan-@user', {boss: '@user'}],
+  ]) {
+    const f = fixture(started, table);
+    const made = f.create('one', owner);
+    assert.equal(made.status, 0, `${label}: ${made.stderr}`);
+    assert.equal(f.get('one').owner, owner, label);
+    const again = f.run(['update', 'r/one', '--revision', '1', '--owner', owner, '--note', '그대로']);
+    assert.equal(again.status, 0, `${label}: ${again.stderr}`);
+    assert.equal(f.get('one').owner, owner, label);
+    assert.doesNotMatch(made.stderr + again.stderr, /역할 이름/, label);
+  }
+});
+
+test('바꿔 저장한 업무는 그 역할이 직접 마감할 수 있다', () => {
+  const f = fixture(['plain']);
+  assert.equal(f.create('one', 'kadan-plain').status, 0);
+  assert.equal(f.get('one').owner, 'plain');
+  const closed = f.run(['complete', 'r/one', '--revision', '1', '--result', '확인함', '--note', '마감'], {KADAN_ROLE: 'plain'});
+  assert.equal(closed.status, 0, closed.stderr);
+  assert.equal(f.get('one').status, 'done');
 });

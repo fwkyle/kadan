@@ -149,11 +149,14 @@ const BACKUP_KEEP = 30;
 const backupTableId = file => hash(file).slice(0, 12);
 
 function writeBackup(home, file, text, at) {
-  const dir = path.join(home, 'backups', 'hierarchy-prune');
-  fs.mkdirSync(dir, {recursive: true, mode: 0o700});
-  // 링크를 따라가 다른 곳에 쓰거나 지우지 않는다.
-  if (!fs.lstatSync(dir).isDirectory()) throw new Error(`정리 전 사본을 둘 자리가 폴더가 아니다: ${dir}`);
-  fs.chmodSync(dir, 0o700);
+  // 링크를 따라가 홈 밖에 쓰거나 지우지 않게 한 단계씩 만들고 확인한다. 한꺼번에 만들면 위 폴더가 링크일 때 밖에 생긴다.
+  let dir = home;
+  for (const step of ['backups', 'hierarchy-prune']) {
+    dir = path.join(dir, step);
+    try { fs.mkdirSync(dir, {mode: 0o700}); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+    if (!fs.lstatSync(dir).isDirectory()) throw new Error(`정리 전 사본을 둘 자리가 폴더가 아니다: ${dir}`);
+    fs.chmodSync(dir, 0o700);
+  }
   const stamp = new Date(at).toISOString().replace(/[:.]/g, '-');
   const backup = path.join(dir, `${path.basename(file)}.before-prune-${stamp}-${backupTableId(file)}-${randomUUID()}`);
   fs.writeFileSync(backup, text, {flag: 'wx', mode: 0o600});
@@ -162,20 +165,21 @@ function writeBackup(home, file, text, at) {
 
 // 같은 관계표의 사본을 최근 것부터 30개(방금 만든 것 포함)만 남긴다. 순서는 이름에 적힌 시각이다.
 // 이 기능이 만든 이름과 정확히 맞는 보통 파일만 지우고 링크·폴더·다른 이름은 그대로 둔다.
-// 지우지 못해도 정리를 막지 않는다: 남은 것은 다음 정리 때 다시 본다.
+// 지우지 못해도 정리를 막지 않는다: 나머지는 계속 지우고, 남은 것은 다음 정리 때 다시 본다.
 // 관계표가 10배면 사본 하나가 10배일 뿐 개수는 그대로다. 정리를 적용할 때만(하루 한 번) 폴더 목록을 한 번 읽는다.
 function trimBackups(file, latest) {
   const dir = path.dirname(latest), head = `${path.basename(file)}.before-prune-`;
   const tail = new RegExp(`^\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}-\\d{3}Z-${backupTableId(file)}`
     + '-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$');
-  try {
+  const attempt = work => { try { return work(); } catch { return null; } };
+  attempt(() => {
     const old = fs.readdirSync(dir)
       .filter(name => name.startsWith(head) && tail.test(name.slice(head.length)) && name !== path.basename(latest))
       .map(name => path.join(dir, name))
-      .filter(target => fs.lstatSync(target).isFile())
+      .filter(target => attempt(() => fs.lstatSync(target).isFile()))
       .sort();
-    for (const target of old.slice(0, Math.max(0, old.length - (BACKUP_KEEP - 1)))) fs.unlinkSync(target);
-  } catch { /* 다음 정리 때 다시 본다 */ }
+    for (const target of old.slice(0, Math.max(0, old.length - (BACKUP_KEEP - 1)))) attempt(() => fs.unlinkSync(target));
+  });
 }
 
 function assertNoOpenHandover(home, file) {

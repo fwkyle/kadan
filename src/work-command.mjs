@@ -4,8 +4,8 @@ import {WorkStore} from './work-store.mjs';
 import {refreshWorkStatus} from './user-notify.mjs';
 import {CardStore,readFirstPaths} from './card-store.mjs';
 import {appendLedger,readLedger,readLinkedLedger,readRecoveryLedger} from './ledger.mjs';
-import {canonicalRoleName,isKnownRole} from './cli-basics.mjs';
 import {readActiveHierarchy} from './hierarchy-register.mjs';
+import {USER_RECIPIENT} from './hierarchy.mjs';
 import {storageSnapshot} from './storage.mjs';
 import {taskIdentity} from './task-identity.mjs';
 import {automaticReviewCommand} from './automatic-review-command.mjs';
@@ -268,15 +268,19 @@ function backfillClose(args,flags,{home,by}){
 
 // 책임 감독을 세션 이름(kadan-<역할>)으로 적으면 나중에 work complete가 "책임 감독이 다르다"로 막힌다(KDN-TODO-021).
 // 적은 이름의 역할이 없고 앞을 뗀 역할만 있을 때 역할 이름으로 바꾼다. 역할 이름 자체가 kadan-으로 시작하는 경우가 흔해
-// 둘 다 있거나 둘 다 없으면 그대로 둔다. 원장은 이름이 kadan-으로 시작할 때만 좁게 읽는다(시작·종료·관계표 경로).
+// 둘 다 있거나 둘 다 없으면 그대로 둔다. 역할은 기록된 이름과 글자까지 같을 때만 있다고 본다: 세션 이름으로 견주면
+// real.name과 real-name이 같아 보여, 있지도 않은 이름으로 바꾸게 된다.
+// 원장은 이름이 kadan-으로 시작할 때만 좁게 읽는다(시작·종료·관계표 경로).
 const SESSION_HEAD='kadan-';
 function ownerFromSession(home,given){
  const name=typeof given==='string'?given.trim():'';
  if(!name.startsWith(SESSION_HEAD))return null;
  const role=name.slice(SESSION_HEAD.length);
- if(!canonicalRoleName(role))return null;
+ if(!role||role===USER_RECIPIENT)return null;
  const entries=readRecoveryLedger(home,['start','stop','hierarchy-loaded']),table=readActiveHierarchy(entries);
- return !isKnownRole(entries,table,name)&&isKnownRole(entries,table,role)?{name,role}:null;
+ const known=new Set(entries.filter(e=>e.kind!=='hierarchy-loaded').map(e=>e.role));
+ for(const [child,parent] of Object.entries(table??{}))known.add(child).add(parent);
+ return !known.has(name)&&known.has(role)?{name,role}:null;
 }
 function tellOwnerChanged(changed){
  if(changed)process.stderr.write(`책임 감독 이름을 세션 이름(${changed.name})에서 역할 이름(${changed.role})으로 바꿔 저장했습니다.\n`);

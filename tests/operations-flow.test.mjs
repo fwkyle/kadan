@@ -239,3 +239,16 @@ test('KDN-TODO-798 숫자로 적힌 감시 호출의 작업 주소는 건너뛰�
  assert.deepEqual(after.map(x=>x.timing.linkedWatchCalls),[2,2]);
  assert.deepEqual(after.map(x=>x.followup.label),before.map(x=>x.followup.label));
 });
+
+test('KDN-TODO-798 실행 주소가 글이 아닌 감시 호출도 건너뛴다(목록·상세)',()=>{
+ const f=fixture(),count=()=>[operationsFlowSummaries(f.home,[f.store.get(f.work.key)]).get(f.work.key),
+  operationsFlowDetail(f.home,f.work.key)];
+ f.record({kind:'watch-ai-call',role:'작업자',taskId:f.id});
+ const before=count();
+ for(const executionKey of [1,{key:f.execution},[f.execution]])
+  f.record({kind:'watch-ai-call',role:'작업자',taskId:f.id,executionKey});
+ f.record({kind:'watch-ai-call',role:'작업자',taskId:f.id,executionKey:null});
+ const after=count();
+ assert.deepEqual(after.map(x=>x.timing.linkedWatchCalls),[2,2]);
+ assert.deepEqual(after.map(x=>x.followup.label),before.map(x=>x.followup.label));
+});

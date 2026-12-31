@@ -111,6 +111,14 @@ test('기본 프리셋: 목록에 작업자와 다른 회사 모델이 있으면
   assert.equal(r.notes.filter(n => /추가 검수자/.test(n) && n.includes('zai/glm-t-a')).length, 1);
 });
 
+test('기본 프리셋: 다른 회사 첫 모델이 설정 검사에 걸리면 그다음 쓸 수 있는 모델을 넣는다', () => {
+  const models = [listed('gpt-t-a'), listed('claude-t-a', {supported_reasoning_levels: []}), listed('gpt-t-b'),
+    listed('zai/glm-t-a'), listed('claude-t-b')];
+  const r = init(['codex'], () => ({models}));
+  assert.deepEqual(r.value.extraReviewers, [{runner: 'codex', model: 'zai/glm-t-a', effort: 'medium'}]);
+  assert.equal(r.notes.filter(n => /추가 검수자/.test(n) && n.includes('zai/glm-t-a')).length, 1);
+});
+
 test('기본 프리셋: 다른 회사 모델이 없거나 회사를 모르면 추가 검수자 칸을 만들지 않는다', () => {
   for (const [label, models] of [
     ['같은 회사뿐', [listed('gpt-t-a'), listed('gpt-t-b')]],

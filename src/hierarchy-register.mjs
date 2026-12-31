@@ -171,8 +171,8 @@ export function registerStartedRole({ role, creator, cmd, home = ledgerHome(), e
 export function unregisteredStartNotice({ role, creator, cmd, roleProfile, entries }) {
   if (creator !== "사람" || [SOLO_PROFILE, "secretary"].includes(roleProfile) || isKadanToolCommand(cmd)) return null;
   const table = readActiveHierarchy(entries);
-  // 공백 있는 이름은 관계표에 올릴 수 없어 안내할 명령도 없다.
-  if (!table || Object.hasOwn(table, role) || /\s/.test(role)) return null;
+  // 공백 있는 이름과 예약 이름 @user는 관계표에 올릴 수 없어 안내할 명령도 없다(registerRoleManually와 같은 기준).
+  if (!table || Object.hasOwn(table, role) || role === USER_RECIPIENT || /\s/.test(role)) return null;
   // 셸이 달리 읽을 글자가 든 이름은 따옴표로 감싸, 안내를 그대로 복사해 칠 수 있게 한다.
   const shown = canonicalRoleName(role) === role ? role : shellQuote(role);
   return `관계표에 올리지 않았습니다. 올리려면 kadan hierarchy add ${shown} ${USER_RECIPIENT}`

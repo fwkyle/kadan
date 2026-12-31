@@ -492,3 +492,40 @@ test('사본을 만들지 못하면 정리하지 않고, 오래된 사본을 지
   assert.equal(fs.existsSync(result.backup), true);
   t.mock.restoreAll();
 });
+
+test('backups 폴더 자체가 밖을 가리키는 링크면 밖에 만들지도 지우지도 않고 정리를 멈춘다', () => {
+  const f = fixture(), original = fs.readFileSync(f.file, 'utf8');
+  pruneTimes(f, 30);
+  fs.writeFileSync(f.file, original);
+  // 이름 규칙에 맞는 사본 30개가 든 폴더를 홈 밖으로 옮기고 그 자리를 링크로 바꾼다.
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-prune-outside-')), backups = path.join(f.home, 'backups');
+  fs.renameSync(backups, path.join(outside, 'backups'));
+  fs.symlinkSync(path.join(outside, 'backups'), backups);
+  const kept = path.join(outside, 'backups', 'hierarchy-prune'), before = fs.readdirSync(kept).sort();
+  fs.chmodSync(kept, 0o755);
+  assert.equal(before.length, 30);
+  const later = {...f.options, apply: true, now: () => now + 50 * PRUNE_GRACE_MS};
+  assert.throws(() => pruneHierarchy(later), /폴더가 아니/);
+  assert.deepEqual(fs.readdirSync(kept).sort(), before);
+  assert.equal(fs.statSync(kept).mode & 0o777, 0o755, '밖의 폴더 권한도 그대로');
+  assert.equal(fs.readFileSync(f.file, 'utf8'), original);
+  // 링크가 가리키는 곳이 비어 있어도 그 안에 폴더를 만들지 않는다.
+  const empty = path.join(outside, 'empty');
+  fs.mkdirSync(empty);
+  fs.unlinkSync(backups);
+  fs.symlinkSync(empty, backups);
+  assert.throws(() => pruneHierarchy(later), /폴더가 아니/);
+  assert.deepEqual(fs.readdirSync(empty), []);
+});
+
+test('오래된 사본 하나를 지우지 못해도 나머지 넘친 사본은 지운다', t => {
+  const f = fixture(), made = pruneTimes(f, 30), unlink = fs.unlinkSync;
+  t.mock.method(fs, 'unlinkSync', file => {
+    if (file === made[0]) throw Object.assign(new Error('EACCES'), {code: 'EACCES'});
+    return unlink(file);
+  });
+  const added = pruneTimes(f, 2, {from: 100});
+  t.mock.restoreAll();
+  assert.deepEqual(fs.readdirSync(backupsOf(f.home)).sort(),
+    [made[0], ...made.slice(2), ...added].map(p => path.basename(p)).sort());
+});

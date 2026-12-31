@@ -40,6 +40,7 @@ test('안내는 사람이 띄웠고 관계표에 없는 조직 역할에만 나�
     ['옛 상황판', {cmd: 'kadan wall'}],
     ['관계표를 모름', {entries: []}],
     ['관계표에 올릴 수 없는 이름', {role: 'a b'}],
+    ['사용자를 가리키는 예약 이름', {role: '@user'}],
   ]) assert.equal(notice(extra), null, label);
   fs.writeFileSync(file, '{');
   assert.equal(notice(), null, '깨진 관계표');
@@ -80,6 +81,8 @@ test('실제 start: 안내에 적힌 명령을 그대로 치면 관계표에 오
   assert.equal(added.status, 0, added.stderr);
   assert.equal(JSON.parse(added.stdout).registered, true);
   assert.deepEqual(rows(), {boss: '@user', lead: '@user'});
+  // 등록 명령이 거절하는 예약 이름에는 안내하지 않는다.
+  assert.doesNotMatch(start('@user'), NOTICE);
   // 살아 있는 역할에 다시 붙어도 이미 올라 있으면 조용하다.
   assert.doesNotMatch(start('lead', []), NOTICE);
 
