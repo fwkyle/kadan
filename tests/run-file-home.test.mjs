@@ -17,7 +17,7 @@ test('실행기: 홈이 없으면 시험 파일마다 빈 임시 홈을 따로 �
   for (const file of files) fs.writeFileSync(file, `import test from 'node:test';import fs from 'node:fs';
 test('probe', () => { const home = process.env.KADAN_HOME;
   fs.writeFileSync(${JSON.stringify(file)} + '.json', JSON.stringify({home, before: fs.readdirSync(home),
-    tmux: [process.env.TMUX, process.env.TMUX_PANE].filter(Boolean)}));
+    outer: [process.env.TMUX, process.env.TMUX_PANE, process.env.CARGO_BUILD_JOBS].filter(Boolean)}));
   fs.writeFileSync(home + '/mark-' + process.pid, ''); });`);
   const seen = extra => {
     const env = {...process.env, ...extra};
@@ -27,10 +27,10 @@ test('probe', () => { const home = process.env.KADAN_HOME;
     assert.equal(r.status, 0, r.stdout + r.stderr);
     return files.map(file => JSON.parse(fs.readFileSync(`${file}.json`, 'utf8')));
   };
-  const own = seen({TMUX: '/nonexistent/fake,1,0', TMUX_PANE: '%0'});
+  const own = seen({TMUX: '/nonexistent/fake,1,0', TMUX_PANE: '%0', CARGO_BUILD_JOBS: '4'});
   assert.equal(new Set(own.map(x => x.home)).size, 3, '파일마다 다른 홈');
-  for (const {home, before, tmux} of own) {
-    assert.deepEqual(tmux, [], '바깥 tmux 값을 시험에 물려주지 않는다');
+  for (const {home, before, outer} of own) {
+    assert.deepEqual(outer, [], '바깥 tmux·cargo 값을 시험에 물려주지 않는다');
     assert.match(home, /\/kadan-run-[^/]+\/default-home\/\d+$/);
     assert.deepEqual(before, [], '다른 파일의 기록이 보이지 않는다');
   }

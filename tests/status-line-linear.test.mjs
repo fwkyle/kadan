@@ -132,11 +132,14 @@ test('메일 주소 꼴을 가리는 자리는 식을 바꾸기 전과 같다', 
 // 짧은 줄이 BATCH_MS쯤 걸리는 횟수를 먼저 정하고, 두 길이를 같은 횟수로 묶어 번갈아 잰 가장 빠른 값끼리 견준다.
 // 잡음은 시간을 늘리기만 하므로 가장 빠른 값은 잴수록 참값에 가까워진다. ROUNDS번 재서 3배 이상이면 바로 실패로 보지 않고
 // 잰 시간이 MORE_MS가 될 때까지 더 잰다(공용 CI 실행기에서 2배짜리가 3.02배로 나왔다, KDN-TODO-1111). 제곱이면 더 재도 4배 근처다.
+// 시간은 벽시계가 아니라 이 스레드가 쓴 CPU 시간이다. 바쁜 기계에서는 오래 도는 긴 쪽만 매번 중간에 밀려나, 벽시계로는
+// 여러 번 재도 11.7ms와 90.2ms가 나왔다(KDN-TODO-1137). 밀려나 기다린 시간은 CPU 시간에 들지 않고, 제곱 계산은 그대로 든다.
 const BATCH_MS = 8, ROUNDS = 5, MORE_MS = 3000;
 const elapsed = (run, times) => {
-  const started = process.hrtime.bigint();
+  const started = process.threadCpuUsage();
   for (let n = 0; n < times; n++) run();
-  return Number(process.hrtime.bigint() - started) / 1e6;
+  const {user, system} = process.threadCpuUsage(started);
+  return (user + system) / 1000;
 };
 function timesOf(run) {
   for (let times = 1; ; times *= 2) if (elapsed(run, times) >= BATCH_MS) return times;

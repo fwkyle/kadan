@@ -4,49 +4,18 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
-import {createHash} from 'node:crypto';
-import {spawn, spawnSync} from 'node:child_process';
-import {fileURLToPath} from 'node:url';
+import {spawn} from 'node:child_process';
 import {parseFlags} from '../src/cli-basics.mjs';
-import {appendLedger, ledgerHome, readLedger, readMailBody} from '../src/ledger.mjs';
+import {readLedger, readMailBody} from '../src/ledger.mjs';
 import {CONDUCTOR_USAGE} from '../src/commands/conductor.mjs';
-import {cmdSend, cmdMail, cmdDispatch} from '../src/commands/send.mjs';
-import {cmdAutostart} from '../src/commands/quickstart.mjs';
-import {cmdStopHook} from '../src/commands/stop-hook.mjs';
-import {cmdSecrets} from '../src/commands/secrets.mjs';
-import {cmdNotify} from '../src/commands/notify.mjs';
-import {cmdDiscord} from '../src/commands/discord.mjs';
-import {recoveryCommand} from '../src/recovery.mjs';
 import {limitCommand} from '../src/heavy-limit.mjs';
+import {
+  RECOVERY, assertHelpOnly, cli, dispatched, env, home, mac, run, runWith, state, tmux, userHome, withHelp,
+} from './helpers/help-only-rig.mjs';
 
 // `-h`는 `--help`와 똑같은 도움말이다(TODO-1074). `--` 뒤와 옵션 값 자리의 `-h`는 전처럼 글자 그대로 읽는다.
 // start·done·plan·wait에 --help를 붙이면 사용법만 보이고 아무것도 하지 않는다(12-27 F06: 역할이 실제로 뜨고 완료가 확정됐다).
-const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
-const socket = `h${process.pid}`;
-const home = ledgerHome();
-const env = {...process.env, KADAN_HOME: home, KADAN_SOCKET: socket, KADAN_FLOOR: 'tmux', KADAN_WINDOW: 'none',
-  KADAN_NOTIFY: 'off', KADAN_ALT_CHECK_MS: '0'};
-for (const name of ['KADAN_ROLE', 'TMUX', 'TMUX_PANE']) delete env[name];
-// 도움말 옵션을 맨 뒤와 맨 앞에 붙인 꼴 넷.
-const withHelp = args => ['--help', '-h'].flatMap(help => [[...args, help], [help, ...args]]);
-const run = (args, cwd = process.cwd()) => spawnSync(process.execPath, [cli, ...args], {encoding: 'utf8', cwd, env, timeout: 60_000});
-// 완료를 확정할 수 있는 발령 상태(시작·발령 기록)를 격리 원장에 만든다.
-function dispatched(role, taskId) {
-  const base = {role, session: `kadan-${role}`, floor: 'tmux', by: 'test'};
-  appendLedger({...base, kind: 'start', panePid: '100', cwd: process.cwd(), cmd: 'sleep 20', t: new Date().toISOString()});
-  appendLedger({...base, kind: 'send', taskId, t: new Date().toISOString()});
-}
-const tmux = args => spawnSync('tmux', ['-L', socket, ...args], {encoding: 'utf8', env});
-test.after(() => tmux(['kill-server']));
-
-// 홈 아래 모든 파일의 경로와 내용 지문, 그리고 격리 소켓의 세션 이름.
-function state() {
-  const files = fs.readdirSync(home, {recursive: true}).sort().map(name => {
-    const file = path.join(home, name);
-    return [name, fs.statSync(file).isFile() ? createHash('sha256').update(fs.readFileSync(file)).digest('hex') : 'dir'];
-  });
-  return {files, sessions: tmux(['list-sessions', '-F', '#{session_name}']).stdout};
-}
+// 쓰기 검사를 지나는 명령·함수를 직접 부르는 시험은 help-only-writes.test.mjs에 있다.
 
 // 대상 없이 치면 나오는 사용법(표준 오류, 앞에 '오류: ')과 종료 코드. --help는 같은 글을 표준 출력에 낸다.
 const USAGE_EXIT = {start: 1, done: 2, plan: 2, wait: 1};
@@ -126,27 +95,14 @@ test('--help가 없으면 start·done·plan·wait는 전처럼 실행된다', ()
 // ---------- 나머지 쓰기·창·설정 명령(TODO-1070) ----------
 // 우편이 실제로 나가고, 비밀 폴더·설정 파일이 생기고, 자동 시작이 설치·제거되고, 로티 탭이 열리던 명령들이다.
 // 가짜 HOME은 격리 홈 안에 두어 state()가 함께 잡는다. restore·attach는 창 없음(none)으로만 부른다(로티에 닿지 않는다).
-const userHome = path.join(home, 'user-home');
 const fakeSecret = path.join(home, 'fake-secret.env');
-fs.mkdirSync(userHome, {recursive: true});
 fs.writeFileSync(fakeSecret, 'DISCORD_BOT_TOKEN=fake-token\nDISCORD_USER_ID=11\nDISCORD_SECRETARY_CHANNEL_ID=22\n', {mode: 0o600});
-const runWith = (args, extra = {}, options = {}) =>
-  spawnSync(process.execPath, [cli, ...args], {encoding: 'utf8', env: {...env, ...extra}, input: '', timeout: 60_000, ...options});
-function assertHelpOnly(result, before, usage, label) {
-  assert.deepEqual(state(), before, `${label}: 원장·카드·세션·파일·설정·창이 바뀌었다`);
-  assert.equal(result.status, 0, `${label}: ${result.stderr}`);
-  assert.match(result.stdout, usage, label);
-  assert.equal(result.stdout.trimEnd().split('\n').length, 1, `${label}: 사용법 한 줄만 낸다`);
-  assert.equal(result.stderr, '', label);
-}
 
 const SECRETS = /^사용법: kadan secrets show /;
 const NOTIFY = /^사용법: kadan notify show /;
 const STOP_HOOK = /^사용법: kadan stop-hook claude-settings \| status /;
 const AUTOSTART = /^사용법: kadan autostart show\|status\|install\|remove$/m;
-const RECOVERY = /^사용법: kadan recovery inspect\|restore\|report /;
 const CONDUCTOR = new RegExp(`^${CONDUCTOR_USAGE.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\n$`);
-const mac = process.platform === 'darwin';
 const REST_CASES = [
   {args: ['send', 'h-작업자', '도움말 시험 본문'], usage: /^사용법: kadan send <역할> /, setup: () => dispatched('h-작업자', 'card-h')},
   {args: ['send', '비서', '도움말 시험 본문', '--expect-reply'], usage: /^사용법: kadan send <역할> /},
@@ -305,189 +261,4 @@ test('--help가 없으면 나머지 명령은 전처럼 실행된다', () => {
   assert.match(runWith(['recovery', 'restore']).stdout, /"ok":false.*카단 복원 역할 주소가 필요합니다/);
   assert.match(runWith(['restore']).stderr, /restore는 KADAN_WINDOW=rottie에서만 쓴다/);
   assert.match(runWith(['attach', 'h-없음']).stderr, /세션 없음: kadan-h-없음/);
-});
-
-// ---------- 쓰기 검사(assertWritable)를 지나는 명령(TODO-1075) ----------
-// 위 시험들의 홈에는 저장소가 이미 있어 "새로 만들었다"가 드러나지 않는다. 여기서는 부를 때마다 아직 없는 홈을 준다.
-const AUTOPILOT_WRITES = [['autopilot', 'on', '시험'], ['autopilot', 'off'], ['autopilot', 'deliver'],
-  ['autopilot', 'repo', 'h-저장소', 'on'], ['autopilot', 'wingman', 'h-감독'], ['autopilot', 'wingman', '--clear']];
-const FRESH_CASES = [
-  {args: ['mail'], usage: /^사용법: kadan mail <역할> /},
-  {args: ['mail', '비서', '도움말 시험 본문', '--expect-reply'], usage: /^사용법: kadan mail <역할> /},
-  {args: ['dispatch'], usage: /^사용법: kadan dispatch <역할> /},
-  {args: ['dispatch', 'h-작업자', '--task', 'card-h', '지시'], usage: /^사용법: kadan dispatch <역할> /},
-  {args: ['init', '--runner', 'codex'], usage: /^사용법: kadan init /},
-  {args: ['up', '--hidden'], usage: /^사용법: kadan up /},
-  {args: ['up', '--auto'], usage: /^사용법: kadan up /},
-  {args: ['card'], usage: /^"kadan card list \| show /},
-  {args: ['card', 'create', 'r/c'], usage: /^"kadan card list \| show /},
-  {args: ['decision'], usage: /^"kadan decision request /},
-  {args: ['decision', 'request', 'r/c'], usage: /^"kadan decision request /},
-  {args: ['swap'], usage: /\nkadan swap <선임> /},
-  {args: ['swap', 'accept', 'x'], usage: /\nkadan swap <선임> /},
-  {args: ['handover', 'h-선임', '--to', 'h-후임', '--at-boundary'], usage: /\nkadan swap <선임> /},
-  {args: ['refresh', 'accept', 'x'], usage: /\nkadan swap <선임> /},
-  {args: ['claude', 'refresh', '--yes'], usage: /^사용법: kadan claude refresh /},
-  {args: ['watch-report'], usage: /^"kadan watch-report /},
-  {args: ['watch-report', 'h-호출', '--verdict', '모름', '--reason', '시험'], usage: /^"kadan watch-report /},
-  ...AUTOPILOT_WRITES.map(args => ({args, usage: /kadan autopilot on /})),
-];
-let freshCount = 0;
-for (const {args, usage} of FRESH_CASES) {
-  test(`새 홈에서 kadan ${args.join(' ')} --help·-h는 저장소를 만들지 않고, 쓰기 제한 중에도 사용법을 낸다`, () => {
-    const [command, ...rest] = args;
-    for (const argv of withHelp(rest)) {
-      const label = `kadan ${command} ${argv.join(' ')}`;
-      const fresh = path.join(home, `fresh-${++freshCount}`);
-      const check = result => {
-        assert.deepEqual([result.status, result.stderr], [0, ''], label);
-        assert.match(result.stdout, usage, label);
-      };
-      const sessions = state().sessions;
-      check(runWith([command, ...argv], {KADAN_HOME: fresh, HOME: userHome}));
-      assert.equal(fs.existsSync(fresh), false, `${label}: 홈을 만들었다`);
-      assert.equal(state().sessions, sessions, `${label}: 세션이 바뀌었다`);
-      // 저장 전환 중(쓰기 제한) 표시가 있는 홈: 전에는 사용법 대신 거절됐다.
-      fs.mkdirSync(fresh);
-      fs.writeFileSync(path.join(fresh, 'storage-paused.json'), '{}');
-      check(runWith([command, ...argv], {KADAN_HOME: fresh, HOME: userHome}));
-      assert.deepEqual(fs.readdirSync(fresh), ['storage-paused.json'], label);
-    }
-  });
-}
-
-// 값 없이 쓰는 옵션 바로 뒤의 -h. 공용 해석기가 모르는 옵션은 뒤 낱말을 값으로 삼켜, --help와 달리 명령이 실행되거나 거절됐다.
-const SWITCH_CASES = [
-  {args: ['runners', 'set', 'worker-hard', '--clear'], usage: /kadan runners show/},
-  {args: ['runners', 'model', 'claude', 'm', '--remove'], usage: /kadan runners show/},
-  {args: ['runners', 'import', '/없음', '--replace'], usage: /kadan runners show/},
-  {args: ['runners', 'migrate', '--undo'], usage: /kadan runners show/},
-  {args: ['runners', 'migrate', '--dry-run'], usage: /kadan runners show/},
-  {args: ['runners', 'report', '--json'], usage: /kadan runners show/},
-  {args: ['autopilot', 'wingman', '--clear'], usage: /kadan autopilot on /},
-  {args: ['swap', 'h-선임', '--to', 'h-후임', '--existing'], usage: /\nkadan swap <선임> /},
-  {args: ['swap', 'finish', 'x', '--activation-confirmed'], usage: /\nkadan swap <선임> /},
-  {args: ['swap', 'abort', 'x', '--source-gone'], usage: /\nkadan swap <선임> /},
-  {args: ['refresh', 'finish', 'x', '--activation-confirmed'], usage: /\nkadan swap <선임> /},
-  {args: ['refresh', 'abort', 'x', '--source-gone'], usage: /\nkadan swap <선임> /},
-  {args: ['claude', 'refresh', '--nudge'], usage: /^사용법: kadan claude refresh /},
-  {args: ['claude', 'refresh', '--switch'], usage: /^사용법: kadan claude refresh /},
-  {args: ['slot', 'acquire', '/없음', '--no-wait'], usage: /kadan slot acquire /},
-  {args: ['slot', 'acquire', '/없음', '--temporary'], usage: /kadan slot acquire /},
-  {args: ['init', '--no-skills'], usage: /^사용법: kadan init /},
-  {args: ['agy', 'accounts', '--close-seniors'], usage: /kadan agy accounts/},
-  {args: ['doctor', '--json'], usage: /kadan doctor/},
-  {args: ['recovery', 'inspect', '--batch'], usage: RECOVERY},
-  {args: ['discord', 'watch', '--to-mail'], usage: /^사용법: kadan discord watch /},
-  {args: ['start', 'h-역할', '--hidden'], usage: /^사용법: kadan start /},
-  {args: ['memory', '--json'], usage: /kadan memory/},
-  {args: ['sleep', '--list'], usage: /kadan sleep /},
-  {args: ['work', 'complete', 'r/w', '--keep-roles'], usage: /kadan work create /},
-];
-for (const {args, usage} of SWITCH_CASES) {
-  test(`값 없는 옵션 바로 뒤의 -h도 도움말이다: kadan ${args.join(' ')} -h`, () => {
-    const fresh = path.join(home, `fresh-${++freshCount}`);
-    const [short, long] = ['-h', '--help'].map(help => runWith([...args, help], {KADAN_HOME: fresh, HOME: userHome}));
-    assert.deepEqual([short.status, short.stderr], [0, '']);
-    assert.match(short.stdout, usage);
-    assert.equal(short.stdout, long.stdout);
-    assert.equal(fs.existsSync(fresh), false, '홈을 만들었다');
-  });
-}
-
-test('--clear가 값을 받는 autopilot repo에서는 바로 뒤의 -h가 전처럼 값이고, 값 없는 옵션 뒤의 다른 낱말은 전처럼 거절된다', () => {
-  const fresh = {KADAN_HOME: path.join(home, `fresh-${++freshCount}`), HOME: userHome};
-  const repo = runWith(['autopilot', 'repo', 'h-저장소', '--clear', '-h'], fresh);
-  assert.notEqual(repo.status, 0);
-  assert.equal(repo.stdout, '');
-  assert.match(runWith(['runners', 'set', 'worker-hard', '--clear', '값'], fresh).stderr, /--clear는 값 없이 쓴다/);
-  assert.match(runWith(['claude', 'refresh', '--nudge', '값'], fresh).stderr, /--nudge는 값 없이 쓴다/);
-});
-
-test('--help가 없으면 같은 명령은 전처럼 쓰기 검사를 지난다', () => {
-  const paused = path.join(home, 'paused');
-  fs.mkdirSync(paused);
-  fs.writeFileSync(path.join(paused, 'storage-paused.json'), '{}');
-  for (const args of [['mail', '비서', '본문'], ['mail', '비서', '--', '--help'], ['mail', '비서', '--', '-h'], ['dispatch', 'h-작업자', '--task', 'c', '지시'],
-    ['init'], ['up'], ['card', 'create', 'r/c'], ['decision', 'request', 'r/c'], ['swap', 'accept', 'x'], ['refresh', 'accept', 'x'],
-    ['claude', 'refresh', '--yes'], ['watch-report', 'h-호출', '--verdict', '모름', '--reason', '시험'], ...AUTOPILOT_WRITES]) {
-    const result = runWith(args, {KADAN_HOME: paused, HOME: userHome});
-    assert.equal(result.status, 1, args.join(' '));
-    assert.match(result.stderr, /저장 전환 중: 쓰기와 외부 실행이 중지되었습니다/, args.join(' '));
-  }
-  // 읽기 하위 명령은 새 홈에서도 전처럼 저장소를 만들지 않고 읽는다.
-  const fresh = path.join(home, 'fresh-read');
-  for (const args of [['card', 'list'], ['decision', 'list'], ['work', 'list']]) {
-    assert.equal(runWith(args, {KADAN_HOME: fresh}).status, 0, args.join(' '));
-    assert.equal(fs.existsSync(path.join(fresh, 'kadan.sqlite')), false, args.join(' '));
-  }
-});
-
-test('Autopilot이 켜진 역할 세션에서 막는 autopilot 쓰기는 --help나 -h를 붙여도 전처럼 거절된다', () => {
-  const on = path.join(home, 'autopilot-on');
-  fs.mkdirSync(on);
-  appendLedger({kind: 'autopilot', phase: 'on', by: '사람', text: '시험', viaChat: false, to: [], delivered: [],
-    until: new Date(Date.now() + 3_600_000).toISOString(), t: new Date().toISOString()}, on);
-  for (const args of [['on', '시험', '--level', 'full'], ['repo', 'h-저장소', 'on'], ['wingman', 'h-감독'], ['wingman', '--clear']]) {
-    for (const argv of [args, [...args, '--help'], [...args, '-h']]) {
-      const result = runWith(['autopilot', ...argv], {KADAN_HOME: on, KADAN_ROLE: 'h-감독'});
-      assert.deepEqual([result.status, result.stdout], [2, ''], argv.join(' '));
-      assert.match(result.stderr, /Autopilot이 켜져 있어/, argv.join(' '));
-    }
-  }
-  assert.equal(readLedger(on).length, 1);
-});
-
-// ---------- CLI 밖에서 함수를 직접 부를 때(TODO-1073) ----------
-// process.exit·출력을 가로채고 HOME을 격리 홈 안으로 바꾼 채 부른다. 돌려주는 값은 출력 줄과 종료 코드다.
-async function direct(work) {
-  const keep = {exit: process.exit, log: console.log, error: console.error, HOME: process.env.HOME, exitCode: process.exitCode};
-  const lines = [];
-  let exit = null;
-  process.exit = code => { throw Object.assign(new Error('종료'), {exit: code}); };
-  console.log = console.error = line => lines.push(line);
-  process.env.HOME = userHome;
-  try { await work(); } catch (error) {
-    if (error.exit === undefined) throw error;
-    exit = error.exit;
-  } finally {
-    Object.assign(process, {exit: keep.exit, exitCode: keep.exitCode});
-    Object.assign(console, {log: keep.log, error: keep.error});
-    process.env.HOME = keep.HOME;
-  }
-  return {lines, exit};
-}
-
-test('명령 함수를 flags 없이 직접 불러도 TypeError가 아니라 평소 거절·사용법으로 끝난다', async () => {
-  const before = state();
-  const none = {KADAN_SECRET_DISCORD_FILE: path.join(home, '없음.env'), KADAN_SECRET_DISCORD_BOT_FILE: path.join(home, '없음.env')};
-  for (const [name, call, expected] of [
-    ['cmdAutostart', () => cmdAutostart([]), mac ? /^오류: 사용법: kadan autostart / : /macOS/],
-    ['cmdStopHook', () => cmdStopHook([]), /^오류: 사용법: kadan stop-hook /],
-    ['cmdSecrets', () => cmdSecrets([]), /^오류: 사용법: kadan secrets /],
-    ['cmdNotify', () => cmdNotify([]), /^오류: 사용법: kadan notify /],
-    ['cmdDiscord', () => cmdDiscord([], undefined, {env: none}), /^오류: /],
-    ['recoveryCommand', () => recoveryCommand([]), /recovery inspect\|restore\|report가 필요합니다/],
-    ['cmdSend', () => cmdSend([]), /^오류: 사용법: kadan send /],
-    ['cmdMail', () => cmdMail([]), /^오류: 사용법: kadan mail /],
-    ['cmdDispatch', () => cmdDispatch([]), /^오류: 사용법: kadan dispatch /],
-  ]) {
-    const {lines} = await direct(call);
-    assert.equal(lines.length, 1, name);
-    assert.match(lines[0], expected, name);
-  }
-  assert.deepEqual(state(), before);
-});
-
-test('cmdSend·cmdMail·cmdDispatch를 {help: true}로 직접 불러도 우편을 저장하지 않고 사용법만 낸다', async () => {
-  const before = state();
-  for (const [name, fn] of [['send', cmdSend], ['mail', cmdMail], ['dispatch', cmdDispatch]]) {
-    for (const argv of [['비서', '도움말 시험 본문'], []]) {
-      const {lines, exit} = await direct(() => fn(argv, {help: true}));
-      assert.deepEqual(state(), before, `${name}: 우편이 저장됐다`);
-      assert.equal(exit, null, name);
-      assert.equal(lines.length, 1, name);
-      assert.match(lines[0], new RegExp(`^사용법: kadan ${name} <역할> `), name);
-    }
-  }
 });
