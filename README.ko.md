@@ -85,7 +85,7 @@ kadan refresh --at-boundary --context /절대경로/현재승인과카드.md \
 
 ## 교차 모델 독립 검수와 사람 머지 관문
 
-감독이 **작업자**와 **다른 모델 계열의 독립 검수자**(예: Codex 구현 · Claude 검수)를 짝지어 두면, 한 번 설정(`kadan work auto-configure` + `kadan work auto-run`)만으로 합격·예외·3라운드 경계까지 구현과 검수가 자동으로 오갑니다.
+감독이 **작업자**와 **다른 모델 계열의 독립 검수자**(예: Codex 구현 · Claude 검수)를 짝지어 두면, 한 번 설정(`kadan work auto-configure` + `kadan work auto-run`)만으로 합격·예외·3라운드 경계까지 구현과 검수가 자동으로 오갑니다. 2라운드 검수도 수정이 필요하다고 하면 잠시 멈추고, 감독이 확인한 뒤 다시 설정하면 3라운드로 이어집니다.
 
 `main` 머지는 기본적으로 사람 승인이며, `kadan merge-check`로 검수 통과 커밋 SHA와 PR HEAD를 대조합니다. 자리를 비울 때는 선택형 [Autopilot 단계](docs/autopilot-levels.md)로 관문을 통과한 PR만 슈퍼감독이 머지하게 둘 수 있으며, 금지 목록은 어느 단계에서도 풀리지 않습니다.
 
