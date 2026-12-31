@@ -387,7 +387,7 @@ kadan start <검수자> --profile reviewer --for <작업자>         # 작업자
 - **원장**: 새 `launchSource` 값은 만들지 않는다(`settings`·`fallback`·`review-for` 유지). 지정 프리셋으로 띄운 `start`에 `settingsPreset`·`runnerChoice`와 함께 `presetSource`(`work`|`preset`|`review-for`)·(`--work`이거나 그 작업자를 상속한 경우 `presetWorkKey`)를 남긴다. 카드 발령 `send` 원장은 기존처럼 `settingsPreset`·`runnerChoice`·`launchSource`를 보존한다.
 - **발령 검사(`runnerGuard`)와 실패 닫힘**: 기대 프리셋 우선순위는 **(1) 연결된 업무의 `preset` → (2) 비교 모드 세션의 `settingsPreset` → (3) 업무 밖 단독 카드이면서 지정 프리셋 세션의 `settingsPreset` → (4) 활성 프리셋(`activePreset`)**이다. 프리셋이 비어 있는 업무는 (4) 활성 프리셋 기준이므로 다른 프리셋 세션을 섞어 보내면 거절한다. (1)~(3)처럼 고정 프리셋이 있을 때 설정 파일 없음·삭제된 프리셋·역할 값 없음은 모두 `settings-unreadable`로 실패 닫힘 거절한다. 업무·단독 세션 고정일 때는 그 프리셋의 `fallback` 목록과 `worker-hard` 자리를 대조하며, 거절·경고 문구에 `프리셋 <이름>`·`--preset <이름>`을 표시한다.
 - **비교 모드와 겹칠 때**: 비교 모드가 켜져 있어도 명시 프리셋(`--preset` 또는 `work.preset`이 있는 `--work`)이 우선하며 `compare-pick` 예약을 만들지 않는다(`compareMode`·`pickId` 없음). 프리셋 미지정 업무는 기존 비교 모드를 그대로 따른다. 성과 보고서(`kadan runners report`)는 기존처럼 `send.runnerChoice`로 정상 집계한다.
-- **이어가기·한도 안내**: `restart`·`reopen`은 `presetSource`가 있는 세션의 `presetSource`·`settingsPreset`·`presetWorkKey`를 새 `start`에 이어 적는다. `restart --model-from-settings`는 지정 프리셋에서 역할 값을 읽고(삭제·누락 시 끄기 전 거절), 한도 경보의 대체 후보 안내(`watch-limit-fallback`)는 지정 프리셋의 폴백 목록을 보고 `--preset <이름>`을 붙인다.
+- **이어가기·한도 안내**: `restart`·`wake`는 `presetSource`가 있는 세션의 `presetSource`·`settingsPreset`·`presetWorkKey`를 새 `start`에 이어 적는다. `restart --model-from-settings`는 지정 프리셋에서 역할 값을 읽고(삭제·누락 시 끄기 전 거절), 한도 경보의 대체 후보 안내(`watch-limit-fallback`)는 지정 프리셋의 폴백 목록을 보고 `--preset <이름>`을 붙인다.
 
 ### 업무를 만들 때 기본 프리셋 고정
 
@@ -482,12 +482,12 @@ kadan start <역할> --profile worker --difficulty hard --fallback N --reason <�
 - **대체 후보**(2026-11-17 [kyle]): `presets.<이름>.fallback["worker-hard"]`에 작업자 폴백과 같은 모양·같은 검사(실행기·모델·강도·정책 차단·중복 거절)로 둔다. 작업자 폴백처럼 개수 상한은 없다. 저장은 `kadan runners fallback worker-hard --set "…"`·대시보드 저장·프리셋 가져오기가 같은 규칙을 쓴다. 빈 자리 규칙 두 가지: (1) 자리가 비어 있으면 대체 후보 저장을 거절한다(목록을 비우는 저장은 언제나 허용). (2) `runners set worker-hard --clear`와 대시보드 **비우기**는 같은 변경(한 번의 revision)에서 그 대체 후보 목록도 지우고, 지운 목록은 원장 `runner-settings` 사건(`action: "set"`)의 `fallbackBefore`에 남긴다. 1순위 없이 대체 후보만 남는 설정은 만들어지지 않고, 그런 파일은 가져오기가 `파일 형식 오류`로 거절한다. `kadan runners show`는 `fallback["worker-hard"]`로 번호별 채워질 명령을 보인다.
 - `kadan runners show`는 이 자리의 값과 채워질 명령을 보인다(비어 있으면 "비어 있음 — 작업자와 같다"). 프리셋 내보내기·가져오기에 실린다. 세션의 `roleProfile`은 계속 `worker`다.
 - `start --difficulty`는 `normal`(옵션이 없는 것과 같다)·`hard`만 받는다. `hard`는 작업자를 **새로 띄울 때만** 쓴다 — 살아 있는 세션 재사용, 다른 프로필, `--cmd`·`--for`와 함께면 종료 코드 2로 거절한다. `--fallback N --reason <이유>`는 함께 쓸 수 있다: N은 `fallback["worker-hard"]`의 번호이고, 자리가 비어 있거나 목록이 비었거나 번호가 범위 밖이면 종료 코드 2로 거절한다(작업자 폴백 목록으로 내려가지 않는다). 성공하면 start 기록에 기존 폴백 칸(`launchSource: "fallback"`·`fallbackIndex`·`fallbackReason`·`settingsRevision`·`settingsPreset`·`settingsCmd`=자리 1순위 명령·`runnerChoice`)과 `difficulty: "hard"`가 함께 남는다. 새 `launchSource` 값은 없고, 비교 모드 돌려 고르기도 만들지 않는다.
-- 자리는 늘 **활성 프리셋**에서 읽는다. 자리가 채워져 있으면 비교 모드여도 돌려 고르기(`compare-pick`)를 만들지 않고, start 기록에 `launchSource: "settings"`·`settingsRevision`·`settingsPreset`·`runnerChoice`와 `difficulty: "hard"`를 남긴다(`compareMode`·`pickId`는 없다). `launchSource`에 새 값을 만들지 않는다.
+- 자리는 `--preset`·`--work`로 정해진 **지정 프리셋**에서 읽고, 지정이 없으면 **활성 프리셋**에서 읽는다. 자리가 채워져 있으면 비교 모드여도 돌려 고르기(`compare-pick`)를 만들지 않고, start 기록에 `launchSource: "settings"`·`settingsRevision`·`settingsPreset`·`runnerChoice`와 `difficulty: "hard"`를 남긴다(`compareMode`·`pickId`는 없다). `launchSource`에 새 값을 만들지 않는다.
 - **카드의 난이도 칸**(PR 2): 실행 카드에 `difficulty`(`hard`일 때만 저장, 칸이 없으면 보통)를 적는다. 적는 길은 `kadan work execute … --difficulty hard`, `kadan card create … --difficulty hard`, `kadan card update <키> --revision N --difficulty hard|normal --note <이유>`다(`normal`은 칸을 지운다). 작업자 단계(구현·수정·조사) 실행에만 뜻이 있어, 검수 실행·검수 단계 카드·조율 카드·닫힌 카드(done·cancelled·superseded. 보류는 닫힌 것이 아니라서 바꿀 수 있다)는 거절한다. 어느 순서로 만나도 같다. 대시보드는 hard 카드에 **어려움** 표시만 보이고(칸반·워크·카드 목록·상세) 난이도를 고치는 화면은 없다. 이유는 카드 이력에 남고 `card show`·`card list`에 보인다.
 - **발령 기록**: 카드 발령(`dispatch --task`·`send --task`·`work execute --assign --dispatch`·자동 왕복)에서 받는 쪽이 작업자 프로필이고 카드가 `hard`면 send 기록에 `difficulty: "hard"`가 남는다. 값은 **발령 순간의 카드 값**이라 뒤에 카드를 고쳐도 바뀌지 않고, 세션의 시작 기록 값과는 별개다. 카드를 하나로 정하지 못하면 적지 않는다. 새 조회는 없다 — 카드 단계 대조가 이미 찾은 카드를 쓴다.
 - **어긋남 경고**: 어려움 카드를 `difficulty`가 없는 작업자 세션에 보내면 stderr 경고 한 줄(새 작업자를 `--difficulty hard`로 띄우라는 조치)과 send 기록의 `difficultyMismatch: true`만 남는다. **막지 않는다.** 활성 프리셋의 어려운 일 자리가 비어 있으면 경고하지 않는다. 보통 카드를 어려운 일 세션에 보내는 것은 조용히 통과한다. 기존 발령 검사의 판정·문구는 그대로이고, 이 경고는 그 검사를 통과한 뒤의 별도 한 줄이다.
 - **자동 왕복**: 자동 왕복이 만드는 구현·수정 실행은 자동 설정이 가리키는 원본 작업 카드의 **지금** 난이도를 이어받는다(감독이 블록 사이에 원본 카드 난이도를 올리면 그 뒤 실행에 반영). 검수 실행에는 적지 않는다.
-- 발령 검사와 `restart`가 이 기록을 읽는 방법은 아래 [옛 세션 발령 막기](#옛-세션-발령-막기)·[설정을 바꾼 뒤 살아 있는 역할에 반영하기](#설정을-바꾼-뒤-살아-있는-역할에-반영하기)에 있다. 인계(handover)로 만드는 후임 시작은 `--difficulty`를 넘기지 않으므로 어려운 일 작업자를 인계하면 후임은 보통 작업자 기본값과 대조된다(PR 1은 확인만 했고 고치지 않았다).
+- 발령 검사와 `restart`가 이 기록을 읽는 방법은 아래 [옛 세션 발령 막기](#옛-세션-발령-막기)·[설정을 바꾼 뒤 살아 있는 역할에 반영하기](#설정을-바꾼-뒤-살아-있는-역할에-반영하기)에 있다. 인계(swap)로 만드는 후임 시작은 `--difficulty`를 넘기지 않으므로 어려운 일 작업자를 인계하면 후임은 보통 작업자 기본값과 대조된다(PR 1은 확인만 했고 고치지 않았다).
 
 ## 비서 자리
 
@@ -595,12 +595,13 @@ kadan doctor
 | `kadan restart <역할> --model-from-settings` | **같은 대화를 이어 연다** | 감독·슈퍼감독처럼 대화 기억을 지켜야 하는 역할. 실행기는 그대로이고 모델·강도만 바뀐다 |
 | `kadan stop <역할>` 뒤 `kadan start <역할> --profile <프로필>` | 새 대화 | 작업자·검수자를 새로 띄울 때, 실행기까지 바뀔 때, 설정 틀의 다른 옵션(권한 등)까지 맞춰야 할 때 |
 
-- `--model-from-settings`는 그 역할의 마지막 시작 기록에 있는 프로필(`roleProfile`)과 지금 활성 프리셋의 **모델·강도 값만** 가져온다. 모델·강도만 바꾸고 다른 옵션은 그대로 둔다: 옛 시작 명령의 실행 파일·다른 옵션·낱말 순서가 그대로이고, 권한 옵션이 없던 역할에 권한 옵션이 붙지 않는다. 프로필이 없는 옛 기록·설정에 값이 없는 역할·실행기가 달라지는 경우·비교 모드로 띄운 역할, 그리고 옛 명령에서 모델 자리를 하나로 정할 수 없는 경우는 끄기 전에 거절한다. 명령에 카단이 아는 옵션만 있을 때 바꾼다. 모르는 옵션이 있으면 거절한다(옵션과 값을 확실히 가를 수 없으면 다른 옵션의 값을 건드릴 수 있어서다). 설정과 모델·강도가 이미 같으면 평소 restart와 같다. 자세한 순서와 원장 칸은 [`kadan restart` 자세히](commands.md#kadan-restart-자세히).
+- `--model-from-settings`는 그 역할의 마지막 시작 기록에 있는 프로필(`roleProfile`)과 지정 프리셋(시작 기록에 없으면 지금 활성 프리셋)의 **모델·강도 값만** 가져온다. 모델·강도만 바꾸고 다른 옵션은 그대로 둔다: 옛 시작 명령의 실행 파일·다른 옵션·낱말 순서가 그대로이고, 권한 옵션이 없던 역할에 권한 옵션이 붙지 않는다. 프로필이 없는 옛 기록·설정에 값이 없는 역할·실행기가 달라지는 경우·비교 모드로 띄운 역할, 그리고 옛 명령에서 모델 자리를 하나로 정할 수 없는 경우는 끄기 전에 거절한다. 명령에 카단이 아는 옵션만 있을 때 바꾼다. 모르는 옵션이 있으면 거절한다(옵션과 값을 확실히 가를 수 없으면 다른 옵션의 값을 건드릴 수 있어서다). 설정과 모델·강도가 이미 같으면 평소 restart와 같다. 자세한 순서와 원장 칸은 [`kadan restart` 자세히](commands.md#kadan-restart-자세히).
 - 명령줄 전용이다. 한 번에 한 역할이고, 역할마다 끄기 직전 안전 지점 확인(화면이 쉬는 중·최근 사람 입력 없음)을 지난다. 자기 자신은 restart할 수 없다.
-- 어려운 일 작업자(시작 기록 `difficulty: "hard"`)는 restart가 `difficulty`를 새 시작 기록에 이어 적고(안 그러면 다음 발령에서 거절된다), `--model-from-settings`는 활성 프리셋의 `worker-hard` 값(비어 있으면 작업자 값)을 쓴다. 어려운 일 대체 후보로 띄운 세션도 같다: 평소 restart는 명령(대체 후보 모델)과 `difficulty`를 그대로 이어 다음 발령이 "어려운 일 작업자 자리 폴백" 경고로 통과하고, `--model-from-settings`는 자리의 1순위 값으로 바꾼다(작업자 폴백 세션을 작업자 1순위로 바꾸는 것과 같은 방식).
+- 어려운 일 작업자(시작 기록 `difficulty: "hard"`)는 restart가 `difficulty`를 새 시작 기록에 이어 적고(안 그러면 다음 발령에서 거절된다), `--model-from-settings`는 같은 프리셋의 `worker-hard` 값(비어 있으면 작업자 값)을 쓴다. 어려운 일 대체 후보로 띄운 세션도 같다: 평소 restart는 명령(대체 후보 모델)과 `difficulty`를 그대로 이어 다음 발령이 "어려운 일 작업자 자리 폴백" 경고로 통과하고, `--model-from-settings`는 자리의 1순위 값으로 바꾼다(작업자 폴백 세션을 작업자 1순위로 바꾸는 것과 같은 방식).
 - 실행 중인 세션 안에서 `/model`로 바꾼 값은 시작 기록에 없다. 그 역할을 옵션 없이 restart하면 원래 모델로 돌아간다.
 - 비서는 다르다: 활성 프리셋에 [비서 자리](#비서-자리) 값이 있으면 `kadan restart 비서`가 옵션 없이도 그 모델·강도로 다시 연다(자리의 실행기가 비서의 실행기와 같을 때만. `up` 복원도 같고, 로티 탭 복원은 Codex 비서만). 자리가 비어 있거나 실행기가 다르면 저장된 명령 그대로다. 비서에 `--model-from-settings`를 주면 거절 조건이 위와 다르다: 비서 자리가 비었거나 그 값을 쓸 수 없거나 자리의 실행기가 비서와 다를 때만 끄기 전에 거절한다([비서 자리](#비서-자리)).
 - 이 옵션으로 다시 띄운 작업자·검수자는 새 시작 기록의 모델이 설정값이라 아래 발령 경계에서 옛 세션으로 거절되지 않는다. 명령에 붙은 대화 이어 열기 인자만으로는 `effort-or-args` 경고도 붙지 않는다(평소 restart와 같다).
+- **성과 보고서(`kadan runners report`) 귀속**: `kadan start`로 띄워 조합(`runnerChoice`)과 띄운 방식(`launchSource`)이 기록된 작업자·검수자는 옵션 없는 `kadan restart`나 `kadan wake`(둘 다 같은 실행기·모델로 다시 연다)가 두 칸을 이어 적어 그 뒤 발령도 집계된다(실행 도중 다시 띄우면 "섞임"). `--model-from-settings`는 띄운 방식을 적지 않아 그 뒤 발령이 든 업무가 "귀속 불명"으로 빠지고, 이어서 옵션 없이 다시 띄워도 그대로다.
 - 여러 역할을 한꺼번에 바꾸는 순서(설정 → 재시작 → 확인 → 되돌리기)와 `/model`로 바꿨을 때 카단 기록에 남지 않는 것은 [모델을 한꺼번에 바꾸기](../skills/kadan-super/references/model-switch.md)에 모았다.
 
 - `--model-from-settings`는 설정값 모델이 정책으로 막혔거나 그 실행기의 모델 목록에 없으면 끄기 전에 거절한다("설정값 모델(…)을 쓸 수 없습니다 … 실행 모델 설정을 바꾸세요").
@@ -706,7 +707,7 @@ kadan conductor --as <실행기>:<모델>[:<강도>] [--reason <이유>]
 같은 거절이다. 업무에 구현·수정 실행이 없으면 검수 대상 기록만으로 판단한다.
 카드 종류와 세션 프로필이 어긋나면 지금처럼 그 거절이 먼저다. 어려움 카드를 `--as` 작업자에게 보내면 막지 않고 지금처럼 난이도 어긋남 경고·기록만 남는다.
 
-**다시 띄우기**: `kadan restart`·`kadan reopen`·로티 탭 복원은 위 칸(`overrideKind`·`runnerChoice`·`launchSource`·`overrideReason`·`reviewFor`·
+**다시 띄우기**: `kadan restart`·`kadan wake`·로티 탭 복원은 위 칸(`overrideKind`·`runnerChoice`·`launchSource`·`overrideReason`·`reviewFor`·
 프리셋 출처 칸)을 새 시작 기록에 이어 적는다. 다시 만든 명령의 실행기·모델이 `runnerChoice`와 같을 때만이다. 그래서 다시 띄운 뒤에도 발령이 통과한다.
 다시 띄우기 전에 `runnerChoice`를 지금 설정으로 다시 검사한다(등록·강도·차단). 띄운 뒤 그 모델을 막았거나 목록에서 뺐으면 세션을 만들기 전에 거절하고
 설정값으로 다시 띄우는 명령을 알려 준다(재시작이면 `--model-from-settings`). 설정값 모델도 막혀 있으면 그 명령을 권하지 않고 실행 모델 설정을 바꾸라고 알린다.
@@ -780,7 +781,7 @@ tmux 서버가 통째로 사라진 뒤의 자동 복원도 같다: `--as`로 뜬
 Why: codex 0.157부터 대화형 화면이 풀스크린(alternate screen)이 기본이다. 풀스크린이면 죽은 창의 마지막 줄 보존(`captureTail`)·`pipe-pane` 출력 기록(DONE 마커를 여기서 찾는다)·tmux 위로 스크롤이 약해진다. 기본값이 언제 바뀔지 모르므로 사용자 설정에 기대지 않고 카단이 만드는 명령에 붙여 고정한다(2026-10-18 [kyle] 결정).
 
 - **codex**: 대화형 명령 끝에 `--no-alt-screen`을 붙인다(`src/inline-screen.mjs` `withInlineScreen`). 토큰 단위로 보고 이미 있으면 중복하지 않는다. `codex exec`·`review` 같은 비대화형 하위 명령, `--` 뒤, 셸 연산이 든 명령에는 붙이지 않는다. 운영 `runner-settings.json`의 틀은 고치지 않는다.
-  - 붙는 곳: `fill()`(`launchFor`·`launchForFallback`, 대시보드 '실행 모델' 표시), `kadan start --cmd`(adopt·handover 포함, 비교 전에 맞춘다), `kadan restart`의 resume 재조립, 비서 복원(`secretary-resume`). 감시·시니어의 `codex exec`와 설명 AI의 `exec` 틀(`explainCommand`)에는 붙이지 않는다.
+  - 붙는 곳: `fill()`(`launchFor`·`launchForFallback`, 대시보드 '실행 모델' 표시), `kadan start --cmd`(take·swap 포함, 비교 전에 맞춘다), `kadan restart`의 resume 재조립, 비서 복원(`secretary-resume`). 감시·시니어의 `codex exec`와 설명 AI의 `exec` 틀(`explainCommand`)에는 붙이지 않는다.
   - 옛 세션(플래그 없이 뜬 명령)과 기본값은 플래그만 달라도 같은 명령으로 본다(`dispatch-runner-guard`).
   - **위험**: 이 플래그를 모르는 옛 codex는 시작이 실패할 수 있다. 실행 중 버전 검사는 하지 않는다(단순하게). 설치된 0.163.0은 `codex`·`codex resume`·`codex fork` 도움말에 이 플래그가 있고 `codex exec`에는 없다(그래서 exec에는 붙이지 않는다). 명령에 `--`가 있으면 그 바로 앞에 넣는다(`--` 뒤는 프롬프트라서).
 - **claude**: claude-code 2.1.302는 명령 옵션이 없고 환경 변수 `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN`(참이면 끔)·`CLAUDE_CODE_NO_FLICKER=0`, 설정 `tui: "default"`로 끈다(설치 묶음에서 확인). 명령 문자열을 바꾸면 신원 대조·재시작 해석이 흔들려, 창을 만들 때 tmux 환경(`new-session -e`)으로만 넣는다. 사용자 전역 설정 파일은 고치지 않는다. 실제 claude 화면으로는 확인하지 못했다.
@@ -1024,7 +1025,7 @@ kadan runners runner codex --spawn 'codex -p lite --model {model} -c model_reaso
 
 ### agy 대화 찾기 (2026-12-02)
 
-Why: 쉬는 agy는 대화 `.db`를 열어 두지 않는다. 표가 열린 `.db`만 보면 agy 역할의 `kadan stop`(대화 번호 기록)·`restart`·`reopen`과 agy 비서의 복원 정보 저장(`kadan up`)이 "이 역할이 열어 둔 대화 파일이 없다"로 끝난다(2026-12-02 운영: `kadan up` 뒤 `kadan doctor`가 비서 복원 체크포인트 주의).
+Why: 쉬는 agy는 대화 `.db`를 열어 두지 않는다. 표가 열린 `.db`만 보면 agy 역할의 `kadan stop`(대화 번호 기록)·`restart`·`wake`와 agy 비서의 복원 정보 저장(`kadan up`)이 "이 역할이 열어 둔 대화 파일이 없다"로 끝난다(2026-12-02 운영: `kadan up` 뒤 `kadan doctor`가 비서 복원 체크포인트 주의).
 
 - **실측(2026-12-02, 떠 있는 agy 8개, 읽기 전용):** 8개 모두 연 대화 `.db`는 0개였고, `~/.gemini/antigravity-cli/presence/<대화 ID>.lock`을 정확히 1개 열고 있었다. 그 ID는 8개 모두 자기 로그의 "대화 만듦/이어 엶" 줄의 ID와 같았고 `conversations/<ID>.db`가 디스크에 있었다. `--conversation`으로 뜬 1개는 잠금 ID가 그 인자와 같았다. 하위 에이전트 흐름이 3개 더 있던 프로세스도 잠금은 1개였다.
 - **표 값:** `pattern`이 **사용자 홈의 agy 폴더(`~/.gemini/antigravity-cli/`) 아래** 열린 대화 `.db`와 presence 잠금을 함께 ID 출처로 보고(캡처 그룹 하나), `stored`가 저장된 `.db`를 `*` 없는 정확한 경로로 확인한다. 인정하는 짝은 `conversations/<ID>.db`와 `presence/<ID>.lock` 둘뿐이다(폴더마다 앞보기 `(?=…)`로 확장자를 묶었다). 코드에는 agy 전용 분기가 없다.
@@ -1038,7 +1039,7 @@ kadan runners runner agy --table '{"conversation":{"kind":"open-file","pattern":
 - **판정(모두 open-file의 일반 규칙):** 잠금만 열려 있음 → 찾음. 같은 대화의 `.db`와 잠금이 함께 열려 있음 → 찾음. `.db`와 잠금의 ID가 다름·잠금이 둘 → 거절(추측하지 않는다). 잠금도 `.db`도 없음(첫 입력 전) → 거절. 잠금은 있는데 저장된 `.db`가 없음 → 거절(`stored`).
 - **codex와 다른 점:** codex의 잠금(`thread-writer-locks`)은 첫 입력 전에도 열려 있어 `evidence`(다른 ID 흔적 잡기)로만 쓴다. agy의 presence 잠금은 ID 출처로 쓰되, 저장되지 않은 대화의 잠금으로 다시 여는 일은 `stored`가 막는다.
 - **한계(확인하지 못한 것):**
-  - 세션 안에서 새 대화로 바꿨을 때(agy 안의 새 대화·다른 대화 열기) 잠금이 바뀌는지 모른다(로그 57개에 그런 표본이 없었다). 잠금이 둘이 되면 거절이라 안전하다. **옛 잠금만 남는 경우가 있다면 틀린 ID가 되고, 증상은 `kadan restart`·`reopen`·비서 복원이 지금 대화가 아닌 옛 대화로 다시 여는 것이다**(다시 뜬 화면의 대화 내용이 다르다). 그런 일이 보이면 그 세션은 `kadan stop` → `kadan start --cmd '… --conversation <맞는 ID>'`로 바로잡는다.
+  - 세션 안에서 새 대화로 바꿨을 때(agy 안의 새 대화·다른 대화 열기) 잠금이 바뀌는지 모른다(로그 57개에 그런 표본이 없었다). 잠금이 둘이 되면 거절이라 안전하다. **옛 잠금만 남는 경우가 있다면 틀린 ID가 되고, 증상은 `kadan restart`·`wake`·비서 복원이 지금 대화가 아닌 옛 대화로 다시 여는 것이다**(다시 뜬 화면의 대화 내용이 다르다). 그런 일이 보이면 그 세션은 `kadan stop` → `kadan start --cmd '… --conversation <맞는 ID>'`로 바로잡는다.
   - `--conversation`으로 이어 연 직후 첫 입력 전에 잠금을 쥐는지 모른다(표본 1개는 이미 대화한 뒤였다). 안 쥔다면 그동안은 "열어 둔 대화 파일이 없다"로 거절된다(끄지 않는 쪽).
   - 실제 agy를 새로 띄워 확인하지는 않았다(떠 있는 프로세스의 읽기 전용 관찰이다).
 
