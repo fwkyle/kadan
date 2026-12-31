@@ -226,3 +226,29 @@ for(const mode of ['sqlite'])test(`${mode}: 카드 없는 연속 인계도 우�
  assert.deepEqual(streams.map(name=>readStream(f.home,name,{optional:true})),before);
  assert.equal(detail.handovers.length,1); // 우편 책임용 인계를 실행 인수 목록에 추가하지 않는다.
 });
+
+test('KDN-TODO-798 숫자로 적힌 감시 호출의 작업 주소는 건너뛰고 정상 호출만 센다(목록·상세)',()=>{
+ const f=fixture(),count=()=>[operationsFlowSummaries(f.home,[f.store.get(f.work.key)]).get(f.work.key),
+  operationsFlowDetail(f.home,f.work.key)];
+ f.record({kind:'watch-ai-call',role:'작업자',taskId:f.id});
+ const before=count();
+ assert.deepEqual(before.map(x=>x.timing.linkedWatchCalls),[1,1]);
+ for(const extra of [{taskId:1},{taskId:1,executionKey:f.execution},{taskId:{id:f.id}}])f.record({kind:'watch-ai-call',role:'작업자',...extra});
+ f.record({kind:'watch-ai-call',role:'작업자',taskId:f.id,executionKey:f.execution});
+ const after=count();
+ assert.deepEqual(after.map(x=>x.timing.linkedWatchCalls),[2,2]);
+ assert.deepEqual(after.map(x=>x.followup.label),before.map(x=>x.followup.label));
+});
+
+test('KDN-TODO-798 실행 주소가 글이 아닌 감시 호출도 건너뛴다(목록·상세)',()=>{
+ const f=fixture(),count=()=>[operationsFlowSummaries(f.home,[f.store.get(f.work.key)]).get(f.work.key),
+  operationsFlowDetail(f.home,f.work.key)];
+ f.record({kind:'watch-ai-call',role:'작업자',taskId:f.id});
+ const before=count();
+ for(const executionKey of [1,{key:f.execution},[f.execution]])
+  f.record({kind:'watch-ai-call',role:'작업자',taskId:f.id,executionKey});
+ f.record({kind:'watch-ai-call',role:'작업자',taskId:f.id,executionKey:null});
+ const after=count();
+ assert.deepEqual(after.map(x=>x.timing.linkedWatchCalls),[2,2]);
+ assert.deepEqual(after.map(x=>x.followup.label),before.map(x=>x.followup.label));
+});

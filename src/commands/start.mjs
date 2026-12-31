@@ -8,7 +8,7 @@ import { findAllBlocked, lacksEffort, launchFor, launchForFallback, launchForHar
 import { settingsCells, slotHome } from "../runner-slots.mjs";
 import { AS_KIND, AS_PROFILES_MESSAGE, asCarryCells, asRestoreRefusalLine, assertAsRelaunchAllowed, isAsStart, launchAs, parseAsSpec, resumeAs, settingsFallbackHint } from "../start-as.mjs";
 import { WorkStore } from "../work-store.mjs";
-import { registerRoleManually, registerStartedRole, reparentStartedRole, isKadanToolCommand, readActiveHierarchyStrict } from "../hierarchy-register.mjs";
+import { registerRoleManually, registerStartedRole, reparentStartedRole, isKadanToolCommand, readActiveHierarchyStrict, unregisteredStartNotice } from "../hierarchy-register.mjs";
 import { CardStore } from "../card-store.mjs";
 import { SOLO_PROFILE, SOLO_UNREGISTERED, soloNameRefusal, soloNameReuseRefusal, soloParentMessage, soloCmdMessage } from "../solo-guard.mjs";
 import { inspectStartCmdPolicy } from "../ai-identity.mjs";
@@ -19,7 +19,7 @@ import { checkAlternateScreen } from "../alternate-screen.mjs";
 import { withStopHook } from "../stop-hook-settings.mjs";
 import { appendLedger, ledgerHome, resolveLedgerBy, readLedger } from "../ledger.mjs";
 import { mailboxLetters } from "../mailbox-state.mjs";
-import { sleepStop } from "../lifecycle-tail.mjs";
+import { lastLaunchStart, sleepStop } from "../lifecycle-tail.mjs";
 import { resumesSameConversation, unreadForRole } from "../mail-generation.mjs";
 import { roleNameWarning } from "../role-name.mjs";
 import { tmux, currentSocket, sendTmuxTrustKey, readTrustScreen, createFailureReason } from "../floor-tmux.mjs";
@@ -624,6 +624,11 @@ export function cmdStart(argv, flags, { createOnly = false, unusedOnly = false }
   } else if (registration.hierarchyPath && registration.reason !== "이미 등록됨") {
     // 관계표를 찾았는데도 못 적은 경우만 알린다. 관계표가 없는 환경은 정상이다.
     console.error(`감시 등록 안 됨(${registration.reason}) — 알림 수신자를 직접 확인하라`);
+  } else if (explicitParent === null) {
+    // 살아 있는 세션에 다시 붙은 start에는 명령이 없어, 카단 도구 세션인지는 그 세션을 띄운 기록의 명령으로 본다.
+    const cmd = startedCmd ?? lastLaunchStart(startEntries, session)?.cmd;
+    const notice = unregisteredStartNotice({ role, creator, cmd, roleProfile, entries: startEntries });
+    if (notice) console.error(notice);
   }
   // 이번 start가 새로 만든 tmux claude·agy 세션의 폴더 신뢰 창만, 조건이 모두 맞을 때 통과한다(조건·한계: docs/architecture.md).
   // 재사용·restart·reopen(이 함수를 거치지 않음)·이어 연 대화·herdr·codex·omo는 지금처럼 멈춘다. 결과는 start 기록 뒤에 별도 trust 사건으로 남긴다.

@@ -494,16 +494,19 @@ export function lockedSettings(home, apply, {waitMs = LOCK_WAIT_MS, bootTime = s
 const DEFAULT_FILL_ROLES = ['worker', 'conductor', 'super'];
 
 // codex 모델 목록(캐시)에서 이름을 읽는다: 숨김(visibility:'hide')이 아닌 첫 모델, 강도는 그 모델의 기본 강도(없으면 지원 강도의 첫째).
-// 이름을 코드에 두지 않고, 읽을 수 없거나 쓸 만한 모델이 없으면 null과 이유를 돌려준다.
-function pickCodexDefault(readCodexModels) {
+// 이름을 코드에 두지 않고, 읽을 수 없거나 쓸 만한 모델이 없으면 null과 이유를 돌려준다. accept는 고른 값을 더 거르는 조건이다.
+function pickCodexDefault(readCodexModels, accept = () => true) {
   let list;
   try { list = readCodexModels(); } catch { return {reason: 'codex 모델 목록(캐시)을 읽을 수 없다 — codex를 한 번 실행한 뒤'}; }
   const models = Array.isArray(list) ? list : list?.models;
-  const model = Array.isArray(models) && models.find(m => typeof m?.slug === 'string' && VALUE.test(m.slug) && m.visibility !== 'hide');
-  if (!model) return {reason: 'codex 모델 목록에 고를 수 있는 모델이 없다'};
-  const efforts = (model.supported_reasoning_levels ?? []).map(l => l.effort).filter(Boolean);
-  const effort = efforts.includes(model.default_reasoning_level) ? model.default_reasoning_level : efforts[0];
-  return {value: {runner: 'codex', model: model.slug, ...(effort ? {effort} : {})}};
+  for (const model of Array.isArray(models) ? models : []) {
+    if (typeof model?.slug !== 'string' || !VALUE.test(model.slug) || model.visibility === 'hide') continue;
+    const efforts = (model.supported_reasoning_levels ?? []).map(l => l.effort).filter(Boolean);
+    const effort = efforts.includes(model.default_reasoning_level) ? model.default_reasoning_level : efforts[0];
+    const value = {runner: 'codex', model: model.slug, ...(effort ? {effort} : {})};
+    if (accept(value)) return {value};
+  }
+  return {reason: 'codex 모델 목록에 고를 수 있는 모델이 없다'};
 }
 
 // 감지된 실행기로 기본 프리셋의 역할 값과 안내를 만든다. 순수 계산이고, 고른 값은 저장 전에 checkChoice로 한 번 더 검사한다.
@@ -522,6 +525,21 @@ function defaultRoles(settings, installed, readCodexModels, notes) {
     notes.push('claude는 모델 목록이 없어 역할을 비워 뒀다 — kadan runners model claude <모델> --efforts <강도,…>로 쓸 모델을 등록한 뒤 kadan runners set <역할> --runner claude --model <모델> …로 채운다');
   notes.push('검수자(reviewer)는 비워 뒀다 — 작업자와 다른 계열 실행기·모델을 kadan runners set reviewer …로 지정한다');
   return roles;
+}
+
+// 처음 만들 때 추가 검수자 목록에 넣을 하나(KDN-TODO-032). 위와 같은 규칙(목록 순서·보이는 모델·기본 강도)으로 고르되
+// 작업자·검수자 1과 다른 계열이고 저장 전 검사(checkChoice)를 통과하는 첫 모델이다.
+// 어느 쪽이든 계열을 모르면 다르다고 볼 수 없어 null이다.
+// 처음 만드는 순간 모델 목록이 있는 실행기는 codex뿐이다(claude는 목록이 없고 코드에 이름을 두지 않는다).
+function defaultExtraReviewer(settings, roles, readCodexModels) {
+  if (!roles.worker || !settings.runners.codex) return null;
+  const taken = [roles.worker, roles.reviewer].filter(Boolean).map(item => modelFamily(item.model, settings.families));
+  if (taken.includes(null)) return null;
+  return pickCodexDefault(readCodexModels, choice => {
+    const family = modelFamily(choice.model, settings.families);
+    if (!family || taken.includes(family)) return false;
+    try { checkChoice(settings, 'reviewer', choice, {readCodexModels}); return true; } catch { return false; }
+  }).value ?? null;
 }
 
 // 처음 한 번 기존 agent-runners.json의 실행기 틀(runners[].spawn)을 옮겨 만든다.
@@ -556,8 +574,15 @@ export function initSettings(home, {runnersFile = path.join(home, 'agent-runners
     };
     if (detect) {
       const readCodexModels = detect.readCodexModels ?? (() => JSON.parse(fs.readFileSync(codexModelsCachePath(), 'utf8')));
-      for (const [role, choice] of Object.entries(defaultRoles(value, detect.installed, readCodexModels, detect.notes ?? [])))
+      const notes = detect.notes ?? [], roles = defaultRoles(value, detect.installed, readCodexModels, notes);
+      for (const [role, choice] of Object.entries(roles))
         (MACHINE_ROLES.includes(role) ? value.machine : value.presets['기본']).roles[role] = choice;
+      const extra = defaultExtraReviewer(value, roles, readCodexModels);
+      if (extra) {
+        value.extraReviewers = [extra];
+        notes.push(`추가 검수자에 작업자와 다른 회사 모델 ${extra.model}을 넣었다 — 바꾸려면 `
+          + "kadan runners extra-reviewers --set '실행기:모델[:강도],…' --revision N --reason 이유 (비우려면 --set '')");
+      }
     }
     write(home, value);
     record({kind: 'runner-settings', action: 'init', by, reason: reason.trim(), revision: 1, after: value});
