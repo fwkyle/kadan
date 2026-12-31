@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {assessRoles} from '../src/watch.mjs';
+import fs from 'node:fs';
+import {assessRoles, screenDisconnects} from '../src/watch.mjs';
+import {anyStopWordInBottom} from '../src/watch-stop-phrases.mjs';
 import {changeDigest, shortDigest} from '../src/watch-roles.mjs';
 import {terminal429} from '../src/watch-rate-limit.mjs';
 import {findDoneMarkers} from '../src/done-marker.mjs';
@@ -84,4 +86,67 @@ test('(f) Reconnecting 줄이 있는 14시간 화면은 정체 20분을 기다�
   const ids = new Set(alerts.flat().filter(a => a.kind === '끊김').map(a => a.id));
   assert.equal(ids.size, 1, '시계만 바뀌어도 같은 경보 하나');
   assert.equal(states.get('kadan-worker').stallCount, 0);
+});
+
+// KDN-TODO-486: 시간 상한이 적힌 도구 줄(`Running… (… · timeout T)`)이 보이는 동안의 정체. 도구 줄은 실측 화면이다.
+const TOOL = JSON.parse(fs.readFileSync(new URL('./fixtures/waiting-cap-screens.json', import.meta.url), 'utf8')).claudeLimiterWait;
+// 화면들을 1분 간격으로 넣고 정체가 난 순회(분)를 돌려준다. over(분): 그 순회의 관찰값을 바꾼다.
+const stallsAt = (screenOf, until, {over = () => ({}), elapsed = () => 60_000} = {}) => {
+  let states = new Map();
+  const at = [];
+  for (let minute = 0; minute < until; minute++) {
+    const result = assessRoles(states, observe(screenOf(minute), over(minute)), elapsed(minute), 60_000, 5);
+    states = result.states;
+    if (result.alerts.some(a => a.kind === '정체')) at.push(minute);
+  }
+  return at;
+};
+
+test('486: 스피너 시계가 멈춰도 적힌 상한 + 1분까지는 정체가 아니고, 지나면 바로 정체다', () => {
+  assert.equal(stallsAt(() => TOOL, 30)[0], 11);
+  assert.equal(stallsAt(() => TOOL.replace('timeout 10m', 'timeout 4m'), 30)[0], 5);
+  assert.equal(stallsAt(() => TOOL.replace('timeout 10m', 'timeout 5h'), 90)[0], 61, '상한은 최대 60분만 믿는다');
+});
+
+test('486: 도구 시간은 처음 본 때부터 센다(시계가 돌거나 글이 새로 나온 시간 포함). 도구 줄이 사라지면 다시 센다', () => {
+  const clock = minute => TOOL.replace('31m 36s', `${31 + Math.min(minute, 8)}m 36s`);
+  assert.equal(stallsAt(clock, 30)[0], 13, '8분에 시계가 멈추고 정체 5회를 채운 때');
+  const output = minute => minute < 8 ? TOOL : TOOL.replace('Bash(cd <REPO>;', 'Bash(cd <OTHER>;');
+  assert.equal(stallsAt(output, 30)[0], 13, '8분에 글이 바뀌고 정체 5회를 채운 때(상한 11분은 이미 지남)');
+  const again = minute => minute === 8 ? TOOL.replace(/^.*⎿.*Running….*$/mu, '  ⎿  끝남') : TOOL;
+  assert.equal(stallsAt(again, 40)[0], 20);
+});
+
+test('486: 같은 상한의 도구라도 PID가 바뀐 뒤에는 0부터 다시 센다(같은 PID에서 글만 바뀌면 이어 센다)', () => {
+  const output = minute => minute < 8 ? TOOL : TOOL.replace('Bash(cd <REPO>;', 'Bash(cd <OTHER>;');
+  const restarted = minute => (minute < 8 ? {} : {pid: 5, expectedPid: 5});
+  assert.deepEqual([stallsAt(output, 40)[0], stallsAt(output, 40, {over: restarted})[0]], [13, 19]);
+});
+
+test('486: 시간 상한이 없거나 못 읽는 도구 줄, 인용한 도구 줄은 지금처럼 5회에 정체다', () => {
+  assert.equal(stallsAt(() => TOOL.replace(' · timeout 10m', ''), 12)[0], 5);
+  assert.equal(stallsAt(() => TOOL.replace('timeout 10m', 'timeout soon'), 12)[0], 5);
+  const quoted = TOOL.replace(/^.*⎿.*Running…/mu, line => `    ${line}`);
+  assert.notEqual(quoted, TOOL);
+  assert.equal(stallsAt(() => quoted, 12)[0], 5);
+});
+
+test('486: 오류·끊김 화면은 도구 시간으로 가리지 않는다', () => {
+  const broken = TOOL.replace('     (ctrl+b ctrl+b (twice) to run in background)', '  ⎿  API Error: Connection error.');
+  assert.equal(run([broken]).alerts[0].some(a => a.kind !== '정체'), screenDisconnects(broken).size > 0);
+  // 오류 낱말이 화면 아래쪽에 있지만 현재 오류로는 읽히지 않는 화면: 억제하지 않는다.
+  const footer = TOOL.replace('~/Dev/PROJ[BRANCH]', '~/Dev/PROJ[BRANCH] · stream disconnected');
+  assert.ok(anyStopWordInBottom(footer) && screenDisconnects(footer).size === 0);
+  assert.equal(stallsAt(() => footer, 12)[0], 5);
+});
+
+test('486: 화면을 한 번 못 읽어도 도구 시간 셈은 이어진다', () => {
+  const blind = minute => (minute === 3 ? {screen: null, digest: null, screenError: '읽기 실패'} : {});
+  assert.equal(stallsAt(() => TOOL, 30, {over: blind})[0], 11);
+});
+
+test('486: 화면이 그대로인 시간(감독의 놀고 있음·시작 보고가 쓰는 unchangedMs)은 바꾸지 않는다', () => {
+  let states = new Map();
+  for (let minute = 0; minute < 9; minute++) ({states} = assessRoles(states, observe(TOOL), 60_000, 60_000, 5));
+  assert.equal(states.get('kadan-worker').unchangedMs, 8 * 60_000);
 });
