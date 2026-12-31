@@ -115,9 +115,9 @@ function assignAndDispatch(store,work,before,flags,{home,by,send}){
  const unfinished={role,workKey:work.key,patch,note:flags.note,dispatching:flags.dispatch!=null,
   exception:flags['allow-old-runner']!==undefined};
  let card;
- try{card=cards.update(link.key,patch,{revision:cards.get(link.key).revision,by,note:flags.note,manual:true});}
+ // 등록 직후의 초안은 늘 revision 1이다(CardStore.create). 그사이 다른 사람이 바꿨으면 덮어쓰지 않고 거절된다.
+ try{card=cards.update(link.key,patch,{revision:1,by,note:flags.note,manual:true});}
  catch(error){
-  // 등록 직후의 초안은 늘 revision 1이다(CardStore.create).
   error.unfinished=unfinished;error.expected={status:'draft',revision:1};
   throw error;
  }
@@ -140,7 +140,8 @@ function assignAndDispatch(store,work,before,flags,{home,by,send}){
     transmit:fn=>fn()});
   }
  }catch(error){
-  if(!planned)error.expected={status:'assigned',revision:card.revision,board:card.board,role:card.role};
+  // 보내지 못한 것이 확실하면 지금 카드와 대조해, 그사이 담당이 바뀐 카드에 옛 역할의 명령을 권하지 않는다.
+  if(!mayHaveArrived(error.delivery))error.expected={status:'assigned',revision:card.revision,board:card.board,role:card.role};
   if(flags.dispatch==null){
    if(!planned)error.unfinished=unfinished;
    throw error;

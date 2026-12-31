@@ -144,6 +144,52 @@ test('등록과 배정 사이에 초안이 바뀌고 배정도 실패하면, 옛
   assert.deepEqual([card.status, card.scope, card.revision], ['draft', 'A만', 2]);
 });
 
+// KDN-TODO-1151(early-edit): 배정이 실패하지 않아도, 등록과 배정 사이에 바뀐 초안은 덮어쓰지 않는다.
+for (const [name, patch] of [['범위를 줄임', {scope: 'A만'}], ['다른 담당에게 배정', OTHER], ['취소', {status: 'cancelled'}]]) {
+  test(`등록과 배정 사이에 다른 사람이 초안을 바꾸면(${name}) 배정하지 않고 거절한다`, t => {
+    const f = fixture(t), {change} = WorkStore.prototype;
+    t.mock.method(WorkStore.prototype, 'change', function (...args) {
+      const work = change.apply(this, args);
+      new CardStore(f.home).update(work.executions.at(-1).key, patch, {revision: 1, by: '다른감독', note: '먼저 바꿈'});
+      return work;
+    });
+    const {error} = f.execute({dispatch: '지시'}, () => assert.fail('전송하지 않는다'));
+    t.mock.restoreAll();
+    assert.ok(error, '덮어쓰지 않고 거절한다');
+    assert.match(error.message, /카드가 변경됨/);
+    const card = assertShowOnly(f, error, '배정 안 됨');
+    assert.deepEqual([card.revision, f.plans(card.key)], [2, 0]);
+    for (const [field, value] of Object.entries(patch)) assert.equal(card[field], value, field);
+  });
+}
+
+// KDN-TODO-1151(late-send): plan까지 남긴 뒤 전송이 안 됐을 때도 지금 카드를 보고 안내한다.
+const refuse = delivery => Object.assign(new Error('가짜 전송 거절'), delivery ? {delivery} : {});
+for (const delivery of ['not-sent', undefined]) {
+  test(`plan 뒤 전송 실패(${delivery ?? '표시 없음'}) 사이에 담당이 바뀌면 옛 역할로 다시 보내라고 하지 않는다`, t => {
+    const f = fixture(t);
+    const {error} = f.execute({dispatch: '지시'}, ({executionKey}) => {
+      f.cards.update(executionKey, OTHER, {revision: 2, by: '다른감독', note: '담당 바꿈'});
+      throw refuse(delivery);
+    });
+    const card = assertShowOnly(f, error, '전달 안 됨');
+    assert.deepEqual([card.role, card.board, f.plans(card.key)], ['다른작업자', '다른판', 1]);
+  });
+}
+
+test('대조군: 카드가 그대로면 다시 보낼 명령을, 창에 들어갔을 수 있으면 창 확인만 안내한다', t => {
+  const f = fixture(t), {error} = f.execute({dispatch: '지시'}, () => { throw refuse('not-sent'); });
+  assert.match(lastLine(error), /^오류: 전달 안 됨 — 카드 \S+는 assigned로 남음\(작업자 일을 받지 못함\)\. 다시 보내기: kadan dispatch '작업자' /);
+  for (const delivery of ['sent', 'unknown']) {
+    const again = f.execute({dispatch: '지시'}, ({executionKey}) => {
+      f.cards.update(executionKey, OTHER, {revision: 2, by: '다른감독', note: '담당 바꿈'});
+      throw refuse(delivery);
+    }).error;
+    assert.match(again.message, /지시를 다시 보내지 말고 kadan read 작업자/);
+    assert.doesNotMatch(again.message, /전달 안 됨|다시 보내기/);
+  }
+});
+
 // 배정은 저장됐고, 그 뒤 실패를 알리기 전에 다른 사람이 담당과 판을 바꾼 경우.
 for (const [name, head, extra] of [
   ['plan 실패', 'plan 기록 안 됨', {}],
