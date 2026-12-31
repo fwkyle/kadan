@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {StatementSync} from 'node:sqlite';
 import {fileURLToPath} from 'node:url';
 import {CardStore} from '../src/card-store.mjs';
 import {WorkStore} from '../src/work-store.mjs';
@@ -299,4 +300,33 @@ test('저장소 점검은 카드가 없는 채팅 결정을 "가리키는 카드
   const {verifyStorage}=await import('../src/storage-migration.mjs');
   const f=fixture();f.store.request(null,{...chatInput,chat:true},SUPER);f.store.request('repo/card-a',cardInput,SUPER);
   assert.doesNotThrow(()=>verifyStorage(f.home));
+});
+
+// KDN-TODO-790·050: '자동' 명의 취소는 슈퍼감독일 수 없으므로 시작 기록에서 프로필을 찾지 않는다.
+test('업무 마감이 채팅 결정을 여럿 닫아도 시작 기록을 한 번도 훑지 않고, 남는 행은 예전과 같다',t=>{
+  const f=fixture();
+  for(let i=0;i<3;i++)f.store.request(null,{question:`질문 ${i}`,work:'repo/w1',chat:true},SUPER);
+  let scans=0;
+  for(const method of ['all','iterate']){
+    const original=StatementSync.prototype[method];
+    t.mock.method(StatementSync.prototype,method,function(...args){
+      if(args.includes('start')||/'start'/.test(this.sourceSQL))scans++;
+      return original.apply(this,args);
+    });
+  }
+  // 세는 방법이 맞는지: 이름만으로 정해지지 않는 역할의 취소는 시작 기록을 읽는다.
+  const own=f.store.request(null,{question:'일반',work:'repo/w2',chat:true},SUPER);
+  assert.throws(()=>f.store.cancel(own.id,{revision:1,reason:'x'},'작업자'),/요청자 또는 사용자만/);
+  assert.ok(scans>0,'시작 기록 읽기를 셀 수 있다');
+  scans=0;
+  const {closed}=f.store.closeChatForWork('repo/w1','마감','work-complete');
+  assert.equal(closed.length,3);assert.equal(scans,0);
+  for(const d of closed){assert.equal(d.cancelledBy,'자동');assert.equal('cancelledProfile' in d,false);}
+});
+test("이름이 '자동'인 프로필 슈퍼감독이 직접 취소하면 슈퍼감독의 취소로 남는다",()=>{
+  const f=fixture();appendLedger({kind:'start',role:'자동',session:'kadan-자동',roleProfile:'super'},f.home);
+  const d=f.store.request('repo/card-a',cardInput,'자동');
+  assert.equal(d.requestedProfile,'super');
+  const c=f.store.cancel(d.id,{revision:1,reason:'직접 취소'},'자동');
+  assert.deepEqual([c.status,c.cancelledBy,c.cancelledProfile],['cancelled','자동','super']);
 });

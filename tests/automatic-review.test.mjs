@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
-import {StatementSync} from 'node:sqlite';
+import {DatabaseSync,StatementSync} from 'node:sqlite';
 import {AutomaticReview} from '../src/automatic-review.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {CardStore} from '../src/card-store.mjs';
@@ -93,14 +93,66 @@ test('자동 최종 통지는 owner가 아닌 슈퍼 수신자의 명시 profile
  assert.equal(f.works.get(f.key).status,'open');
 });
 
-test('도는 중에 실행 연결이 끊기면 멈추고, 끊어진 업무·실행 주소로 통지를 보내거나 저장하지 않는다',()=>{
- const f=fixture();f.configure();const execution=f.auto.step(f.key).current.key;
- const stored=()=>readMailLedger(f.home).filter(e=>e.kind==='send').length,before=[f.sent.length,stored()];
- f.works.change(f.key,'unlink',{execution},{revision:f.works.get(f.key).revision,by:'test-super',note:'연결 해제'});
+// KDN-TODO-767: 끊어진 실행 주소를 그대로 붙이면 통지가 막혀, 멈춘 사실을 감독이 받지 못했다.
+for(const [name,relink] of [['연결 해제',false],['다른 업무로 이동',true]]){
+ test(`도는 중에 실행 연결이 끊기면(${name}) 멈추고, 업무만 연결한 통지 한 번에 끊어진 실행을 적는다`,()=>{
+  const f=fixture();f.configure();const execution=f.auto.step(f.key).current.key;
+  const sends=()=>readMailLedger(f.home).filter(e=>e.kind==='send'),before=[f.sent.length,sends().length];
+  f.works.change(f.key,'unlink',{execution},{revision:f.works.get(f.key).revision,by:'test-super',note:'연결 해제'});
+  if(relink){
+   f.works.create({key:'test/other',title:'옮긴 업무',goal:'g',scope:'s',acceptance:'a',owner:'test-super',board:'test',repoPath:f.home});
+   f.works.change('test/other','link',{execution,phase:'implementation',round:1},{revision:1,by:'test-super',note:'이동'});
+  }
+  const s=f.auto.step(f.key);
+  assert.equal(s.status,'exception');assert.match(s.reason,/실행 연결 변경/);
+  assert.equal(s.notification.status,'sent',JSON.stringify(s.notification));
+  assert.deepEqual([f.sent.length,sends().length],before.map(n=>n+1));
+  const notice=sends().at(-1);
+  assert.deepEqual([notice.role,notice.workKey,notice.executionKey,notice.taskId],['test-super',f.key,undefined,undefined]);
+  assert.ok(f.sent.at(-1).message.includes(`실행 ${execution}(업무와 연결이 끊김)`),f.sent.at(-1).message);
+  f.auto.step(f.key);assert.equal(f.sent.length,before[0]+1,'다시 보내지 않는다');
+ });
+}
+
+// 잠금 전에 카드 요약을 이어 읽어도, 무관한 카드가 손상됐을 때의 판정과 통지는 모든 카드를 읽던 때와 같아야 한다(KDN-TODO-259).
+for(const [name,reason,damage] of [
+ ['본문이 없으면',/ENOENT.*far\/card\.md/,f=>fs.renameSync(f.cards.get('test/far').path,path.join(f.home,'moved.md'))],
+ ['현재값이 이력과 어긋나면',/카드 이력 손상/,f=>{
+  const db=new DatabaseSync(path.join(f.home,'kadan.sqlite'));
+  try{db.exec(`UPDATE heads SET payload=json_set(payload,'$.title','어긋남') WHERE stream='cards/test/far/events.jsonl'`);}
+  finally{db.close();}
+ }],
+])test(`무관한 카드의 ${name} 자동 전달이 멈춘다`,()=>{
+ const f=fixture();f.cards.create({repo:'test',id:'far',repoPath:f.home,body:'# 무관'});
+ f.configure();f.auto.step(f.key);f.report('implemented');f.done();damage(f);
  const s=f.auto.step(f.key);
- assert.equal(s.status,'exception');assert.match(s.reason,/실행 연결 변경/);
- assert.deepEqual([f.sent.length,stored()],before);
- assert.equal(s.notification.status,'unknown');assert.match(s.notification.error.message,/업무와 실행 연결 불일치/);
+ assert.equal(s.status,'exception');assert.match(s.reason,reason);
+ // 본문이 없으면 통지의 작업 주소도 풀지 못한다(예전과 같다). 현재값만 어긋난 때는 중단 통지가 나간다.
+ assert.equal(f.sent.filter(e=>e.message.includes('자동 전달 결과:')).length,name.startsWith('본문')?0:1);
+});
+
+// 본문은 DB 밖의 파일이라 카드 줄이 그대로여도 바뀔 수 있다. 잠금 안에서 다시 확인한다.
+const bodyOf=f=>f.cards.dir('test/far')+'/card.md';
+for(const [name,reason,damage] of [
+ ['본문이 사라지면',/ENOENT.*far\/card\.md/,f=>fs.renameSync(bodyOf(f),path.join(f.home,'moved.md'))],
+ ['본문 자리가 폴더면',/EISDIR/,f=>{fs.renameSync(bodyOf(f),path.join(f.home,'moved.md'));fs.mkdirSync(bodyOf(f));}],
+ ['본문을 읽을 수 없으면',/EACCES/,f=>fs.chmodSync(bodyOf(f),0)],
+ ['카드 주소가 한 칸이면',/카드 주소는 저장소\/카드ID/,f=>appendStream(f.home,'cards/invalid/events.jsonl',{key:'invalid',revision:1})],
+])for(const [when,gap] of [['미리',false],['읽어 둔 뒤 잠금 직전에',true]]){
+ test(`자동 전달 설정: 무관한 카드의 ${name} 거절한다(${when})`,{skip:reason.source==='EACCES'&&process.getuid?.()===0},t=>{
+  const f=fixture();f.cards.create({repo:'test',id:'far',repoPath:f.home,body:'# 무관'});
+  if(!gap)damage(f);
+  assert.throws(()=>atLock(t,()=>f.configure(),()=>{if(gap)damage(f);}),reason);
+  assert.equal(f.auto.get(f.key),null);
+ });
+}
+for(const [name,damage] of [
+ ['폴더',f=>{fs.renameSync(bodyOf(f),path.join(f.home,'moved.md'));fs.mkdirSync(bodyOf(f));}],
+ ['한 칸 주소',f=>appendStream(f.home,'cards/invalid/events.jsonl',{key:'invalid',revision:1})],
+])test(`자동 전달 걸음: 무관한 카드의 본문 자리나 주소가 잘못되면 발령하지 않는다(${name})`,()=>{
+ const f=fixture();f.cards.create({repo:'test',id:'far',repoPath:f.home,body:'# 무관'});
+ f.configure();damage(f);
+ assert.equal(f.auto.step(f.key).status,'exception');assert.equal(f.sent.length,0);
 });
 
 test('3라운드 경계는 한번 통지, 4라운드는 새 두 세션 확인 후에만 시작',()=>{
@@ -497,12 +549,14 @@ test('다음 블록의 새 통지 수신자가 설정 전에 했던 인계로는
  turn(f,'top1','test-super');assert.equal(next().block,2);
 });
 
-// ---- 원장 재사용(12-27 F01): 원장이 그대로면 앞서 읽은 것을 다시 쓰고, 한 줄이라도 붙으면 새로 읽는다 ----
-// 원장 전체 읽기 횟수: readLedger만 우편 영역을 순번 순서로 통째로 읽는다. onRead는 그 읽기가 도는 도중에 불린다.
-function countLedgerReads(t,fn,onRead=()=>{}){
+// ---- 원장 재사용(12-27 F01): 원장이 그대로면 앞서 읽은 것을 다시 쓰고, 줄이 붙으면 그 줄만 이어 읽는다(KDN-TODO-259) ----
+// 원장 전체 읽기 횟수: 전체 읽기만 우편 영역을 순번 순서로 통째로 읽는다.
+// onTail은 붙은 줄을 이어 읽는 도중에 한 번 불린다(시스템 영역을 앞 순번 뒤부터 읽을 때).
+function countLedgerReads(t,fn,onTail=null){
  let count=0;const original=StatementSync.prototype.iterate;
  const mocked=t.mock.method(StatementSync.prototype,'iterate',function(...args){
-  if(args.at(-1)==='mail/events.jsonl'){count++;onRead(count);}
+  if(args.at(-1)==='mail/events.jsonl')count++;
+  if(onTail&&args.at(-2)==='system/events.jsonl'){const run=onTail;onTail=null;run();}
   return original.apply(this,args);
  });
  try{fn();return count;}finally{mocked.mock.restore();}
@@ -537,10 +591,10 @@ test('완료를 기다리는 동안 원장이 그대로면 원장 전체를 다�
  const f=fixture();f.configure();f.auto.step(f.key);
  appendLedger(note('무관한-역할'),f.home);
  const step=()=>assert.equal(f.auto.step(f.key).status,'waiting');
- assert.equal(countLedgerReads(t,step),1,'줄이 붙은 뒤 한 걸음은 한 번만 읽는다');
+ assert.equal(countLedgerReads(t,step),0,'줄이 붙은 뒤 한 걸음은 붙은 줄만 읽는다');
  assert.equal(countLedgerReads(t,()=>{step();step();step();}),0,'그대로면 다시 읽지 않는다');
  appendLedger(note('무관한-역할'),f.home);
- assert.equal(countLedgerReads(t,()=>{step();step();}),1,'한 줄 붙으면 한 번 새로 읽는다');
+ assert.equal(countLedgerReads(t,()=>{step();step();}),0,'한 줄 붙어도 처음부터 읽지 않는다');
  assert.deepEqual(f.auto.entries(),freshEntries(f));
 });
 
@@ -581,9 +635,10 @@ test('원장 재사용: 기다리는 동안 다른 프로세스가 붙인 완료
 
 test('원장 재사용: 읽는 도중 다른 프로세스가 붙인 줄은 다음 읽기에서 보인다',t=>{
  const f=waiting(),late=()=>f.auto.entries().some(e=>e.role==='늦은-역할');
- appendLedger(note('무관한-역할'),f.home); // 다음 읽기가 새로 읽게 한다
- let during;
- countLedgerReads(t,()=>{during=late();},n=>{if(n===1)appendElsewhere(f,note('늦은-역할'));});
+ appendLedger(note('무관한-역할'),f.home); // 다음 읽기가 이 줄을 이어 읽게 한다
+ let during,cut=false;
+ countLedgerReads(t,()=>{during=late();},()=>{cut=true;appendElsewhere(f,note('늦은-역할'));});
+ assert.equal(cut,true,'이어 읽는 도중에 끼어들었다');
  assert.equal(during,false,'이미 시작한 읽기에는 보이지 않는다');
  assert.equal(late(),true,'읽은 뒤의 번호를 붙여 두면 여기서 놓친다');
 });
@@ -659,4 +714,174 @@ test('원장 재사용: 원장이 그대로여도 카드 파일(card.md) 변경�
   assert.equal(storageVersion(f.home),version);
   const s=f.auto.step(f.key);assert.equal(s.status,'exception',name);assert.match(s.reason,reason,name);
  }
+});
+
+// ---- 잠금 전에 읽어 두기(KDN-TODO-259) ----
+// 첫 쓰기 잠금 직전에 gap을 한 번 부르고, 쓰기 잠금 안에서 원장 영역을 처음부터 읽은 횟수를 센다.
+function atLock(t,fn,gap=()=>{}){
+ const {exec}=DatabaseSync.prototype,{iterate,all}=StatementSync.prototype;
+ let pending=gap,locked=false,whole=0;
+ t.mock.method(DatabaseSync.prototype,'exec',function(sql){
+  if(/^BEGIN IMMEDIATE/.test(sql)&&pending){const run=pending;pending=null;run();}
+  const value=exec.call(this,sql);
+  if(/^BEGIN IMMEDIATE/.test(sql))locked=true;else if(/^(COMMIT|ROLLBACK)/.test(sql))locked=false;
+  return value;
+ });
+ t.mock.method(StatementSync.prototype,'iterate',function(...args){
+  if(locked&&['tasks','mail','system'].some(name=>args.at(-1)===`${name}/events.jsonl`))whole++;
+  return iterate.apply(this,args);
+ });
+ // 완료의 원발령 후보를 처음부터 찾는 조회. 새로 붙은 줄만 보는 조회(rowid>?)는 세지 않는다.
+ t.mock.method(StatementSync.prototype,'all',function(...args){
+  if(locked&&/FROM events\s+WHERE \(/.test(this.sourceSQL)&&this.sourceSQL.includes('$.executionKey'))whole++;
+  return all.apply(this,args);
+ });
+ try{return {state:fn(),whole};}finally{t.mock.restoreAll();}
+}
+const assignElsewhere=f=>{
+ f.cards.create({repo:'test',id:'other-run',repoPath:f.home,body:'# 다른 실행'});
+ f.cards.update('test/other-run',{status:'assigned',scope:'다른 범위',board:'test',role:'test-reviewer',
+  rallyId:'other',rallyTitle:'다른 업무',rallyRound:'1',rallyStep:'review'},{revision:1,note:'배정'});
+};
+for(const [name,gap,check] of [
+ ['완료',f=>doneElsewhere(f,'ok'),s=>assert.deepEqual([s.status,s.phase],['waiting','review'],s.reason)],
+ ['완료 실패',f=>doneElsewhere(f,'failed'),s=>assert.match(s.reason,/실행 자체 실패/)],
+ ['작업자를 끔',f=>appendElsewhere(f,note('test-worker')),s=>assert.match(s.reason,/시작 기록 확인 불가: test-worker/)],
+ ['검수자를 새로 띄움',f=>relaunch(f,'test-reviewer'),s=>assert.match(s.reason,/시작 세대 변경: test-reviewer/)],
+ ['검수자에게 다른 발령',f=>otherTask(f,'test-reviewer'),s=>assert.match(s.reason,/다른 미완료 발령이 담당을 점유/)],
+ ['검수자에게 다른 실행 배정',assignElsewhere,s=>assert.match(s.reason,/다른 실행이 담당을 점유: test\/other-run/)],
+ ['현재 실행 취소',f=>{const c=f.cards.get(f.auto.get(f.key).current.key);
+  f.cards.update(c.key,{status:'cancelled'},{revision:c.revision,by:'test-super',note:'취소'});},
+  s=>assert.match(s.reason,/현재 실행 보류·취소·범위·담당 변경/)],
+ ['현재 실행 인계',f=>appendElsewhere(f,{kind:'handover',phase:'transferred',handoverId:'h1',from:'test-worker',to:'test-heir',
+  taskIds:[f.auto.get(f.key).current.key],by:'test-super'}),s=>assert.match(s.reason,/현재 실행 보류·취소·범위·담당 변경/)],
+ ['업무 범위 변경',f=>f.works.change(f.key,'update',{scope:'넓힌 범위'},{revision:f.works.get(f.key).revision,by:'test-super',note:'변경'}),
+  s=>assert.match(s.reason,/업무 범위·담당·실행 연결 변경/)],
+]){
+ test(`원장을 읽어 둔 뒤 잠금 전에 끼어든 기록을 놓치지 않는다: ${name}`,t=>{
+  const f=waiting();f.report();
+  const {state}=atLock(t,()=>f.auto.step(f.key),()=>gap(f));
+  check(state);
+ });
+}
+
+test('구현→검수→수정→PASS 내내 쓰기 잠금 안에서 원장과 모든 카드의 본문을 처음부터 읽지 않는다',t=>{
+ const f=fixture();
+ f.auto.cards.list=()=>{throw new Error('정상 자료에서는 모든 카드의 본문을 읽지 않는다');};
+ const quiet=fn=>{const {state,whole}=atLock(t,fn);assert.equal(whole,0);return state;};
+ quiet(()=>f.configure());quiet(()=>f.auto.step(f.key));
+ let s;
+ for(const outcome of ['implemented','changes','implemented','pass']){
+  appendLedger(note('무관한-역할'),f.home);
+  quiet(()=>f.auto.step(f.key));f.report(outcome);f.done();s=quiet(()=>f.auto.step(f.key));
+ }
+ assert.equal(s.status,'pass');
+});
+
+// 화면에서 완료를 본 걸음은 잠금을 놓고 원발령 후보를 찾은 뒤 다시 잡는다. 그사이(between) 끼어든 기록도 놓치지 않아야 한다.
+function screenStep(t,f,between=()=>{}){
+ let looks=0,locks=0;const {exec}=DatabaseSync.prototype;
+ f.observe(()=>{looks++;return 'ok';});
+ const {state,whole}=atLock(t,()=>{
+  const inner=DatabaseSync.prototype.exec;
+  DatabaseSync.prototype.exec=function(sql){
+   if(/^BEGIN IMMEDIATE/.test(sql)&&++locks===2){
+    DatabaseSync.prototype.exec=exec;
+    try{between();}finally{DatabaseSync.prototype.exec=inner;}
+   }
+   return inner.call(this,sql);
+  };
+  try{return f.auto.step(f.key);}finally{DatabaseSync.prototype.exec=inner;}
+ });
+ const rows=readLedger(f.home),mails=rows.filter(e=>e.systemGenerated==='task-completion');
+ return {state,whole,looks,dones:rows.filter(e=>e.kind==='done'),mails};
+}
+for(const reported of [false,true]){
+ test(`화면에서 완료를 봐도 잠금 안에서 원발령 후보를 처음부터 찾지 않는다(결과 보고 ${reported?'있음':'없음'})`,t=>{
+  const f=waiting();if(reported)f.report();
+  const {state,whole,looks,dones,mails}=screenStep(t,f);
+  assert.deepEqual([state.status,state.phase],['waiting',reported?'review':'implementation'],state.reason);
+  assert.equal(whole,0);assert.equal(looks,1,'화면은 한 번만 읽는다');
+  assert.equal(dones.length,1);assert.equal(mails.length,1);
+  assert.equal(mails[0].replyTo,readMailLedger(f.home).find(e=>e.kind==='send'&&e.taskId===dones[0].taskId).mailId);
+ });
+}
+test('완료를 기다리는 걸음은 원발령 후보를 찾지 않는다',t=>{
+ const f=waiting(),{prepare}=DatabaseSync.prototype;let finds=0;
+ t.mock.method(DatabaseSync.prototype,'prepare',function(sql){
+  if(/FROM events\s+WHERE \(/.test(sql)&&sql.includes('$.executionKey'))finds++;
+  return prepare.call(this,sql);
+ });
+ assert.equal(f.auto.step(f.key).status,'waiting');assert.equal(finds,0);
+});
+for(const [name,between,check] of [
+ ['다른 쪽이 완료를 먼저 기록',f=>doneElsewhere(f,'ok'),({state,dones,mails})=>{
+  assert.deepEqual([state.status,state.phase],['waiting','review'],state.reason);
+  assert.deepEqual([dones.length,mails.length],[1,1]);}],
+ ['다른 쪽이 실패로 먼저 기록',f=>doneElsewhere(f,'failed'),({state,dones})=>{
+  assert.match(state.reason,/실행 자체 실패/);assert.deepEqual(dones.map(d=>d.result),['failed']);}],
+ ['같은 실행을 다시 발령',f=>{const {key}=f.auto.get(f.key).current;
+  appendElsewhere(f,{kind:'send',role:'test-worker',session:'kadan-test-worker',by:'test-super',
+   taskId:key.split('/')[1],executionKey:key,mailId:'again',digest:'again'});},
+ ({state,whole,mails})=>{
+  assert.equal(state.phase,'review',state.reason);assert.equal(whole,0);
+  assert.deepEqual(mails.map(m=>m.replyTo),['again']);}],
+ ['무관한 카드의 확정 인계',f=>appendElsewhere(f,{kind:'handover',phase:'transferred',handoverId:'far',from:'q-old',to:'q-new',
+  taskIds:['q/far'],by:'test-super'}),
+ ({state,whole,mails})=>{
+  assert.equal(state.phase,'review',state.reason);assert.equal(mails.length,1);assert.equal(whole,0);}],
+ ['인계',f=>appendElsewhere(f,{kind:'handover',phase:'transferred',handoverId:'h1',from:'test-worker',to:'test-heir',
+  taskIds:[f.auto.get(f.key).current.key],by:'test-super'}),
+ ({state,dones})=>{assert.match(state.reason,/현재 실행 보류·취소·범위·담당 변경/);assert.equal(dones.length,0);}],
+ ['취소',f=>{const c=f.cards.get(f.auto.get(f.key).current.key);
+  f.cards.update(c.key,{status:'cancelled'},{revision:c.revision,by:'test-super',note:'취소'});},
+ ({state,dones})=>{assert.match(state.reason,/현재 실행 보류·취소·범위·담당 변경/);assert.equal(dones.length,0);}],
+ ['작업자를 새로 띄움',f=>relaunch(f,'test-worker'),
+ ({state,dones})=>{assert.match(state.reason,/시작 세대 변경: test-worker/);assert.equal(dones.length,0);}],
+ ['무관한 줄',f=>appendElsewhere(f,note('무관한-역할')),({state,whole,mails})=>{
+  assert.equal(state.phase,'review',state.reason);assert.equal(whole,0);assert.equal(mails.length,1);}],
+])test(`화면 완료를 본 뒤 저장하기 전에 끼어든 기록을 놓치지 않는다: ${name}`,t=>{
+ const f=waiting();f.report();check(screenStep(t,f,()=>between(f)));
+});
+
+// 후보를 찾는 사이 다른 걸음이 완료를 기록하고 다음 실행까지 발령했고, 그 화면에도 이미 완료가 보인다.
+for(const result of ['ok','failed'])test(`화면 완료를 본 뒤 다른 걸음이 다음 실행으로 넘겨도 잠금 안에서 후보를 처음부터 찾지 않는다: ${result}`,t=>{
+ const f=waiting();f.report();
+ const looks=[],advance=f.auto.advance.bind(f.auto);let raced=null;
+ f.auto.observeDone=s=>{looks.push(s.phase);return s.phase==='review'?result:'ok';};
+ f.auto.advance=(key,seen)=>{
+  if(seen&&!raced){
+   raced=new AutomaticReview({...f.context,observeDone:()=>'ok'}).step(key);
+   assert.equal(raced.phase,'review',raced.reason);
+  }
+  return advance(key,seen);
+ };
+ const {state,whole}=atLock(t,()=>f.auto.step(f.key));
+ assert.ok(raced);assert.equal(whole,0);
+ assert.deepEqual(looks,['implementation','review'],'화면은 실행마다 한 번만 읽는다');
+ const rows=readLedger(f.home),dones=rows.filter(e=>e.kind==='done');
+ assert.deepEqual(dones.map(e=>[e.role,e.result]),[['test-worker','ok'],['test-reviewer',result]]);
+ const send=done=>rows.find(e=>e.kind==='send'&&e.role===done.role&&e.taskId===done.taskId).mailId;
+ assert.deepEqual(rows.filter(e=>e.systemGenerated==='task-completion').map(e=>e.replyTo),dones.map(send));
+ if(result==='ok')assert.deepEqual([state.status,state.phase],['waiting','review'],state.reason);
+ else assert.match(state.reason,/실행 자체 실패/);
+});
+test('화면 완료를 저장하려 할 때마다 실행이 바뀌면 두 번까지만 다시 하고 아무것도 기록하지 않는다',()=>{
+ const f=waiting(),before=f.auto.get(f.key),count=readLedger(f.home).length;let calls=0;
+ f.auto.advance=()=>({seen:{execution:`test/run-${++calls}`,
+  entry:{kind:'done',role:'test-worker',taskId:`run-${calls}`,executionKey:`test/run-${calls}`,result:'ok',
+   by:'test-super'}}});
+ assert.deepEqual(f.auto.step(f.key),before);
+ assert.equal(calls,3);assert.equal(readLedger(f.home).length,count);
+});
+
+test('카드 이력만 남고 현재값 저장이 실패해 멈춘 실행의 본문은 제자리에 있다',()=>{
+ const f=fixture();f.configure();
+ const db=new DatabaseSync(path.join(f.home,'kadan.sqlite'));
+ db.exec(`CREATE TRIGGER fail_head BEFORE INSERT ON heads WHEN NEW.stream LIKE 'cards/test/exec-%'
+  BEGIN SELECT RAISE(ABORT,'가짜 현재값 실패'); END`);
+ const s=f.auto.step(f.key);assert.equal(s.status,'exception');assert.match(s.reason,/^가짜 현재값 실패$/);
+ const rows=db.prepare("SELECT stream FROM events WHERE stream LIKE 'cards/test/exec-%'").all();db.close();
+ assert.equal(rows.length,1);
+ assert.ok(fs.existsSync(path.join(f.home,rows[0].stream.replace('events.jsonl','card.md'))));
 });
