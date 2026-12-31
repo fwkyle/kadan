@@ -68,8 +68,18 @@ if(args[0]==='terminal'&&args[1]==='create'){
     KADAN_ROTTIE_AUTO_ATTACH: 'off', KADAN_NOTIFY: 'off', KADAN_ROLE: 'boss', KADAN_ALT_CHECK_MS: String(altMs)};
   delete env.KADAN_LITE_HOME;
   delete env.KADAN_LITE_SOCKET;
+  // 전체 화면 값 0은 마지막 조회(0.5초 제한)에 실제 tmux가 답해야 남는다. 느린 컴퓨터에서도 답을 끝까지 받게 그 조회의
+  // 제한 시간만 뺀다(relaunch-records-tmux.test.mjs와 같은 방식). 제한 시간 자체는 alternate-screen.test.mjs가 본다.
+  const patient = path.join(base, 'patient.mjs');
+  fs.writeFileSync(patient, `import cp from 'node:child_process';
+import {syncBuiltinESMExports} from 'node:module';
+const real = cp.spawnSync;
+cp.spawnSync = (command, args, options) => (command === 'tmux' && Array.isArray(args) && args.includes('#{alternate_on}')
+  ? real(command, args, {...options, timeout: undefined}) : real(command, args, options));
+syncBuiltinESMExports();
+`);
   const start = (role, extra = [], cmd = 'sleep 30', extraEnv = {}) =>
-    spawnSync(process.execPath, [cli, 'start', role, '--cmd', cmd, ...extra],
+    spawnSync(process.execPath, ['--import', patient, cli, 'start', role, '--cmd', cmd, ...extra],
       {env: {...env, ...extraEnv}, cwd: base, encoding: 'utf8', timeout: 30_000});
   const tabs = () => fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n').map(JSON.parse) : [];
   const table = () => JSON.parse(fs.readFileSync(hierarchy, 'utf8'));
