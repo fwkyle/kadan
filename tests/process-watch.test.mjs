@@ -697,7 +697,8 @@ test('KDN-TODO-415: 이미 열린 경보는 수집이 오래 끊겨도 같은 �
   const r = run([...Array(12).fill({ok: false}), ...Array(14).fill(big(92, T1))], {state: open.state, start: 12 * MIN});
   assert.ok(r.all.every(a => a.length === 1 && a[0].since === since));
   // 그 사이 다른 프로세스로 바뀌었으면 이어 주지 않는다.
-  const other = run([...Array(12).fill({ok: false}), ...Array(3).fill(big(92, T2))], {state: open.state, start: 12 * MIN});
+  const other = run([...Array(12).fill({ok: false}), ...Array(3).fill(big(92, T2))],
+    {state: open.state, start: 12 * MIN});
   assert.deepEqual(other.all.slice(12).map(a => a.length), [1, 1, 0]);
 });
 
@@ -725,7 +726,8 @@ test('합계 12G는 하락 유지와 상관없이 즉시 RED이고, 유지 중�
 function withFakeBin(scripts, body) {
   const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-575-')), log = path.join(bin, 'calls.log');
   for (const name of ['tmux', 'ps']) {
-    fs.writeFileSync(path.join(bin, name), `#!/bin/sh\necho ${name} >> '${log}'\n${scripts[name]?.(bin) ?? 'exit 1'}\n`, {mode: 0o755});
+    const answer = scripts[name]?.(bin) ?? 'exit 1';
+    fs.writeFileSync(path.join(bin, name), `#!/bin/sh\necho ${name} >> '${log}'\n${answer}\n`, {mode: 0o755});
   }
   const keys = ['KADAN_HOME', 'KADAN_SOCKET', 'KADAN_LITE_SOCKET', 'PATH'];
   const saved = keys.map(key => [key, process.env[key]]);
@@ -744,7 +746,7 @@ test('KDN-TODO-575: 격리 홈에서 소켓이 기본값이면 동기 수집도 
     assert.equal(collectProcesses(spawnSync, {socket: 'kadan-575-none'}).ok, false, '격리 소켓이면 전처럼 읽어 본다');
     assert.equal(calls(), 'tmux\n');
     delete process.env.KADAN_SOCKET; delete process.env.KADAN_LITE_SOCKET;
-    assert.throws(() => collectProcesses(spawnSync, {socket: 'kadan'}), error => error.code === 'KADAN_LIVE_FLOOR_DENIED');
+    assert.throws(() => collectProcesses(spawnSync, {socket: 'kadan'}), {code: 'KADAN_LIVE_FLOOR_DENIED'});
     assert.equal(calls(), 'tmux\n', '거절한 수집은 명령을 부르지 않는다');
   });
 });
@@ -752,7 +754,7 @@ test('KDN-TODO-575: 격리 홈에서 소켓이 기본값이면 동기 수집도 
 test('KDN-TODO-575: 바닥 보호는 환경값이 아니라 실제로 부를 소켓으로 판정한다 (16c55f78-2)', () => {
   withFakeBin({}, ({calls}) => {
     process.env.KADAN_SOCKET = 'kadan-575-none';
-    assert.throws(() => collectProcesses(spawnSync, {socket: 'kadan'}), error => error.code === 'KADAN_LIVE_FLOOR_DENIED');
+    assert.throws(() => collectProcesses(spawnSync, {socket: 'kadan'}), {code: 'KADAN_LIVE_FLOOR_DENIED'});
     assert.equal(calls(), '', '환경이 격리여도 운영 소켓은 부르지 않는다');
   });
   withFakeBin({}, ({calls}) => {
@@ -764,7 +766,8 @@ test('KDN-TODO-575: 바닥 보호는 환경값이 아니라 실제로 부를 소
 
 test('ps 출력이 1 MiB를 넘어도(프로세스 약 1만 개) 동기 수집이 읽는다 (16c55f78-1)', () => {
   const row = pid => `${pid} 100 1024 01:00 Thu Dec 31 01:00:00 2026 /usr/local/${'x'.repeat(60)}/node`;
-  const rows = ['100 1 2048 01:00 Thu Dec 31 01:00:00 2026 tmux', ...Array.from({length: 12_000}, (_, i) => row(1000 + i))];
+  const rows = ['100 1 2048 01:00 Thu Dec 31 01:00:00 2026 tmux',
+    ...Array.from({length: 12_000}, (_, i) => row(1000 + i))];
   const text = rows.join('\n');
   assert.ok(text.length > 1 << 20);
   withFakeBin({tmux: () => "echo '100 s 1000'", ps: bin => `/bin/cat '${bin}/ps.txt'`}, ({bin}) => {
