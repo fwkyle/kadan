@@ -116,7 +116,7 @@ function handoverMoments(role) {
 }
 
 // ---- 감시 주기 ----
-// states(분) → {entries, pid, locked, first?, screen?}. role의 세션만 이 상태를 따르고 나머지는 늘 살아 있다.
+// states(분) → {entries, pid, locked, first?, screen?, created?, pidNow?}(뒤의 둘은 watch-restart-gap.test.mjs와 같은 뜻). role의 세션만 이 상태를 따르고 나머지는 늘 살아 있다.
 // first: 그 순회의 첫 원장 읽기에만 보이는 옛 원장. work: 감독이 owner인 열린 업무.
 // leaf: 하위 없이 실행을 직접 맡고 비서의 질문도 받은 감독. 작업자 감시와 감독 점검 두 범위에 모두 든다.
 const QUESTION = {kind: 'send', mailId: 'q1', by: '비서', role: BOSS, t: stamp(0), expectReply: true, transport: 'mailbox'};
@@ -143,8 +143,8 @@ async function watch(role, states, {cycles = 9, seeded = [], leaf = false, work 
       return screen === undefined ? `${session} 화면 ${'abcdefghij'[minute % 10]}` : screen;
     }, list: () => [W, BOSS, TOP].flatMap(name => {
       const pid = name === role ? now.pid : PID[name];
-      return pid == null ? [] : [{session: sessionOf(name), pid}];
-    })},
+      return pid == null ? [] : [{session: sessionOf(name), pid, ...(name === role && now.created ? {created: now.created} : {})}];
+    }), pid: session => (session === sessionOf(role) ? now.pidNow ?? now.pid : '1')},
     sendAlert: (to, message) => sent.push(`${minute}분 ${to} ${message.split('\n')[0]}`), sendNudge: () => {}, print: () => {},
     userNotify: true, record: e => rows.push({...e, t: stamp(minute), minute}),
     spawn: (bin, args = []) => { if (/osascript/.test(bin)) popups.push(args.join(' ')); return {status: 0, stdout: ''}; },
@@ -539,4 +539,26 @@ test('513: 읽기 실패·PID 불일치로 열린 모름도 닫혔다 다시 열
   for (const state of [blind, {...alive, pid: '999'}]) assert.deepEqual(await watch(BOSS, () => state, {seeded: [openUnknown]}), quiet);
   const mixed = await watch(BOSS, minute => (minute === 1 ? blind : {...live(BOSS), screen: ''}), {seeded: [openUnknown]});
   assert.deepEqual(mixed, quiet);
+});
+
+// ======== KDN-TODO-244: 재시작 근거가 없는 감독의 새 시작(`kadan stop` 뒤 `kadan start`) ========
+const startedBoss = at => {
+  const stopped = [...base(), {kind: 'stop', role: BOSS, session: sessionOf(BOSS), by: TOP, t: stamp(at - 0.1)}];
+  const entries = [...stopped, {...base()[1], panePid: '200', t: stamp(at)}], first = alive.entries;
+  return {
+    end: {entries, pid: '200', locked: false},
+    '목록에는 없고 그 직후 새로 떴음': {entries, first, pid: null, pidNow: '200', locked: false},
+    '원장은 옛것, 목록은 새 PID': {entries, first, pid: '200', locked: false},
+    '세션은 떴고 시작 기록은 아직': {entries: stopped, pid: '200', created: (T0 + at * MIN) / 1000, locked: false},
+  };
+};
+for (const [name, options] of SCOPES) test(`244: 새로 시작한 지 1분 안의 살아 있는 감독은 죽음·모름이 아니다(${name})`, async () => {
+  const at = startedBoss(AT - 0.2);
+  for (const gap of Object.keys(at).slice(1)) assert.deepEqual(await watch(BOSS, upTo(BOSS, at[gap], at.end), options), quiet, gap);
+});
+
+test('244: 1분 안이라도 감독 프로세스가 없으면 바로 죽음이고, 1분이 지나도 어긋나 있으면 모름이다', async () => {
+  const at = startedBoss(AT - 0.2);
+  opensAt(await watch(BOSS, upTo(BOSS, {...at.end, first: alive.entries, pid: null})), AT, '죽음', '프로세스 없음');
+  opensAt(await watch(BOSS, upTo(BOSS, at['세션은 떴고 시작 기록은 아직'])), AT + 1, '모름', '기록이 끝내 없음');
 });

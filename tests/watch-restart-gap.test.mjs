@@ -79,26 +79,29 @@ function sleepMoments() {
 }
 const alive = {entries: base(), pid: '1', locked: false}, gone = {...alive, pid: null};
 
-// states(분) → {entries, pid, locked, first?}. first: 그 순회의 첫 원장 읽기에만 보이는 옛 원장. 돌려주는 값은 작업자에 관한 것만이다.
-async function watch(states, {cycles = 6, seeded = [], onRead = () => {}} = {}) {
+// states(분) → {entries, pid, locked, first?, created?, pidNow?}. first: 그 순회의 첫 원장 읽기에만 보이는 옛 원장. 돌려주는 값은 작업자에 관한 것만이다.
+// created: 세션 목록에 적힌 생성 시각(초). pidNow: 목록을 읽은 뒤 그 세션을 다시 물었을 때의 PID(없으면 목록과 같다). step: 순회 간격(분).
+async function watch(states, {cycles = 6, seeded = [], onRead = () => {}, step = 1} = {}) {
   let minute = 0, reads = 0, now;
   const rows = [], sent = [], popups = [], controller = new AbortController();
   const enter = () => { now = states(minute); reads = 0; lock(now.locked); };
   const card = {id: 't1', key: KEY, role: W, board: 'qa', status: 'assigned', workType: 'execution', activity: 'running',
     activityRole: W, activityAt: stamp(0), at: stamp(0), by: W};
   enter();
-  await runWatch({signal: controller.signal, intervalMs: MIN, stallN: 100, stallAfterMs: 1e9, idleMs: 1e9, parents, routes: new Map(),
+  await runWatch({signal: controller.signal, intervalMs: step * MIN, stallN: 100, stallAfterMs: 1e9, idleMs: 1e9, parents, routes: new Map(),
     superRole: null, now: () => T0 + minute * MIN, readCards: () => [card], readWorks: () => [], readDecisions: () => [],
     readEntries: () => {
       onRead(minute, ++reads);
       return [...(reads === 1 && now.first ? now.first : now.entries), ...seeded, ...rows];
     },
     floor: {name: 'fake', read: session => `${session} 화면 ${'abcdefghij'[minute % 10]}`,
-      list: () => [...(now.pid ? [{session: SESSION, pid: now.pid}] : []), {session: `kadan-${BOSS}`, pid: '2'}]},
+      pid: session => (session === SESSION ? now.pidNow ?? now.pid : '2'),
+      list: () => [...(now.pid ? [{session: SESSION, pid: now.pid, ...(now.created ? {created: now.created} : {})}] : []),
+        {session: `kadan-${BOSS}`, pid: '2'}]},
     sendAlert: (role, message) => sent.push(`${minute}분 ${role} ${message.split('\n')[0]}`), sendNudge: () => {}, print: () => {},
     userNotify: true, record: e => rows.push({...e, t: stamp(minute), minute}),
     spawn: (bin, args = []) => { if (/osascript/.test(bin)) popups.push(args.join(' ')); return {status: 0, stdout: ''}; },
-    sleep: async () => { await setImmediate(); if (++minute >= cycles) controller.abort(); else enter(); }});
+    sleep: async () => { await setImmediate(); if ((minute += step) >= cycles) controller.abort(); else enter(); }});
   const alerts = rows.filter(e => e.kind === 'alert' && e.session === SESSION)
     .map(e => `${e.minute}분 ${e.id === ID ? '죽음' : e.alertKind}${e.resolved ? ' 해소' : ''}`);
   return {alerts, sent, popups: popups.length};
@@ -181,4 +184,48 @@ test('[남긴 사각] 첫 순회부터 재시작 틈이면 끝내 돌아오지 �
   for (const gap of ['멈춤 기록 뒤, 새 세션 전', '끈 직후, 멈춤 기록 전', '새 세션 뒤, 시작 기록 전']) {
     assert.deepEqual(await watch(() => moments[gap]), quiet, gap);
   }
+});
+
+// ======== KDN-TODO-244: 재시작 근거가 없는 새 시작(`kadan stop` 뒤 `kadan start`) ========
+// startedAt(분)에 새로 시작한 뒤의 상태. 순회는 옛 원장(first)을 읽었거나, 시작 기록이 아직 없는 원장을 읽었다.
+const stopRow = minute => ({kind: 'stop', role: W, session: SESSION, by: BOSS, t: stamp(minute)});
+const startRow = (minute, extra = {}) => ({...base()[0], panePid: '200', t: stamp(minute), ...extra});
+const fresh = startedAt => {
+  const stopped = [...base(), stopRow(startedAt - 0.1)], entries = [...stopped, startRow(startedAt)];
+  return {
+    end: {entries, pid: '200', locked: false},
+    '원장은 옛것, 목록은 새 PID': {entries, first: alive.entries, pid: '200', locked: false},
+    '목록에는 없고 그 직후 새로 떴음': {entries, first: alive.entries, pid: null, pidNow: '200', locked: false},
+    '세션은 떴고 시작 기록은 아직': {entries: stopped, pid: '200', created: (T0 + startedAt * MIN) / 1000, locked: false},
+  };
+};
+const FRESH = Object.keys(fresh(AT)).slice(1);
+
+for (const gap of FRESH) test(`244: 새로 시작한 지 1분 안이고 살아 있으면 죽음이 아니다: ${gap}`, async () => {
+  const at = fresh(AT - 0.2);
+  assert.deepEqual(await watch(minute => (minute < AT ? alive : minute === AT ? at[gap] : at.end)), quiet);
+});
+
+test('244: 1분이 지나도 어긋나 있으면 죽음이다', async () => {
+  const pending = '세션은 떴고 시작 기록은 아직';
+  opensAt(await watch(minute => (minute < AT ? alive : fresh(AT - 0.2)[pending])), AT + 1, '기록이 끝내 없음');
+  for (const gap of FRESH) opensAt(await watch(minute => (minute < AT ? alive : fresh(AT - 1.05)[gap])), AT, `1분 넘김: ${gap}`);
+});
+
+test('244: 순회 간격이 짧으면 1분 안의 여러 순회를 봐주고, 1분이 되는 순회에 죽음이다', async () => {
+  const at = fresh(AT)['세션은 떴고 시작 기록은 아직'];
+  opensAt(await watch(minute => (minute < AT ? alive : at), {step: 0.25}), AT + 1);
+});
+
+test('244: 1분 안이라도 프로세스가 없거나, 산 PID가 시작 기록과 다르면 바로 죽음이다', async () => {
+  const at = fresh(AT - 0.2);
+  opensAt(await watch(minute => (minute < AT ? alive : {...at.end, first: alive.entries, pid: null})), AT, '프로세스 없음');
+  opensAt(await watch(minute => (minute < AT ? alive : {...at.end, first: alive.entries, pid: '999'})), AT, '다른 PID');
+});
+
+test('244: 이미 열린 죽음은 새 시작 근거로 닫히지 않고, 시작 기록과 맞은 뒤에 닫힌다', async () => {
+  const at = fresh(3);
+  const out = await watch(minute => (minute < AT ? alive : minute === AT ? gone
+    : minute === 3 ? at['세션은 떴고 시작 기록은 아직'] : at.end));
+  assert.deepEqual([out.alerts, out.sent.length], [['2분 죽음', '4분 죽음 해소'], 1]);
 });
