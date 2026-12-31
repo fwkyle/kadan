@@ -12,6 +12,7 @@ import {createExclusive, readResourceConfig, reclaim, runLimitedResult, sleep} f
 import {MEMORY_WAIT_EXIT} from './memory-check.mjs';
 import {readRecoveryLedger} from './ledger.mjs';
 import {advanceStart, recoveryLockFile, startDigest} from './lifecycle-tail.mjs';
+import {shellQuote} from './mail-instructions.mjs';
 import {repoToplevel} from './repo-toplevel.mjs';
 
 export const SLOT_USAGE = 'kadan slot acquire <저장소 경로|저장소 이름> --for <카드|역할> [--ref <SHA|브랜치>] [--no-wait] [--wait-timeout 1800] [--temporary --reason <이유>] | deps <자리경로> [--cmd "<설치 명령>"] | release <자리경로> | release --for <카드|역할> | status [<저장소 경로|저장소 이름>]. `/`가 없고 `.`·`~`로 시작하지 않는 인자는 항상 카드 원장의 저장소 이름이다(경로는 ./이름). 저장소·worktree 꼭대기만 받는다. 위치 인자를 옵션보다 앞에 둔다. 상세: docs/review-slots.md';
@@ -235,7 +236,7 @@ function holderFor(flags, {env, floor, sessionName}) {
 // card-store → review-sha → 이 파일의 순환에 끌려 들어온다. 저장이 실패해도 회수와 대여는 그대로 끝낸다.
 function tellReclaimed(pool, old, reason, holder, {storeMail, log}) {
   if (!storeMail || !old.role || sameRole(old.role, holder.role)) return;
-  const again = `kadan slot acquire ${pool.repo} --for ${old.for}${old.sha ? ` --ref ${old.sha}` : ''}`;
+  const again = `kadan slot acquire ${shellQuote(pool.repo)} --for ${shellQuote(old.for)}${old.sha ? ` --ref ${old.sha}` : ''}`;
   try {
     storeMail({role: old.role, message: [
       `검수 자리 회수 알림: 빌렸던 ${old.slot}(${old.for})을 카단이 회수했습니다. 이유: ${reason}`,

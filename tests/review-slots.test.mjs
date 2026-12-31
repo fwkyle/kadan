@@ -19,9 +19,9 @@ function git(cwd, ...args) {
   return result.stdout.trim();
 }
 // 시험마다 새 카단 폴더와 새 저장소. 실사용 카단 폴더·실제 저장소는 쓰지 않는다.
-function fixture() {
+function fixture(name = 'app') {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-slot-')));
-  const home = path.join(base, 'home'), repo = path.join(base, 'app');
+  const home = path.join(base, 'home'), repo = path.join(base, name);
   fs.mkdirSync(home); fs.mkdirSync(repo);
   git(repo, 'init', '-q', '-b', 'main');
   fs.writeFileSync(path.join(repo, '.gitignore'), 'node_modules\n');
@@ -553,12 +553,26 @@ for (const [name, reason, how] of RECLAIMS) {
     const [letter] = new Mailbox(f.home, 'r-앞').list();
     const {body} = new Mailbox(f.home, 'r-앞').read(letter.mailId);
     assert.match(body, reason);
-    for (const part of ['card-a', old.path, old.sha, `kadan slot acquire ${f.repo} --for card-a --ref ${old.sha}`]) assert.ok(body.includes(part), part);
+    for (const part of ['card-a', old.path, old.sha, `kadan slot acquire '${f.repo}' --for 'card-a' --ref ${old.sha}`]) assert.ok(body.includes(part), part);
     // 새로 빌린 쪽이 그대로 쓰는 동안 다시 빌리려 해도 우편은 늘지 않는다.
     await assert.rejects(w.acquire('card-c', {role: 'r-새'}), e => e.exitCode === 3);
     assert.equal(mails(f).length, 1);
   });
 }
+
+test('회수 알림의 다시 빌리기 명령은 공백·$·따옴표가 든 경로와 이름도 그대로 넘긴다', async () => {
+  const f = fixture("내 앱 $HOME it's"), w = mailWorld(f, {slots: 1}), held = "card a; $(echo x) 'b'";
+  w.start('r-앞', 41);
+  const old = await w.acquire(held, {role: 'r-앞'});
+  w.stop('r-앞');
+  await w.acquire('card-b', {role: 'r-새'});
+  const {body} = new Mailbox(f.home, 'r-앞').read(mails(f)[0].mailId);
+  const command = body.split('다시 빌립니다: ')[1].split('\n')[0];
+  // 우편에서 복사해 셸에 붙인 것과 같게 돌리되, kadan은 받은 인자만 찍는 가짜 함수다.
+  const shell = spawnSync('/bin/sh', ['-c', `kadan() { printf '%s\\n' "$@"; }\n${command}`], {encoding: 'utf8', env});
+  assert.equal(shell.status, 0, shell.stderr);
+  assert.deepEqual(shell.stdout.trimEnd().split('\n'), ['slot', 'acquire', f.repo, '--for', held, '--ref', old.sha]);
+});
 
 test('회수 알림을 보내지 않는 경우: 같은 역할이 자기 임차를 다시 빌림, 역할 없이 빌린 임차, restart로 이어진 임차', async () => {
   const f = fixture(), w = mailWorld(f, {slots: 1});
