@@ -14,6 +14,7 @@ import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
 import {createWatchLedgerHandle} from '../src/watch-ledger-handle.mjs';
 import {NotifyHoldTracker, NOTIFY_FORCE_AT, NOTIFY_WARN_AT} from '../src/watch-notify-hold.mjs';
 import {formatAlertBody} from '../src/watch-alert-body.mjs';
+import {dedupAlerts} from '../src/watch.mjs';
 import * as S from './fixtures/choice-dialog-screens.mjs';
 import * as Q from './fixtures/question-dialog-screens.mjs';
 
@@ -217,7 +218,7 @@ const herdrFloor = f => {
 const stuck = {
   'tmux 복사 모드 조회 실패': [tmuxFloor, {mode: ''}, 'KADAN_PANE_MODE_UNKNOWN'],
   'herdr 기록 보기 중': [herdrFloor, {scroll: 4}, 'KADAN_HERDR_SCROLLED'],
-  'herdr 승인 대기': [herdrFloor, {status: 'blocked'}, 'KADAN_HERDR_NOT_READY'],
+  'herdr 승인 대기': [herdrFloor, {status: 'blocked'}, 'KADAN_HERDR_BLOCKED'],
 };
 for (const [name, [makeFloor, state, code]] of Object.entries(stuck)) {
   test(`강제 차례에도 풀 수 없는 사유는 6번째부터도 원장에 쌓이지 않고 알림밀림을 유지한다: ${name}`, () => {
@@ -235,6 +236,33 @@ for (const [name, [makeFloor, state, code]] of Object.entries(stuck)) {
     assert.equal(f.delivery(report).delivery, 'sent', '풀리면 전달한다');
   });
 }
+
+test('herdr 승인 대기와 일하는 중이 번갈아 나와도 횟수는 이어지고 알림은 한 번이며, 승인 대기에는 넣지 않는다', () => {
+  const f = fixture({makeFloor: herdrFloor});
+  f.status = 'working';
+  const report = f.submit('정체', '보류될 보고'), added = [], notified = [];
+  let previous = [], rows = [];
+  for (const status of ['working', 'blocked', 'working', 'blocked', 'working', 'blocked', 'blocked', 'working']) {
+    f.status = status;
+    const before = f.pasted.length;
+    const cycle = f.cycle();
+    added.push(cycle.length);
+    if (added.length === 2) rows = cycle;
+    if (status === 'blocked') assert.equal(f.pasted.length, before, '승인 대기에는 넣지 않는다');
+    const alerts = f.tracker.alerts();
+    notified.push(...dedupAlerts(previous, alerts).notify);
+    previous = alerts;
+    if (added.length < 8) assert.equal(f.tracker.streaks.get('boss').count, added.length, '사유가 바뀌어도 횟수를 잇는다');
+  }
+  assert.equal(notified.length, 1);
+  assert.deepEqual(f.pasted.map(p => p.role), ['boss'], '일하는 중으로 돌아온 강제 차례에 한 번 넣는다');
+  assert.equal(f.delivery(report).delivery, 'sent');
+  // 사유가 바뀐 순회에만 3줄(예약·보류·아직 전달 못 한 보고)이 남고, 같은 사유가 이어지면 0줄이다. 상위·사용자에게는 보내지 않는다.
+  assert.deepEqual(rows.map(e => [e.kind, e.delivery ?? e.delivered, e.recipient, e.escalation ?? null, e.userNotification ?? null]), [
+    ['watch-ai-delivery', 'unknown', 'boss', null, null], ['watch-ai-delivery', 'not-sent', 'boss', null, null],
+    ['alert', false, 'boss', null, null]]);
+  assert.deepEqual(added.slice(0, 7), [0, 3, 3, 3, 3, 3, 0]);
+});
 
 test('herdr 기록 보기 중이면 강제 차례에도 넣지 않고 알림밀림 문구도 그렇게 말하며, 기록 보기가 끝나면 한 번 전달한다', () => {
   const f = fixture({makeFloor: herdrFloor});

@@ -145,6 +145,8 @@ const ACCOUNT_COPY_REASONS = {
   "not-account-login": "계정 로그인 창이 아님(조직·API 키)",
   "footer-unknown": "창에 모르는 줄이 있거나 선택지가 다름(아는 계정 창 모양이 아님)",
   "screen-unreadable": "누르기 전에 화면을 다시 읽지 못함",
+  "confirm-waiting": "확인 창이 열려 있어 사람이 고르는 중으로 보임",
+  "fence-unsure": "위쪽 글의 코드 블록이 끝났는지 확실하지 않음(인용한 창일 수 있음)",
   "shape-unknown": "계정 창이 보이지만 모양을 확인하지 못함(덜 그려졌거나 아는 모양이 아님)",
   "copy-account-mismatch": "Copy 줄의 계정이 지금 로그인 계정과 다름",
   "continue-account-mismatch": "네 번째 선택지(다시 묻지 않기)의 계정이 창의 계정 줄과 다름",
@@ -227,6 +229,7 @@ const HOLD_UNTIL = {
   KADAN_CHOICE_SCREEN_UNREADABLE: "그 창의 화면을 읽지 못해 선택 창인지 확인될 때까지 넣지 않음",
   KADAN_TRUST_PROMPT: "그 창이 신뢰 확인 창에 멈춰 있어 처리될 때까지 넣지 않음",
   KADAN_HERDR_TRUST_PROMPT: "그 창이 신뢰 확인 창에 멈춰 있어 처리될 때까지 넣지 않음",
+  KADAN_HERDR_BLOCKED: "그 창이 승인 대기에 멈춰 있어 답할 때까지 넣지 않음",
   KADAN_QUESTION_DIALOG: "그 창이 질문 창에 멈춰 있어 답하거나 닫을 때까지 넣지 않음",
   KADAN_HERDR_SCROLLED: "그 창이 과거 기록을 보는 중이라 기록 보기가 끝날 때까지 넣지 않음",
 };

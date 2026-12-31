@@ -78,7 +78,7 @@ kadan attach 판-작업자
 - 우편 중 응답 중(결함 2의 (c)): Claude·Codex 모두 작업 중에 들어온 입력을 자기 대기열에 쌓았다가 현재 작업 뒤에 처리한다(실측: Codex `sleep 25; echo A1`·`sleep 5; echo A2`가 끊기지 않고 끝난 뒤 대기열 문장 처리). 그래서 **사람·역할 우편(`kadan send` 명령이 `busyMail`로 명시 표시)** 만 `working`에서도 입력창이 비어 있으면 보낸다. 기본은 거절, 명시 허용이다: 감시기 자동 경보·표시 없는 호출·카드 발령은 `working`에서 거절한다(HW-6-review 지적 수정). **카드 발령**은 일하는 역할에 새 일을 얹지 않도록 기존처럼 입력 대기(`idle`/`done`)만 허용한다. `blocked`·`unknown`은 둘 다 거절한다.
 - 감독-작업자 왕복(결함 2): LBR-1의 "완료 편지 전부 실패"는 결함 1이 원인이었다(212x58 Claude 감독에게 설치본 CLI로 보낸 같은 편지는 `현재 입력 영역의 프롬프트 미확인`, 시험 브랜치 CLI로는 전달). 우회 없이 Codex 작업자→Claude 감독, Claude 작업자→Claude 감독, 감독 응답 중 도착 편지가 모두 `done --from-screen`으로 확정됐다. 증거는 HW-6-impl 카드 evidenceDir.
 - 지침(결함 3): 완료 통지 발송 실패는 작업 실패가 아니다. 카드 메모에 남기고 실행 `ok|failed`는 결과 파일·`card report`로 정한다(`card-template.md`, `role-templates/common.md`·`worker.md`, `docs/role-instructions.md`).
-- 남은 경계: 감독의 `kadan` 명령이 PATH의 설치본이면 시험 브랜치 코드가 아니다. 시험 중에는 역할 환경의 `KADAN_CLI`를 쓴다. 신뢰 화면 문구는 Claude v2.1.296·Codex(2026-10-12 화면) 기준이며, 문구가 바뀌면 `blocked` 거절(`KADAN_HERDR_NOT_READY`)로 떨어진다.
+- 남은 경계: 감독의 `kadan` 명령이 PATH의 설치본이면 시험 브랜치 코드가 아니다. 시험 중에는 역할 환경의 `KADAN_CLI`를 쓴다. 신뢰 화면 문구는 Claude v2.1.296·Codex(2026-10-12 화면) 기준이며, 문구가 바뀌면 `blocked` 거절(`KADAN_HERDR_BLOCKED`)로 떨어진다.
 
 ## Rottie 개별 접속
 

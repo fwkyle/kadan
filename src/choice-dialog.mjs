@@ -38,7 +38,12 @@ function screenLines(screen) {
 
 // 열린 코드 울타리 판정(insideFence와 아래 insideOpenExplicitFence)은 한도·멈춤 줄 판독과 같은 함수를 쓴다(claude-limit-line.mjs의 fenceTracker).
 // 선택 창은 들여쓴 울타리를 다음 맨 앞 머리표에서도 닫는다(headCloses). 한도·멈춤 줄 판독은 그러지 않는다.
-const insideFence = (lines, at) => openFenceAt(lines, at, { headCloses: true }) !== null;
+// 울타리 줄을 홀짝으로 세면 안인데 짝(문자·길이)을 맞추면 밖인 자리는 창으로 알리되 누르지 않는다(KDN-TODO-552): 누르는 쪽(strict)은
+// 홀짝으로도 밖일 때만 참이다(oddFence). 그래서 누르는 화면은 짝을 맞추기 전보다 늘지 않는다.
+// 화면 위로 잘린 블록의 닫는 줄을 여는 줄로 잡으면 그 뒤의 여는 줄(````md)을 놓친다: 정보 문자열이 붙은 블록이 열려 있으면 안이다.
+const oddFence = (lines, at) => openFenceAt(lines, at, { headCloses: true }) !== null;
+const insideFence = (lines, at) => oddFence(lines, at) &&
+  (openFenceAt(lines, at, { headCloses: true, paired: true }) !== null || insideOpenExplicitFence(lines, at));
 
 // Claude 선택 창의 바닥 줄로 아는 문구(실행 파일의 안내 문구와 실측 2장): 확인 안내, 그리고 밀려 들어온 글·키를 버린 뒤의 표시.
 const CLAUDE_FOOTERS = [
@@ -239,11 +244,12 @@ export function accountSwitchDialog(screen) {
   const rememberMismatch = shape && rememberAt >= 0 && options[rememberAt] !== rememberLine(from, to);
   // 방어: 선택지가 셋이거나(Copy), 넷이고 4번째가 remember일 때만 누를 수 있다(선택 목록과 전체 일치 검사가 엇갈린 화면은 막는다).
   const listOk = options.length === 3 || (options.length === 4 && rememberAt === 3);
+  const fenceUnsure = oddFence(shown, title);
   return {
     differsBy: ACCOUNT_TITLE.exec(lines[title].trim())[1], started: from, nowLabel: now[1], now: to,
     options, marked, wrapped: lines.length !== shown.length, copy: copies.length === 1 ? copies[0] : null,
     remember: rememberAt < 0 ? null : { index: rememberAt }, rememberMismatch,
-    strict: shape && listOk && !rememberMismatch,
+    strict: shape && listOk && !rememberMismatch && !fenceUnsure, ...(fenceUnsure ? { fenceUnsure } : {}),
     fingerprint: digest([lines[title].trim(), started[1].trim(), now[1], now[2].trim(), ...options].join("\n")),
   };
 }
@@ -292,9 +298,11 @@ export function accountCopyConfirm(screen) {
   const knownBody = copyTitle ? (text) => COPY_BODIES.includes(text) : (text) => Boolean(approval = rememberBody(text));
   // 확인 창 전체에서 ❯는 제목 줄을 포함해 정확히 하나여야 한다.
   const cursors = lines.slice(title).filter((line) => /^\s*❯/u.test(line)).length;
-  const strict = wholeBlockKnown(lines, title, "confirm", knownBody, titleRows) && cursors === 1;
+  const fenceUnsure = oddFence(lines, title);
+  const strict = wholeBlockKnown(lines, title, "confirm", knownBody, titleRows) && cursors === 1 && !fenceUnsure;
   const account = (copyTitle ?? REMEMBER_CONFIRM_TITLE.exec(titleText))[1].trim();
   return { account, options: block.options, marked: block.marked, strict, ...(titleRows === 2 ? { wrapped: true } : {}),
+    ...(fenceUnsure ? { fenceUnsure } : {}),
     ...(copyTitle ? {} : { kind: "remember", approval: strict ? approval : null }) };
 }
 export const confirmKind = (confirm) => confirm.kind ?? "copy";
@@ -448,7 +456,7 @@ function dialogTitleAtEnd(lines) {
   const below = lines.slice(title + 1).filter((line) => line.trim() !== "");
   if (below.length > DIALOG_BLOCK_LINES || below.some((line) => NOT_CLAUDE_DIALOG.test(line) || FENCE.test(line))) return null;
   const kind = TITLE_KINDS[TITLE_PREFIXES.findIndex((prefix) => lines[title].trim().startsWith(prefix))];
-  return { title, kind };
+  return { title, kind, ...(oddFence(lines, title) ? { fenceUnsure: true } : {}) };
 }
 // 원칙 C: 창이 닫히고 평소 화면으로 돌아왔다는 긍정 근거. 화면에 창의 흔적(제목 — 잘린 것 포함 —, 계정 줄, 선택지 줄)이 한 줄도 없고
 // (입력창 위에 남은 것도 안 된다) 화면 끝이 정상 입력창이다. 이 함수는 작업 표시(회전 줄·경과 시계)를 근거로 쓰지 않는다 — 창 위에 남은 옛 표시와
@@ -483,27 +491,33 @@ export function normalPromptAtEnd(screen) {
 // 화면 끝에 계정 창·확인 창 제목만 보이는 화면(구조가 맞지 않아도 — 원칙 B), 일반 선택 창.
 // 한도 선택 메뉴(claude-limit-menu.mjs)와 폴더 신뢰 창(claude·agy, floor-tmux.mjs)은 각자의 경로가 맡으므로 여기서 집지 않는다
 // (바닥 줄 `Enter to confirm · Esc to cancel`이 겹친다).
-// 반환: 아니면 null. 맞으면 { kind: 'account' | 'generic', fingerprint, line, account?: accountSwitchDialog 결과 }.
+// 반환: 아니면 null. 맞으면 { kind: 'account' | 'generic', fingerprint, line, account?, fenceUnsure?: true }.
+// account: accountSwitchDialog 결과.
+// fenceUnsure: 울타리 짝을 맞춰서야 새로 알아본 계정 창 종류다(oddFence). 알리기만 하고, 다시 누를 조건의 근거로도 쓰지 않는다.
 // 원칙 E(2026-12-01 3라운드 재검수 뒤) — **계정 창 종류는 제목으로 정한다**: 화면 끝 덩어리에 계정 창 제목이나 그 2단계 확인 창 제목이 보이면
 // 구조가 완전하든 아니든(계정 줄·선택지가 덜 그려졌거나, 선택지 수가 다르거나, 확인 창이 그대로 남아 있거나) kind는 'account'다 — 감시는
 // 처음 본 주기에 계정 경보(직속 감독 + 사용자 묶음)를 낸다. account 칸은 구조까지 읽힌 계정 창일 때만 있다. 누를지는 여기서 정하지 않는다
 // (자동 선택이 다시 읽어 원칙 A의 strict일 때만 누른다). line에 계정은 싣지 않는다.
 export function choiceDialog(screen) {
   if (typeof screen !== "string") return null;
+  const unsure = (found) => (found.fenceUnsure ? { fenceUnsure: true } : {});
   const account = accountSwitchDialog(screen);
-  if (account) return { kind: "account", fingerprint: account.fingerprint, line: `This session belongs to another ${account.differsBy}`, account };
+  if (account) return { kind: "account", fingerprint: account.fingerprint,
+    line: `This session belongs to another ${account.differsBy}`,
+    account, ...unsure(account) };
   const confirm = accountCopyConfirm(screen);
   if (confirm) {
     const kind = confirmKind(confirm);
     return { kind: "account", fingerprint: digest([`${kind}-confirm`, ...confirm.options, confirm.marked].join("\n")),
-      line: `${CONFIRM_LINES[kind]} / ${confirm.options[confirm.marked]}` };
+      line: `${CONFIRM_LINES[kind]} / ${confirm.options[confirm.marked]}`, ...unsure(confirm) };
   }
   // 제목만 보이는 화면(구조가 맞지 않아도). 일반 선택 창 판정보다 먼저 본다 — 바닥 줄과 목록이 있어도 제목이 계정 창이면 계정 창 종류다.
   const lines = screenLines(screen);
   const shown = dialogTitleAtEnd(lines);
   if (shown) {
     return { kind: "account", fingerprint: digest(["dialog-title", ...lines.slice(shown.title).map(shapeOf)].join("\n")),
-      line: `${CONFIRM_LINES[shown.kind] ?? "This session belongs to another account"} 창(모양 확인 안 됨)` };
+      line: `${CONFIRM_LINES[shown.kind] ?? "This session belongs to another account"} 창(모양 확인 안 됨)`,
+      ...unsure(shown) };
   }
   // 바닥 줄부터 본다(대부분의 화면은 여기서 끝난다). 맞을 때만 다른 경로가 맡는 창인지 확인한다.
   const generic = genericChoiceDialog(screen);

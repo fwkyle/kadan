@@ -146,6 +146,12 @@ export class ChoiceDialogWatch {
       ? { result: "skipped", reason: "already-attempted" }
       : { result: outcome.result, reason: outcome.reason });
     let prev = this.attempts.get(session);
+    // 처음 본 화면이 fenceUnsure면 여기서 끝낸다: 다시 읽은 화면은 접힌 줄을 합쳐 누를 수 있는 창으로 보일 수 있다(tmux `-J`).
+    // 원장 조회·화면 재읽기·키가 모두 없다. 이 세대에 이미 시도한 결과가 메모리에 있으면 그 이유를 먼저 쓴다.
+    if (dialog?.fenceUnsure) {
+      if (prev?.generation === generation && !accountPairGate(prev.outcome, dialog.account, null)) return again(prev.outcome);
+      return this.copy && CLAUDE.test(String(seen.harness ?? "")) ? { result: "skipped", reason: "fence-unsure" } : null;
+    }
     if (prev?.generation !== generation) {
       // 자동 선택을 아예 하지 않는 역할(키 묶음 없음·claude가 아님)은 원장도 찾아보지 않는다.
       if (!this.copy || !CLAUDE.test(String(seen.harness ?? ""))) return null;
@@ -196,7 +202,8 @@ export class ChoiceDialogWatch {
     if (outcome.result === "skipped" && outcome.reason === "already-attempted") return { result: "skipped", reason: "already-attempted" };
     // 다시 읽은 화면이 계정 창으로도 사라진 화면으로도 읽히지 않는다(제목만 남음·덜 그려짐·확인 창이 남음·모르는 모양): 계정 창은 그대로다.
     // 누르지 않고 이번 주기에 알린다. 세대는 쓰지 않고 원장에도 남기지 않는다 — 누를 수 있는 모양이 되면 그때 누른다.
-    if (outcome.result === "unrecognized") return { result: "skipped", reason: "shape-unknown" };
+    // reason은 shape-unknown, 온전한 확인 창이면 confirm-waiting(사람이 고르는 중), 위쪽 코드 울타리의 짝이 확실하지 않으면 fence-unsure다.
+    if (outcome.result === "unrecognized") return { result: "skipped", reason: outcome.reason };
     // 계정 창으로 관찰했는데 누르는 쪽에서 화면을 다시 읽지 못했다: 창이 사라진 것이 아니다. 누르지 않고 이번 주기에 알린다.
     // 세대는 쓰지 않고 원장에도 남기지 않는다(주기마다 같은 줄을 쌓지 않는다) — 다시 읽히면 그때 누른다.
     if (outcome.result === "unreadable") return { result: "skipped", reason: "screen-unreadable" };
@@ -220,7 +227,8 @@ export class ChoiceDialogWatch {
   trackWindow(session, seen, dialog, at = null) {
     const generation = generationOf(seen);
     const before = this.windows.get(session)?.generation === generation ? this.windows.get(session) : null;
-    if (dialog?.kind === "account") {
+    // fenceUnsure 창은 상태를 지운다(아래 else): 이 창을 본 것이 같은 쌍을 다시 누르는 근거가 되면 안 된다.
+    if (dialog?.kind === "account" && !dialog.fenceUnsure) {
       if (!before?.shown) this.windows.set(session, { generation, shown: true, clearedAt: before?.clearedAt ?? null });
     } else if (!dialog && noDialogTrace(seen.screen)) {
       this.windows.set(session, { generation, shown: false, clearedAt: at ?? this.now() });

@@ -173,7 +173,11 @@ export function makeHerdrFloor({ env = process.env, rpc = herdrRpc, entries = re
     }
     if (agent?.terminal_id !== pane.terminal_id || agent.launch_pending ||
       !["idle", "done", ...(allowWorking ? ["working"] : [])].includes(agent.agent_status)) {
-      deny("KADAN_HERDR_NOT_READY", `입력 대기 확인 실패: ${agent?.agent_status ?? "unknown"}`);
+      // 승인 대기는 강제 차례에도 넣지 않는다. 일하는 중(강제 차례에 넣음)과 다른 코드라야 알림이 곧 넣는다고 말하지 않는다.
+      const blocked = agent?.agent_status === "blocked" && agent.terminal_id === pane.terminal_id &&
+        !agent.launch_pending;
+      deny(blocked ? "KADAN_HERDR_BLOCKED" : "KADAN_HERDR_NOT_READY",
+        `입력 대기 확인 실패: ${agent?.agent_status ?? "unknown"}`);
     }
     if (pane.scroll?.offset_from_bottom > 0) deny("KADAN_HERDR_SCROLLED", "과거 기록 조회 중이라 전송을 보류한다");
     // 화면 모양으로 미제출 글을 판정하지 않는다(2026-10-17 [kyle]). 읽은 화면은 알림의 안정 검사(기본 30초, 슈퍼감독 창은 2분) 지문에만 쓴다.

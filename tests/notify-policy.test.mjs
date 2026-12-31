@@ -48,7 +48,7 @@ test('정책 표: 새 글은 결정·최상위 경보·되살리기 멈춤뿐이
   // 알림밀림: 입력 보호처럼 스스로 풀리는 사유만 안 보낸다. 신뢰 승인·모르는 사유·사유 없음은 새 글(PR #192 검수 F1).
   for (const holdCode of ['KADAN_HUMAN_ACTIVE', 'KADAN_HUMAN_ACTIVITY_UNKNOWN', 'KADAN_PANE_INPUT_PENDING', 'KADAN_PANE_INPUT_UNKNOWN'])
     assert.equal(postPolicy({kind: 'alert', alertKind: '알림밀림', holdCode}).post, false, holdCode);
-  for (const holdCode of ['KADAN_HERDR_TRUST_PROMPT', 'KADAN_HERDR_NOT_READY', 'KADAN_HERDR_SCROLLED', 'KADAN_PANE_MODE_UNKNOWN', 'KADAN_PANE_IN_MODE', 'KADAN_NEW_CODE', undefined])
+  for (const holdCode of ['KADAN_HERDR_TRUST_PROMPT', 'KADAN_HERDR_NOT_READY', 'KADAN_HERDR_BLOCKED', 'KADAN_HERDR_SCROLLED', 'KADAN_PANE_MODE_UNKNOWN', 'KADAN_PANE_IN_MODE', 'KADAN_NEW_CODE', undefined])
     assert.equal(postPolicy({kind: 'alert', alertKind: '알림밀림', holdCode}).post, true, String(holdCode));
   assert.equal(postPolicy({kind: 'alert', alertKind: '감시AI오류'}).post, true);
   for (const key of ['revive-corrupt', 'revive-stuck:watch', 'revive-capped:비서', 'revive-held:비서']) assert.equal(postPolicy({kind: 'revive', key}).post, true, key);
