@@ -52,8 +52,8 @@ case "$(cat '${modeOf('ps')}')" in
   *) exit 1;;
 esac
 case "$*" in
-  *lstart*) cat '${path.join(BIN, 'watch.line')}';;
-  *) printf '4000 1 1024 01:00 tmux\\n4242 4000 2048 01:00 node\\n';;
+  *rss=*) printf '4000 1 1024 01:00 tmux\\n4242 4000 2048 01:00 node\\n';;
+  *) cat '${path.join(BIN, 'watch.line')}';;
 esac
 `, {mode: 0o755});
 

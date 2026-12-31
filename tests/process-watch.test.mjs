@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {
   alertHeadline, alertText, assessProcesses, collectProcesses, exceededSignals, parseEtime, parsePs, processThresholds, DEFAULT_THRESHOLDS, DIRECT_GROUP, createProcessCache,
@@ -547,4 +550,168 @@ test('12-27 F03 실제 Linux에서 지금 이 node 프로세스가 node로 잡�
   assert.equal(snapshot.ok, true, snapshot.reason);
   assert.ok(snapshot.kinds.node >= 1, JSON.stringify(snapshot.kinds));
   assert.ok(snapshot.sessions[0].big.some(proc => proc.pid === process.pid && proc.name === 'node'), JSON.stringify(snapshot.sessions));
+});
+
+// ── KDN-TODO-407 ── 서버 직속의 화면 기록 도우미(pipe-pane)만 '오래 남은 작은 프로세스' 수에서 뺀다.
+// 모두 이틀 된 작은 프로세스다. pane은 200(세션 s) 하나다.
+const oldRows = (...rows) => ['100 1 2048 2-00:00:00 /usr/bin/tmux', '200 100 2048 01:00 /bin/zsh',
+  ...rows.map(([pid, ppid, name]) => pid + ' ' + ppid + ' 1024 2-00:00:00 ' + name)].join('\n');
+const leakOf = (rows, panes = '100 s 200\n') => collectProcesses(
+  fakeSpawn({tmux: {status: 0, stdout: panes}, ps: {status: 0, stdout: oldRows(...rows)}}), {socket: 'k'});
+const SERVER_LEAK = 1; // tmux 서버 자신(이틀 된 2MB)은 전부터 세던 것이라 그대로다.
+
+test('KDN-TODO-407: 서버 직속 기록 도우미(bash → gzip·split, 홀로 선 gzip·split)는 누수로 세지 않는다', () => {
+  const helpers = [[300, 100, '/bin/bash'], [301, 300, 'gzip'], [302, 300, '/usr/bin/split'],
+    [310, 100, '/bin/sh'], [311, 310, 'gzip'], [312, 310, 'split'], [320, 100, 'gzip'], [321, 100, 'split']];
+  const result = leakOf(helpers);
+  assert.equal(result.leak, SERVER_LEAK);
+  assert.equal(result.sessions.find(s => s.session === DIRECT_GROUP).leak, SERVER_LEAK);
+  // 누수 수만 바뀐다. 개수·메모리·종류는 도우미까지 센 그대로다.
+  assert.equal(result.count, 2 + helpers.length);
+  assert.equal(result.rssMb, 12); // 서버 직속 10MB(반올림) + 세션 s 2MB
+  assert.deepEqual([result.kinds.bash, result.kinds.gzip, result.kinds.split], [1, 3, 3]);
+});
+
+test('KDN-TODO-407: 기록 도우미로 확인되지 않는 오래된 작은 프로세스는 지금처럼 누수로 센다', () => {
+  const cases = {
+    'pane 아래 bash·gzip·split': [[300, 200, 'bash'], [301, 300, 'gzip'], [302, 300, 'split']],
+    '자식 없는 서버 직속 bash': [[300, 100, 'bash']],
+    'node 자식을 둔 서버 직속 bash': [[300, 100, 'bash'], [301, 300, 'node']],
+    'gzip 옆에 python도 있는 서버 직속 bash': [[300, 100, 'bash'], [301, 300, 'gzip'], [302, 300, 'python3']],
+    '손자까지 있는 gzip': [[300, 100, 'bash'], [301, 300, 'gzip'], [302, 301, 'split']],
+    '다른 서버 직속 프로세스 아래 gzip·split': [[300, 100, 'node'], [301, 300, 'gzip'], [302, 300, 'split']],
+    '서버 직속 node·python·cat': [[300, 100, 'node'], [301, 100, 'python3'], [302, 100, 'cat']],
+  };
+  for (const [label, rows] of Object.entries(cases)) assert.equal(leakOf(rows).leak, SERVER_LEAK + rows.length, label);
+});
+
+test('KDN-TODO-407: pane 자신이 bash·gzip이면 서버 직속이어도 기록 도우미가 아니다', () => {
+  const rows = [[300, 100, 'bash'], [301, 300, 'gzip'], [310, 100, 'gzip']];
+  assert.equal(leakOf(rows, '100 s 200\n100 t 300\n100 u 310\n').leak, SERVER_LEAK + 3);
+});
+
+// ── KDN-TODO-415·410 ── 큰 프로세스는 PID와 시작 시각으로 구별한다.
+const T1 = Date.UTC(2026, 11, 31, 1, 0, 0), T2 = T1 + 3_600_000;
+const born = (pid, startedAt, rssMb = 1500) => ({...P(pid, rssMb), startedAt});
+const big = (pid, startedAt) => withBig(born(pid, startedAt));
+
+test('ps의 시작 시각(lstart)을 읽고, 시작 시각이 없는 옛 다섯 열도 그대로 읽는다', () => {
+  const rows = parsePs([
+    '  210   200 2048  01:00:00 Thu Dec 31 01:00:00 2026     /opt/nvm dir/bin/node',
+    '  211   200 2048  01:00:00 Fri Jan  1 09:08:07 2027 claude',
+    '  212   200 2048  01:00:00 /opt/nvm dir/bin/node',
+    '  213   200 2048  01:00:00 Thu Dec 31 01:00:00 2026',
+  ].join('\n'), {platform: 'darwin'});
+  assert.deepEqual(rows.map(r => [r.pid, r.name, r.kind, r.startedAt]), [
+    [210, 'node', 'node', T1], [211, 'claude', 'claude', Date.UTC(2027, 0, 1, 9, 8, 7)], [212, 'node', 'node', null],
+  ], '이름이 빈 줄은 전처럼 버린다');
+});
+
+test('수집은 시작 시각을 영어·UTC로 요청하고 bigAll에 싣는다(명령줄은 요청하지 않는다)', () => {
+  const calls = [];
+  const ps = '  100 1 2048 05:00:00 Thu Dec 31 00:00:00 2026 tmux\n  300 100 ' + 1500 * MB + ' 05:00 Thu Dec 31 01:00:00 2026 node\n';
+  const result = collectProcesses((command, args, options) => {
+    if (command === 'ps') calls.push({args: args.join(' '), env: options.env});
+    return fakeSpawn({tmux: {status: 0, stdout: '100 s 300\n'}, ps: {status: 0, stdout: ps}})(command, args);
+  }, {socket: 'k'});
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].args, /lstart=/);
+  assert.doesNotMatch(calls[0].args, /args|command/);
+  assert.deepEqual([calls[0].env.LC_ALL, calls[0].env.TZ, calls[0].env.PATH], ['C', 'UTC', process.env.PATH]);
+  assert.deepEqual(result.bigAll.map(p => [p.pid, p.name, p.startedAt]), [[300, 'node', T1]]);
+});
+
+test('KDN-TODO-415: 지속 중인 프로세스가 한 주기만 내려갔다 돌아오면 경보가 닫히지 않고 since도 같다', () => {
+  const open = run(Array(12).fill(big(81, T1)));
+  const since = open.all[10][0].since;
+  const r = run([snap(), ...Array(6).fill(big(81, T1))], {state: open.state, start: 12 * MIN});
+  assert.deepEqual(r.all.map(a => a.length), Array(7).fill(1));
+  assert.ok(r.all.every(a => a[0].since === since));
+  assert.match(r.all[1][0].headline, /node#81 .*\(13분째\)/, '시계도 이어진다');
+  // 한 번 내려감을 되풀이해도 이어진다(연속 두 번이 아니다).
+  const again = run([snap(), big(81, T1), snap(), big(81, T1)], {state: r.state, start: 19 * MIN});
+  assert.ok(again.all.every(a => a.length === 1 && a[0].since === since));
+});
+
+test('KDN-TODO-415: 두 주기 이어서 내려가면 시계를 버려 전처럼 3주기에 닫히고, 다시 넘으면 10분을 새로 잰다', () => {
+  const open = run(Array(12).fill(big(82, T1)));
+  const down = run([snap(), snap()], {state: open.state, start: 12 * MIN});
+  assert.deepEqual(down.all.map(a => a.length), [1, 1]);
+  assert.deepEqual(down.state.bigSince, {}, '끝난 PID가 쌓이지 않는다');
+  const back = run(Array(12).fill(big(82, T1)), {state: down.state, start: 14 * MIN});
+  assert.deepEqual(back.all.map(a => a.length), [...Array(10).fill(0), 1, 1], '첫 복귀 주기가 3번째 정상이라 닫히고 10분 뒤 새로 열린다');
+  assert.equal(back.all[10][0].since, 24 * MIN);
+  assert.deepEqual(run([snap(), snap(), snap()], {state: open.state, start: 12 * MIN}).all.map(a => a.length), [1, 1, 0]);
+});
+
+test('KDN-TODO-415: 새로 여는 10분은 전처럼 이어져야 한다 — 열리기 전 하락은 한 번이라도 처음부터 잰다', () => {
+  const r = run([...Array(10).fill(big(83, T1)), snap(), ...Array(12).fill(big(83, T1))]);
+  assert.deepEqual(r.all.slice(0, 21).flat(), []);
+  assert.equal(r.all[21].length, 1, '복귀(11분) 뒤 10분');
+});
+
+test('KDN-TODO-410: 같은 PID라도 시작 시각이 다르면 다른 프로세스라 지속을 새로 잰다', () => {
+  const fresh = run([...Array(9).fill(big(84, T1)), ...Array(12).fill(big(84, T2))]);
+  assert.deepEqual(fresh.all.slice(0, 19).flat(), [], '앞 프로세스의 9분을 물려받지 않는다');
+  assert.equal(fresh.all[19].length, 1, '새 프로세스도 10분이면 울린다');
+  // 열린 뒤 바뀌어도, 한 주기 하락 사이에 바뀌어도 유지로 보지 않는다.
+  const open = run(Array(12).fill(big(84, T1)));
+  for (const plan of [Array(3).fill(big(84, T2)), [snap(), big(84, T2), big(84, T2)]]) {
+    assert.deepEqual(run(plan, {state: open.state, start: 12 * MIN}).all.map(a => a.length), [1, 1, 0]);
+  }
+  // Linux의 ps는 같은 프로세스의 시작 시각을 1초 다르게 낼 때가 있다.
+  const jitter = run(Array.from({length: 12}, (_, i) => big(85, T1 + (i % 2) * 1000)));
+  assert.equal(jitter.all[10].length, 1);
+});
+
+test('KDN-TODO-415: 하락 뒤 수집이 오래 끊기면 유지하지 않는다(10분 상한), 짧은 실패는 이어진다', () => {
+  const open = run(Array(12).fill(big(86, T1)));
+  const step = (state, sample, minute) => assessProcesses(state, sample, DEFAULT_THRESHOLDS, minute * MIN);
+  const after = minute => {
+    let r = step(open.state, snap(), 12);
+    r = step(r.state, {ok: false}, 13);
+    return step(r.state, big(86, T1), minute);
+  };
+  assert.equal(after(21).state.bigSince[86].since, 0, '마지막으로 넘은 11분에서 10분까지');
+  assert.equal(after(22).state.bigSince[86].since, 22 * MIN, '10분을 넘으면 처음부터');
+});
+
+test('KDN-TODO-410: 시작 시각을 못 읽으면 지금처럼 PID로만 이어지고 한 번 내려가면 처음부터 잰다', () => {
+  const open = run(Array(12).fill(withBig(P(87))));
+  assert.equal(open.all[10].length, 1);
+  const dip = run([snap(), ...Array(3).fill(withBig(P(87)))], {state: open.state, start: 12 * MIN});
+  assert.deepEqual(dip.all.map(a => a.length), [1, 1, 0, 0]);
+  // 중간 한 주기만 못 읽어도 같은 PID가 계속 넘고 있으면 이어지고, 알던 시작 시각은 남는다.
+  const gap = run([...Array(5).fill(big(88, T1)), withBig(P(88)), ...Array(5).fill(big(88, T1))]);
+  assert.equal(gap.all[10].length, 1);
+  const swapped = run([...Array(5).fill(big(89, T1)), withBig(P(89)), ...Array(5).fill(big(89, T2))]);
+  assert.deepEqual(swapped.all.flat(), []);
+});
+
+test('합계 12G는 하락 유지와 상관없이 즉시 RED이고, 유지 중에도 합계가 넘으면 바로 신호가 된다', () => {
+  assert.deepEqual(run([snap({rssMb: 12 * 1024})]).all[0].map(a => [a.level, a.signals]), [['RED', ['total']]]);
+  const open = run(Array(12).fill(big(90, T1)));
+  const r = run([snap({rssMb: 12 * 1024})], {state: open.state, start: 12 * MIN});
+  assert.deepEqual(r.all[0].map(a => [a.level, a.signals]), [['RED', ['total']]]);
+});
+
+// ── KDN-TODO-575 ── 동기 수집도 비동기 수집(collectProcessesAsync)과 같이 운영 바닥 보호를 거친다.
+// 실제 spawnSync를 쓰되 PATH에는 부른 것만 적는 가짜 tmux·ps뿐이라, 보호가 없어도 운영 tmux에 닿지 않는다.
+test('KDN-TODO-575: 격리 홈에서 소켓이 기본값이면 동기 수집도 tmux를 부르기 전에 거절한다', () => {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-575-')), log = path.join(bin, 'calls.log');
+  for (const name of ['tmux', 'ps']) fs.writeFileSync(path.join(bin, name), `#!/bin/sh\necho ${name} >> '${log}'\nexit 1\n`, {mode: 0o755});
+  const keys = ['KADAN_HOME', 'KADAN_SOCKET', 'KADAN_LITE_SOCKET', 'PATH'];
+  const saved = keys.map(key => [key, process.env[key]]);
+  try {
+    process.env.PATH = bin;
+    process.env.KADAN_HOME = path.join(bin, 'home');
+    process.env.KADAN_SOCKET = 'kadan-575-none';
+    assert.equal(collectProcesses(spawnSync, {socket: 'kadan-575-none'}).ok, false, '격리 소켓이면 전처럼 읽어 본다');
+    assert.equal(fs.readFileSync(log, 'utf8'), 'tmux\n');
+    delete process.env.KADAN_SOCKET; delete process.env.KADAN_LITE_SOCKET;
+    assert.throws(() => collectProcesses(spawnSync, {socket: 'kadan'}), error => error.code === 'KADAN_LIVE_FLOOR_DENIED');
+    assert.equal(fs.readFileSync(log, 'utf8'), 'tmux\n', '거절한 수집은 명령을 부르지 않는다');
+  } finally {
+    for (const [key, value] of saved) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  }
 });
