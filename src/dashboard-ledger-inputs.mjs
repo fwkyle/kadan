@@ -20,7 +20,7 @@
 // 늘지만 원장 전체(감시 주기·감시 요청·우편 본문)는 들지 않는다. 평소 갱신은 새 꼬리 행 + 바뀐 세션 키 수에 비례하고,
 // 배열 복사(슬림 배열 길이)가 한 번 든다. 처음 적재는 슬림 행 수만큼 원문 기본키 조회다.
 import path from 'node:path';
-import {ROW, withDashState, yieldToWriter} from './dashboard-state-store.mjs';
+import {ROW, withDashState, prewarmChunks} from './dashboard-state-store.mjs';
 import {createUniqueDone} from './ledger-domains.mjs';
 import {buildTree} from './cli-tree.mjs';
 import {createTreeInputCache} from './dashboard-tree-inputs.mjs';
@@ -108,17 +108,11 @@ function advance(id, state, view, limit) {
 
 // 서버 시작 예열: 슬림 트리 입력의 실제 행을 chunk개씩 캐시 잠금을 나눠 쥐고 읽고 청크마다 양보한다(첫 today 요청이
 // 수 초 적재를 떠안지 않게). 데이터가 10배면? 청크 수만 늘고 청크당 잠금 시간은 같다. 손상·이상 시각이면 바로 끝낸다.
-// stop()이 참이면(서버가 닫힘) 다음 청크 전에 멈춘다. 저장소가 없는 홈은 withDashState가 null이라 바로 끝낸다.
+// 저장소가 없는 홈은 withDashState가 null이라 바로 끝낸다. 멈춤·양보·잠금 재시도는 prewarmChunks가 한다.
 export const SLIM_CHUNK = 3000;
-const slimChunk = (home, chunk) => withDashState(home, view => view.corrupt || view.activityOdd ||
-  slimTreeInputs(home, view, {limit: chunk}) !== null);
-export async function prewarmSlimInputs(home, {chunk = SLIM_CHUNK, pause = yieldToWriter, stop = () => false} = {}) {
-  for (let chunks = 1; ; chunks++) {
-    if (stop()) return {chunks: chunks - 1, stopped: true};
-    if (slimChunk(home, chunk) !== false) return {chunks};
-    await pause(chunks);
-  }
-}
+export const prewarmSlimInputs = (home, {chunk = SLIM_CHUNK, ...options} = {}) => prewarmChunks(() =>
+  withDashState(home, view => !view.corrupt && !view.activityOdd &&
+    slimTreeInputs(home, view, {limit: chunk}) === null, {busyMs: 0}), options);
 
 
 // buildTree에 슬림 입력을 넣고, 행으로 늘어놓지 않은 taskId 없는 send 수를 더한다(옛 배열 입력이면 그대로 buildTree).

@@ -14,7 +14,7 @@ import {createDatabase, writeStorageMarker, appendStream, databaseIdentity, stor
 import {incrementalCounts, incrementalInfo, readLedgerIncremental, resetIncremental}
   from '../src/ledger-incremental.mjs';
 import {ledgerViewPath} from '../src/ledger-view-store.mjs';
-import {DASH_STATE_VERSION, prewarmDashState, withDashState, yieldToWriter} from '../src/dashboard-state-store.mjs';
+import {DASH_STATE_VERSION, prewarmChunks, prewarmDashState, withDashState} from '../src/dashboard-state-store.mjs';
 import {createWallLedger} from '../src/dashboard-wall-ledger.mjs';
 import {prewarmSlimInputs, readTreeInputs, resetSlimInputs, slimInputsInfo, slimTree, transientTreeInputs}
   from '../src/dashboard-ledger-inputs.mjs';
@@ -704,18 +704,61 @@ test('요청이 하나도 없는 서버에서도 예열이 청크 사이에서 �
   assert.equal(child.stdout.trim(), 'true', `${child.signal} ${child.stderr}`);
 });
 
-test('예열은 단계마다 첫 청크 뒤와 8청크마다, 쓰기 잠금을 기다리는 다른 프로세스가 끼어들 틈을 준다', async () => {
-  const home = makeHome(), slim = [], wall = [];
-  for (let i = 0; i < 4; i++) appendLedger(probeTask(`s${i}`), home);
-  withDashState(home, () => true);
-  await prewarmSlimInputs(home, {chunk: 1, pause: async n => { slim.push(n); }});
-  await createWallLedger(home).prewarm({pause: async n => { wall.push(n); }});
-  assert.deepEqual([slim, wall], [[1, 2, 3], [1, 2]], '몇째 청크인지 넘겨야 틈을 주는 때를 안다');
-  for (const n of [1, 8, 16]) {
-    const from = performance.now();
-    await yieldToWriter(n);
-    assert.ok(performance.now() - from >= 100, `${n}청크 뒤에는 SQLite 재시도 간격(최대 100ms)보다 길게 비운다`);
+// 예열 세 단계를 기본값 그대로(또는 준 옵션으로) 차례로 돌린다. 단계마다 청크가 둘 이상 나온다.
+const prewarmSteps = home => [
+  ['상태표', options => prewarmDashState(home, {holdRows: 2, ...options})],
+  ['슬림 입력', options => prewarmSlimInputs(home, {chunk: 1, ...options})],
+  ['화면 수집 사실', options => createWallLedger(home).prewarm(options)],
+];
+
+test('예열은 단계마다 첫 청크 뒤와 8청크마다, 쓰기 잠금을 기다리는 다른 프로세스가 끼어들 틈을 준다', async t => {
+  const home = makeHome(), gaps = [], real = globalThis.setTimeout;
+  for (let i = 0; i < 20; i++) appendLedger(probeTask(`s${i}`), home);
+  t.mock.method(globalThis, 'setTimeout', (fn, ms) => { gaps.push(ms);return real(fn, 0); });
+  for (const [name, run] of prewarmSteps(home)) {
+    const {chunks} = await run(), got = gaps.splice(0);
+    assert.ok(chunks > 1, `${name}: ${chunks}청크`);
+    assert.equal(got.length, 1 + Math.floor((chunks - 1) / 8), `${name}: ${chunks}청크에 틈 ${got.length}번`);
+    assert.ok(got.every(ms => ms > 100), `${name}: SQLite 재시도 간격(최대 100ms)보다 길게 비운다 ${got}`);
   }
+});
+
+test('예열 단계는 다른 프로세스가 조회 캐시를 쥐고 있으면 서버를 세우지 않고, 풀린 뒤 이어서 한다', async () => {
+  const home = makeHome();
+  for (let i = 0; i < 6; i++) appendLedger(probeTask(`s${i}`), home);
+  for (const [name, run] of prewarmSteps(home)) {
+    let held = 0;
+    // 첫 청크 뒤에 쥔 잠금은 이벤트 루프가 돌아야 풀린다. 서버를 세운 채 기다리면 풀리지 않아 잠금 오류로 끝난다.
+    const pause = async () => {
+      if (held++) return;
+      const other = new DatabaseSync(ledgerViewPath(home));
+      other.exec('PRAGMA busy_timeout=0; BEGIN IMMEDIATE');
+      setTimeout(() => { other.exec('ROLLBACK');other.close(); }, 30);
+    };
+    const out = await run({pause, retryMs: 5});
+    assert.ok(out.chunks > 1 && !out.stopped, `${name}: ${JSON.stringify(out)}`);
+    assert.equal(held, out.chunks - 1, `${name}: 잠겨서 못 한 시도는 청크로 세지 않는다`);
+  }
+  sameTree(home);
+});
+
+test('예열 청크는 잠금만 한도까지 다시 하고, 다른 오류면 바로 던지고, 서버가 닫히면 그만둔다', async () => {
+  const busy = Object.assign(new Error('database is locked'), {errcode: 5}), broken = new Error('손상');
+  const run = async (results, options) => {
+    let tries = 0;
+    const pauses = [];
+    const step = () => { const out = results[tries++];if (out instanceof Error) throw out;return out; };
+    const out = await prewarmChunks(step, {retryMs: 1, limitMs: 2, pause: async n => { pauses.push(n); }, ...options})
+      .catch(error => ({error}));
+    return {...out, tries, pauses};
+  };
+  assert.deepEqual(await run([busy, busy, true, busy, busy, false]), {chunks: 2, tries: 6, pauses: [1]},
+    '한도는 청크마다 새로 센다');
+  assert.deepEqual(await run([busy, busy, busy, false]), {error: busy, tries: 3, pauses: []}, '한도를 넘으면 잠금 오류');
+  assert.deepEqual(await run([true, broken, false]), {error: broken, tries: 2, pauses: [1]});
+  let looks = 0;
+  assert.deepEqual(await run([busy, busy, false], {stop: () => ++looks > 2}),
+    {chunks: 0, stopped: true, tries: 2, pauses: []});
 });
 
 // ── 3라운드: 2라운드 직전 수정 회귀(exec-03c024ac O·P·T·U·V)를 상시 회귀 시험으로 ──

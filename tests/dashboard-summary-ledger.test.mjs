@@ -177,12 +177,11 @@ test('시작 예열: 성공은 걸린 시간, 실패는 기록만 하고 던지�
 });
 
 // 출력은 예열이 끝날 때까지(listen 뒤 타이머) 모은다. seen은 그 줄이 나올 때까지 기다리고, settle은 기다린 뒤 모으기를 끝낸다.
-async function startWall(home, port) {
+async function startWall(home, port, onLine = () => {}) {
   const previous = process.env.KADAN_HOME;
   process.env.KADAN_HOME = home;
   const log = console.log, error = console.error, lines = [];
-  console.log = (...a) => lines.push(a.join(' '));
-  console.error = (...a) => lines.push(a.join(' '));
+  console.log = console.error = (...a) => { lines.push(a.join(' '));onLine(lines.at(-1)); };
   const restore = () => { console.log = log; console.error = error; process.env.KADAN_HOME = previous; };
   const seen = async until => {
     for (let i = 0; i < 3000 && !lines.some(l => until.test(l)); i++) {
@@ -292,7 +291,9 @@ test('예열 조건: 파일·우편함 상태가 없으면 missing, 다른 프�
   const holder = new DatabaseSync(ledgerViewPath(f.home));
   try {
     holder.exec('PRAGMA busy_timeout=0; BEGIN IMMEDIATE');
+    const from = performance.now();
     assert.equal(prewarmReadiness(f.home), 'busy', '다른 프로세스가 쓰는 중');
+    assert.ok(performance.now() - from < 1000, '잠겨 있으면 기다리지 않는다(기다리는 동안 서버가 멈춘다)');
   } finally { holder.exec('ROLLBACK'); holder.close(); }
   assert.equal(prewarmReadiness(f.home), 'ready');
   fs.writeFileSync(ledgerViewPath(f.home), 'SQLite 파일이 아니다'.repeat(100));
@@ -317,10 +318,13 @@ test('잠겨 있으면 풀릴 때까지만 다시 보고, 한도를 넘거나 �
 });
 
 test('기다리는 동안에도 닫힌 서버의 프로세스를 붙잡지 않는다', () => {
-  const file = new URL('../src/commands/tree-wall.mjs', import.meta.url).href;
+  const src = name => JSON.stringify(new URL(`../src/${name}`, import.meta.url).href);
   const child = spawnSync(process.execPath, ['--input-type=module', '-e',
-    `import {waitPrewarmReady} from ${JSON.stringify(file)};
-     waitPrewarmReady('/없는/홈', {everyMs: 60000, check: () => 'busy'});`], {encoding: 'utf8', timeout: 30_000});
+    `import {waitPrewarmReady} from ${src('commands/tree-wall.mjs')};
+     import {prewarmChunks} from ${src('dashboard-state-store.mjs')};
+     waitPrewarmReady('/없는/홈', {everyMs: 60000, check: () => 'busy'});
+     prewarmChunks(() => { throw new Error('database is locked'); }, {retryMs: 60000});`],
+  {encoding: 'utf8', timeout: 30_000});
   assert.equal(child.status, 0, `${child.signal} ${child.stderr}`);
 });
 
@@ -338,6 +342,30 @@ test('감시기가 조회 캐시를 쥔 채 대시보드를 켜도, 그동안 �
     await settle(/관제 화면 예열: \d+ms/);
     assert.ok(lines.some(l => /관제 화면 예열: \d+ms/.test(l)), lines.join('\n'));
     assert.equal(lines.filter(l => /예열 미룸/.test(l)).length, 1, lines.join('\n'));
+  } finally {
+    await settle(/./);
+    if (holder.isTransaction) holder.exec('ROLLBACK');
+    holder.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('마지막 요약 예열도 다른 프로세스가 조회 캐시를 쥐고 있으면 풀린 때 시작한다', async () => {
+  const f = dashboardFixture({count: 2});
+  readyHome(f);
+  const port = closedPort(f.home), holder = new DatabaseSync(ledgerViewPath(f.home));
+  holder.exec('PRAGMA busy_timeout=0');
+  // 앞 단계가 끝났다는 줄이 찍히는 순간 잠근다. 요약이 바로 시작하면 서버를 세운 채 기다려 아래 요청에 답하지 못한다.
+  const {server, lines, seen, settle} = await startWall(f.home, port, line => {
+    if (/화면 수집 사실 예열/.test(line) && !holder.isTransaction) holder.exec('BEGIN IMMEDIATE');
+  });
+  try {
+    await seen(/업무 요약 예열 미룸/);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/favicon.ico`)).status, 404);
+    assert.equal(lines.some(l => /관제 화면 예열/.test(l)), false, lines.join('\n'));
+    holder.exec('ROLLBACK');
+    await settle(/관제 화면 예열: \d+ms/);
+    assert.ok(lines.some(l => /관제 화면 예열: \d+ms/.test(l)), lines.join('\n'));
   } finally {
     await settle(/./);
     if (holder.isTransaction) holder.exec('ROLLBACK');
