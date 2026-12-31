@@ -317,6 +317,28 @@ test('묶음 칸을 빼면 빈 자리로 읽고, null이라고 적으면 설정 
   }
 });
 
+// 활성 프리셋의 roles는 설정 파일 공통 검사(readSettings)가 필수로 본다. 그래서 칸을 빼도 손상이다.
+test('활성 프리셋은 roles를 빼거나 null로 적으면 손상이고, fallback은 빼도 된다', () => {
+  const readWith = (group, value) => {
+    const settings = baseSettings();
+    assert.equal(settings.activePreset, 'B');
+    settings.presets.B[group] = value; // undefined면 JSON에 칸이 남지 않는다.
+    return createDashboardPresetsReader(makeHome(settings))(urlOf());
+  };
+  for (const value of [undefined, null]) {
+    const {settings, settingsError} = readWith('roles', value);
+    assert.equal(settings, null, String(value));
+    assert.match(settingsError, /^실행 모델 설정 손상: .+$/);
+    assert.equal(settingsError.includes(SECRET_COMMAND), false);
+  }
+  const omitted = readWith('fallback', undefined);
+  assert.equal('settingsError' in omitted, false, omitted.settingsError);
+  assert.deepEqual(omitted.settings.presets[0].fallback, {});
+  const {settings, settingsError} = readWith('fallback', null);
+  assert.equal(settings, null);
+  assert.equal(settingsError, '실행 모델 설정 손상: 프리셋 B의 대체 후보(fallback)가 { } 꼴이 아닙니다');
+});
+
 test('정상 빈 자리와 네 자리 밖의 값은 설정 손상으로 보지 않는다', () => {
   const settings = baseSettings();
   const {roles, fallback} = settings.presets.B;

@@ -30,10 +30,13 @@ function open(t: TestContext, readOnly = false) {
   const { useStatus } = gui.source("status-resource.tsx");
   const StatusPage = () => { useStatus(); return null; };
   const server: Record<string, () => Promise<Response>> = { roles: down, status: down };
-  const asked: string[] = [], seen: (string | null)[] = [];
-  g.fetch = (url: string) => {
+  const asked: string[] = [], fresh: string[] = [], seen: (string | null)[] = [];
+  g.fetch = (url: string, { signal }: { signal: AbortSignal }) => {
+    // 보내기 전에 취소한 요청은 브라우저처럼 서버로 가지 않는다.
+    if (signal.aborted) return Promise.reject(signal.reason);
     const name = url.split("?")[0].split("/").at(-1)!;
     asked.push(name);
+    if (new URL(url, g.location).searchParams.has("fresh")) fresh.push(name);
     return server[name]();
   };
   const onLive = (live: ReturnType<typeof list>["live"] | null) => {
@@ -42,10 +45,14 @@ function open(t: TestContext, readOnly = false) {
   const screen = gui.mount();
   t.after(screen.close);
   const act = (run: () => unknown) => React.act(async () => { run(); await flush(); });
-  const draw = (page: unknown, props = {}) => act(() => screen.draw(React.createElement(AppContext.Provider,
-    { value: { token: "", readOnly, notice: () => {}, draft: () => {} } }, React.createElement(page, props))));
+  // screen.draw가 이미 React.act로 감싼다. 겹쳐 감싸지 않고, 다 그린 뒤에 응답을 기다린다.
+  const draw = async (page: unknown, props = {}) => {
+    await screen.draw(React.createElement(AppContext.Provider,
+      { value: { token: "", readOnly, notice: () => {}, draft: () => {} } }, React.createElement(page, props)));
+    await act(() => {});
+  };
   return {
-    server, asked, seen, act,
+    server, asked, fresh, seen, act,
     count: (name: string) => asked.filter((one) => one === name).length,
     statusPage: () => draw(StatusPage),
     settingsPage: () => draw(OriginFeed, { onLive }),
@@ -103,14 +110,42 @@ test("방금 본 현황이라 다시 읽지 않을 때도, 역할 목록보다 �
       const reply = page.hold("status");
       await page.rereadRoles();
       assert.equal(page.count("status"), 2, "옛 현황을 그대로 두고 기다린다");
+      // 서버도 10초 동안 같은 수집을 다시 준다. 그 값을 새 응답으로 받지 않게 새로 수집시킨다.
+      assert.deepEqual(page.fresh, ["status"]);
       assert.ok(!page.seen.includes("override"));
       assert.equal(page.seen.at(-1), "settings");
       await page.pass(100); // 답이 오는 데 걸린 시간
       await reply(list("fallback"));
       assert.equal(page.seen.at(-1), "fallback");
       assert.equal(page.count("status"), 2, "한 번만 새로 읽는다");
+      await page.pass(15_000);
+      assert.equal(page.count("status"), 3);
+      assert.deepEqual(page.fresh, ["status"], "주기 조회까지 새로 수집시킨다");
     });
   }
+});
+
+test("늦게 온 현황이라도 서버가 역할 목록보다 먼저 수집한 것이면 덮지 않는다", async (t) => {
+  const page = open(t), collected = (second: number) => ({ collectedAt: `2026-12-31T12:00:0${second}.000Z` });
+  page.server.roles = answer({ ...list("settings"), ...collected(2) });
+  await page.settingsPage();
+  page.server.roles = down;
+  page.server.status = answer({ ...list("override"), ...collected(1) });
+  await page.pass(15_000);
+  assert.equal(page.count("status"), 1);
+  assert.deepEqual([...new Set(page.seen.slice(1))], ["settings"]);
+  page.server.status = answer({ ...list("fallback"), ...collected(3) });
+  await page.pass(15_000);
+  assert.equal(page.seen.at(-1), "fallback");
+});
+
+test("지킬 앞 목록이 없으면 서버에 새 수집을 시키지 않는다", async (t) => {
+  const page = open(t);
+  page.server.status = answer(list("fallback"));
+  await page.settingsPage();
+  assert.equal(page.seen.at(-1), "fallback");
+  assert.deepEqual(page.asked, ["roles", "status"]);
+  assert.deepEqual(page.fresh, []);
 });
 
 test("역할 창구가 세션을 모르거나 옛 서버로 바뀌어도 줄이 사라졌다 돌아오지 않는다", async (t) => {
@@ -172,4 +207,5 @@ test("원격 보기는 역할 창구를 한 번도 부르지 않고 현황으로
   assert.equal(page.seen.at(-1), "settings");
   for (let i = 0; i < 3; i++) await page.pass(15_000);
   assert.deepEqual(page.asked, ["status", "status", "status", "status"]);
+  assert.deepEqual(page.fresh, []);
 });

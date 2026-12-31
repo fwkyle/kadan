@@ -264,10 +264,11 @@ export default function Runners({ ready = true }: { ready?: boolean }) {
 // 역할 창구를 쓸 수 없을 때만 현황으로 읽는다: 오류·시간 초과, 세션 목록을 모름(live가 null),
 // 세션에 launch 칸이 없는 옛 서버(칸이 있고 null이면 시작 기록이 없는 세션이다).
 // 원격 보기는 역할 창구가 늘 403이라 부르지 않고 처음부터 현황으로 읽는다.
-type LiveSessions = { live?: OriginSession[] | null };
+// collectedAt: 서버가 그 자료를 모은 시각.
+type LiveSessions = { live?: OriginSession[] | null; collectedAt?: string };
 type OnLive = (live: OriginSession[] | null) => void;
-// 역할 창구에서 마지막으로 제대로 받은 목록과 그 시각.
-type LastRoles = { live: OriginSession[]; at: number };
+// 역할 창구에서 마지막으로 제대로 받은 목록과 받은 시각(at).
+type LastRoles = { live: OriginSession[]; at: number; collectedAt?: string };
 export function OriginFeed({ onLive }: { onLive: OnLive }) {
   const { readOnly } = useContext(AppContext);
   return readOnly ? <StatusOriginFeed before={null} onLive={onLive} /> : <RolesOriginFeed onLive={onLive} />;
@@ -279,7 +280,7 @@ function RolesOriginFeed({ onLive }: { onLive: OnLive }) {
   const last = useRef<LastRoles | null>(null);
   // 저장 뒤 모두 다시 읽는 동안에는 자료가 그대로인 채 updatedAt만 0이 된다. 그때 받은 시각을 되돌리지 않는다.
   if (live && (live !== last.current?.live || updatedAt > last.current.at))
-    last.current = { live, at: updatedAt };
+    last.current = { live, at: updatedAt, collectedAt: data?.collectedAt };
   useEffect(() => { if (!failed) onLive(live); }, [failed, live, onLive]);
   return failed ? <StatusOriginFeed before={last.current} onLive={onLive} /> : null;
 }
@@ -287,12 +288,15 @@ function RolesOriginFeed({ onLive }: { onLive: OnLive }) {
 function StatusOriginFeed({ before, onLive }: { before: LastRoles | null; onLive: OnLive }) {
   const { data, stored, updatedAt, refresh } = useStatus<LiveSessions>();
   // 브라우저에 받아 둔 현황(stored)은 쓰지 않는다. 다른 화면에서 먼저 읽은 현황은 before보다 새것일 때만 쓴다.
-  const newer = data && !stored && updatedAt > (before?.at ?? 0) ? data : null;
+  // 방금 받았어도 서버가 먼저 모아 둔 것(서버는 10초 동안 같은 수집을 다시 준다)이면 before보다 오래된 값이다.
+  const older = Boolean(before?.collectedAt && data?.collectedAt && data.collectedAt < before.collectedAt);
+  const newer = data && !stored && !older && updatedAt > (before?.at ?? 0) ? data : null;
   useEffect(() => { onLive(before?.live ?? null); }, [before, onLive]);
   // 새 현황이 없는 동안에는 부르지 않는다. 부모가 마지막에 받은 목록을 그대로 들고 있다.
   useEffect(() => { if (newer) onLive(newer.live ?? null); }, [newer, onLive]);
-  // 방금 읽은 현황은 구독해도 바로 다시 읽지 않는다. before보다 오래된 것이면 한 번 새로 읽는다.
-  useEffect(() => { if (!newer) void refresh(); }, [before, refresh]);
+  // 방금 읽은 현황은 구독해도 바로 다시 읽지 않는다. before보다 새것이 없으면 한 번 새로 읽는다.
+  // before가 있으면 서버에도 새로 모으게 한다(fresh). 지킬 목록이 없으면 서버가 모아 둔 것으로 충분하다.
+  useEffect(() => { if (!newer) void refresh(Boolean(before)); }, [before, refresh]);
   return null;
 }
 // 즐겨찾기 관리: 목록 보기와 삭제. 추가는 각 역할의 '이 조합 즐겨찾기' 버튼으로 한다.
