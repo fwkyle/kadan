@@ -241,7 +241,9 @@ export const COMMANDS = {
   },
   storage:(args,flags)=>console.log(JSON.stringify(storageCommand(args,flags,{home:ledgerHome()}),null,2)),
   inbox:(args,flags)=>console.log(JSON.stringify(inboxCommand(args,flags,{home:ledgerHome(),by:resolveLedgerBy({env:process.env})}),null,2)),
-  decision: (argv,flags) => console.log(JSON.stringify(decisionCommand(argv,flags,{home:ledgerHome(),by:resolveLedgerBy({env:process.env})}),null,2)),
+  decision: (argv,flags) => console.log(JSON.stringify(decisionCommand(argv,flags,{
+    home:ledgerHome(),by:resolveLedgerBy({env:process.env}),warn:line=>console.error(line),
+  }),null,2)),
   autopilot: (argv,flags) => {
     const result=autopilotCommand(argv,flags,{home:ledgerHome(),by:resolveLedgerBy({env:process.env})});
     // 기본 출력은 JSON 한 덩어리다(다른 명령처럼 스크립트·대시보드가 읽는다). 줄바꿈 그대로의 원문은 status --text에서만 낸다.

@@ -711,6 +711,22 @@ test('(C) 낱말 거름: 이유의 `- 라벨: PR 주소` 줄은 풀리고, 그 �
   for (const word of ['관문', '머지', '배포', '운영', '삭제', 'merge-gate', 'night-merge', 'force', 'DB']) assert.equal(gated(`- ${word}: ${PR}`), true, word);
 });
 
+test('750: 등록 검사 옵션명과 용어만 적힌 결정도 낱말 거름에 걸린다', () => {
+  const ok = {question: '이 순서로 갈까요?', options: ['예', '아니오'], recommendation: '예', reason: '- 확인 경로 없음: 시험'};
+  assert.equal(gatedDecisionText(ok), false);
+  for (const word of ['--required-checks', '--Required-Checks ci', '등록 검사', '등록검사', '--auto-merge']) {
+    for (const more of [{question: `${word} 값을 바꿀까요?`}, {recommendation: word}, {options: ['예', word]},
+      {reason: `${word} 조정\n- 확인 경로 없음: 시험`}]) {
+      assert.equal(gatedDecisionText({...ok, ...more}), true, `${word} ${Object.keys(more)}`);
+    }
+  }
+  for (const text of ['검사 순서를 바꿀까요?', '새 항목 등록을 먼저 할까요?']) {
+    assert.equal(gatedDecisionText({...ok, question: text}), false, text);
+  }
+  const w = world();
+  code2(() => w.request({question: '--required-checks 값을 바꿀까요?'}), /낱말 때문에 막혔으면 kyle 답을 기다립니다/);
+});
+
 test('(C) PR을 확인 경로로 적은 결정이 요청되고 자격 시각에 진행된다', () => {
   const w = world({decideAfter: '30m'});
   const d = w.request({reason: '- PR: https://github.com/o/r/pull/12'});

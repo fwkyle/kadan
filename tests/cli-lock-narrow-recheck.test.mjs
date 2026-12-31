@@ -22,6 +22,7 @@ import {closeReplyWaits} from '../src/work-reply-wait-close.mjs';
 import {rowsAffect} from '../src/ledger-delta.mjs';
 
 const OWNER = 'p-감독', WORKER = 'p-작업자', HEIR = 'p-후임', SUPER = 'p-슈퍼감독', CHIEF = 'p-총괄';
+const SUPER2 = 'p-슈퍼감독-2', SUPER3 = 'p-슈퍼감독-3';
 const FULL = ['ledger.jsonl', 'tasks/events.jsonl', 'mail/events.jsonl', 'system/events.jsonl',
   'decisions/events.jsonl'];
 
@@ -320,6 +321,21 @@ const paths = {
     },
     skipDamaged: true,
   },
+  'decision cancel(넘겨받은 후임 슈퍼)': {
+    prepare: f => {
+      const d = f.decisions.request(null, {question: '합칠까요?', chat: true}, SUPER);
+      f.handover(SUPER, SUPER2);
+      return {d};
+    },
+    run: (f, {d}) => f.decisions.cancel(d.id, {revision: 1, reason: '취소'}, SUPER2),
+    ok: out => assert.deepEqual([out.value.status, out.value.cancelledBy], ['cancelled', SUPER2]),
+    related: {
+      '다음 후임에게 다시 넘김': [f => f.handover(SUPER2, SUPER3), isDone(/요청자 또는 사용자만/)],
+      '선임에게 되돌려줌': [f => f.handover(SUPER2, SUPER), isDone(/요청자 또는 사용자만/)],
+      '두 갈래가 됨': [f => f.handover(SUPER, SUPER3), isDone(/요청자 또는 사용자만/)],
+      '사용자 답변': [(f, {d}) => f.decisions.answer(d.id, {revision: 1, text: '네'}, '사람'), isDone(/요청 상태\/버전 변경|요청자 또는/)],
+    },
+  },
 };
 
 for (const [name, spec] of Object.entries(paths)) {
@@ -507,6 +523,43 @@ test('결정 취소: 잠금 안 프로필 읽기는 많아야 한 번이고, 잠
     assert.equal(pending, false, label);
     assert.deepEqual(reads, {outside: 1, inside: inner}, label);
     assert.equal(done.status, 'cancelled', label); assert.equal(done.cancelledProfile, stamp, label);
+  }
+});
+
+test('결정 취소: 잠금 밖 프로필 읽기만 실패한 프로필 슈퍼 후임은 잠금 안에서 한 번 다시 읽고 판정한다', t => {
+  const outside = locked => !locked, always = () => true, never = () => false;
+  for (const [label, fails, profile, gap, inner, status] of [
+    ['정상', never, 'super', null, 0, 'cancelled'],
+    ['잠금 밖만 실패', outside, 'super', null, 1, 'cancelled'],
+    ['잠금 밖만 실패 + 시작이 끼어듦', outside, 'super', f => f.say({kind: 'start', role: 'q', session: 'kadan-q'}), 1, 'cancelled'],
+    ['잠금 밖만 실패 + 다시 넘김', outside, 'super', f => f.handover(CHIEF, SUPER2), 1, 'open'],
+    ['잠금 밖만 실패 + 슈퍼가 아님', outside, 'worker', null, 1, 'open'],
+    ['계속 실패', always, 'super', null, 1, 'open'],
+  ]) {
+    const f = fixture(), d = f.decisions.request(null, {question: '합칠까요?', chat: true}, SUPER);
+    f.say({kind: 'start', role: CHIEF, session: `kadan-${CHIEF}`, panePid: 1, roleProfile: profile});
+    f.handover(SUPER, CHIEF);
+    const {prepare, exec} = DatabaseSync.prototype, reads = {outside: 0, inside: 0};
+    let locked = false, pending = gap;
+    t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+      if (!/^BEGIN IMMEDIATE/.test(sql)) return exec.call(this, sql);
+      if (pending) { const run = pending; pending = null; run(f); }
+      const out = exec.call(this, sql); locked = true; return out;
+    });
+    t.mock.method(DatabaseSync.prototype, 'prepare', function (sql, ...rest) {
+      if (/^SELECT seq,payload FROM events WHERE stream IN \([^)]*\) AND stream=\? AND .*kind/s.test(sql)) {
+        reads[locked ? 'inside' : 'outside']++;
+        if (fails(locked)) throw new Error('프로필 읽기 실패');
+      }
+      return prepare.call(this, sql, ...rest);
+    });
+    for (const name of ['say', 'handover']) { const run = f[name]; f[name] = (...args) => { run(...args); locked = false; }; }
+    let error = null;
+    try { f.decisions.cancel(d.id, {revision: 1, reason: '취소'}, CHIEF); } catch (e) { error = e; } finally { t.mock.restoreAll(); }
+    const row = f.decisions.get(d.id);
+    assert.deepEqual([row.status, reads], [status, {outside: 1, inside: inner}], label);
+    if (status === 'open') assert.match(error.message, /요청자 또는 사용자만/, label);
+    else assert.deepEqual([row.cancelledBy, row.cancelledProfile], [CHIEF, 'super'], label);
   }
 });
 
