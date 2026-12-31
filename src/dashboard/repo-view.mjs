@@ -47,9 +47,16 @@ export function answeredMergesToday(decisions, repo, now = Date.now()) {
     .map((d) => ({ id: d.id, prs: prNumbers(d), at: d.answer.at }));
 }
 
+// 역할마다 열린 경보 수. 화면은 경보를 앞 20건만 받으므로, 세는 일은 자르기 전 목록을 가진 서버가 한다(KDN-TODO-494).
+// 데이터가 10배면? 이미 모은 열린 경보를 한 번 훑고, 응답은 경보를 가진 역할 수만큼만 는다(원장을 다시 읽지 않는다).
+export function alertsByRole(items) {
+  const counts = new Map();
+  for (const { role } of items) if (role) counts.set(role, (counts.get(role) ?? 0) + 1);
+  return Object.fromEntries(counts);
+}
 // 경보는 저장소 칸이 없다. 그 저장소의 워크·카드를 맡은 역할이 받은 경보만 그 저장소 것으로 본다.
 export function alertsOfRepo(allAlerts, owners) {
   if (allAlerts === null) return null;
   const items = allAlerts.items.filter((a) => owners.has(a.role) || owners.has(a.recipient));
-  return { count: items.length, items: items.slice(0, 20) };
+  return { count: items.length, items: items.slice(0, 20), byRole: alertsByRole(items) };
 }

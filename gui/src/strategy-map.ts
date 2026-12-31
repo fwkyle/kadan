@@ -94,8 +94,9 @@ export function buildMap({ hierarchy, rows, live, alerts, lastRuns, stopped, sle
     if (!row.owner) { depotRows.push(row); continue; }
     rowsByRole.set(row.owner, [...(rowsByRole.get(row.owner) ?? []), row]);
   }
-  const alertsByRole = new Map<string, number>();
-  for (const a of alerts?.items ?? []) alertsByRole.set(a.role, (alertsByRole.get(a.role) ?? 0) + 1);
+  // 서버가 전부를 센 수(byRole)를 쓴다. 그 칸이 없는 옛 서버면 받은 목록(앞 20건)으로 센다.
+  const alertsByRole = new Map(Object.entries(alerts?.byRole ?? {}));
+  if (!alerts?.byRole) for (const a of alerts?.items ?? []) alertsByRole.set(a.role, (alertsByRole.get(a.role) ?? 0) + 1);
 
   // 지도에 올릴 역할: 최상위(상위가 @user) 역할, 세션이 열렸거나 진행 카드·경보가 있는 역할, 그리고 그 역할의 상위 사슬.
   // 끝난 지 오래된 역할(관계표에만 남은 이름)은 올리지 않는다. 최상위라도 일부러 껐고 든 일이 없으면 올리지 않는다 —

@@ -11,7 +11,8 @@ export type LiveSession = {
 export const SOLO_LABEL = "자유 세션";
 export const isSolo = (run: { profile?: string | null } | null | undefined) => run?.profile === "solo";
 export type FlowSummary = { total: number; unconfirmedCount: number; unconfirmed: { id: string; title: string; label: string; warnings: string[] }[] };
-export type OpenAlerts = { count: number; items: { id: string; kind: string; level: string; role: string; session: string; recipient: string; at: string; holdCount?: number | null; holdCode?: string; holdReason?: string; heldSince?: string; trustState?: string; trustText?: string }[] };
+// items는 앞 20건 미리 보기다. byRole은 자르기 전 열린 경보 전부의 역할별 수(옛 서버 응답에는 없다).
+export type OpenAlerts = { count: number; byRole?: Record<string, number>; items: { id: string; kind: string; level: string; role: string; session: string; recipient: string; at: string; holdCount?: number | null; holdCode?: string; holdReason?: string; heldSince?: string; trustState?: string; trustText?: string }[] };
 export type BandInput = {
   decisions: number | null;
   stopped: number;
