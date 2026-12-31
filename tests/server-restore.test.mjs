@@ -454,6 +454,16 @@ test('present 스냅숏 쓰기 실패: 이어지는 실패는 사건·알림 한
   assert.deepEqual(f.calls.records.map(e => e.result), ['save-failed', 'save-recovered', 'save-failed']);
 });
 
+test('present 스냅숏 쓰기 실패: 운영처럼 now를 넘기지 않아도 지금 시각으로 사건·알림이 한 번씩이다', () => {
+  const f = fixture(), repair = breakSnapshot(f), from = Date.now();
+  for (let i = 0; i < 3; i++) presentCycle(f, undefined);
+  repair();
+  for (let i = 0; i < 2; i++) presentCycle(f, undefined);
+  assert.deepEqual(f.calls.records.map(e => e.result), ['save-failed', 'save-recovered']);
+  assert.ok(f.calls.records.every(e => Date.parse(e.t) >= from && Date.parse(e.t) <= Date.now()));
+  assert.equal(f.calls.notices.length, 2);
+});
+
 test('present 스냅숏 쓰기 실패: 표시 파일도 못 쓰면 조용히 넘기지 않고 알린다', () => {
   const f = fixture(), warnings = [];
   breakSnapshot(f);
