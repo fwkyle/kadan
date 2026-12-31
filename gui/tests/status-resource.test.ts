@@ -6,8 +6,10 @@ import { loadGui } from "./helpers/fake-react.ts";
 
 // 대시보드를 열면 마지막으로 받은 현황을 먼저 보인다(KDN-TODO-1126). 보관·버리기는 진짜 코드로, 화면은 react-dom으로 그려 본다.
 type State = { data?: object; stored?: boolean };
+const ROLES_AT = 1, STATUS_AT = 2; // 받은 시각. 현황이 역할 목록보다 새것이다.
 let state: State = {};
 const session: { data?: object } = { data: { token: "t" } }, asked = new Map<string, unknown>(); // 주소마다 마지막으로 받은 조회 설정
+let roles: { data?: object; error?: string | null } = {}; // 역할 창구가 돌려줄 결과
 const answers = new Map<string, object>(); // 현황·session 밖의 주소가 돌려줄 자료
 let saved: object | null = null; // 저장이 돌려줄 결과. 없으면 저장을 막는다.
 let onTheWay = () => {}; // 답을 보낸 뒤 결과가 오기 전에 부른다.
@@ -16,8 +18,9 @@ const gui = loadGui({
   resource: {
     useResource: (path: string, options: unknown) => {
       asked.set(path, options);
-      return { error: null, refreshing: false, refresh: async () => {},
-        ...(path === "status" ? state : path === "session" ? session : { data: answers.get(path) }) };
+      return { error: null, refreshing: false, timedOut: false, refresh: async () => {},
+        updatedAt: path === "roles" ? ROLES_AT : STATUS_AT,
+        ...(path === "status" ? state : path === "session" ? session : path === "roles" ? roles : { data: answers.get(path) }) };
     },
     prime: () => {},
     setReadOnly: () => {},
@@ -51,6 +54,7 @@ define("localStorage", {
 beforeEach(() => {
   kept.clear();
   onVisibility.length = 0;
+  roles = {};
   script = "http://127.0.0.1:8790/dashboard-assets/assets/index-A.js"; writes = 0; blocked = false;
   openAt("127.0.0.1");
 });
@@ -274,6 +278,7 @@ test("현황을 읽는 화면과 왼쪽 목록은 같은 보관 설정을 쓰고
   assert.equal(typeof first.onData, "function", "전체 현황이 응답을 두지 않는다");
   assert.equal(await optionsOf(Sidebar, { repo: null, view: "status" }), first);
   assert.equal(await optionsOf(StrategyMap, {}), first);
+  roles = { error: "이 창구는 이 기계에서만 조회할 수 있습니다" };
   assert.equal(await optionsOf(OriginFeed, { onLive: none }), first);
   const shop = { url: new URL("http://127.0.0.1/?repo=shop#status") };
   assert.deepEqual(await optionsOf(Status, shop, "status?repo=shop"), {});
@@ -335,10 +340,69 @@ test("전략 맵: 둔 현황을 보이는 동안은 안내가 있고 보기만 �
   assert.equal(screen.container.all("textarea").length, 1);
 });
 
-test("실행 모델 설정의 떠 있는 세션 줄은 둔 현황을 쓰지 않고 새 응답을 기다린다", async (t) => {
+// 실행 모델 설정의 '값의 출처'가 읽는 세션 목록. 현황은 전체 수집이라 느려, 역할 창구를 먼저 읽는다(KDN-TODO-143).
+const originFeed = (t: { after: (run: () => unknown) => void }) => {
   const { OriginFeed } = gui.source("pages/Runners.tsx"), screen = gui.mount(), seen: unknown[] = [];
+  const onLive = (live: unknown) => { seen.push(live); };
   t.after(screen.close);
-  const feed = () => screen.draw(React.createElement(OriginFeed, { onLive: (live: unknown) => { seen.push(live); } }));
+  asked.clear();
+  return { seen, feed: () => screen.draw(React.createElement(OriginFeed, { onLive })) };
+};
+const launched = [{ role: ROLE, profile: "worker", pidState: "match", launch: { source: "settings" } }];
+
+test("떠 있는 세션 줄: 역할 창구가 답하면 현황을 부르지 않는다", async (t) => {
+  const { seen, feed } = originFeed(t);
+  state = { data: { live: [{ role: "현황의 역할" }] }, stored: false };
+  await feed();
+  assert.equal(seen.at(-1), null, "답이 오기 전에는 모름이다");
+  // 시작 기록이 없는 세션은 launch가 null이다. 칸이 있으므로 새 서버의 답이다. 빈 목록은 확인된 0개다.
+  for (const live of [launched, [...launched, { role: "b", launch: null }], []]) {
+    roles = { data: { live }, error: null };
+    await feed();
+    assert.deepEqual(seen.at(-1), live);
+  }
+  assert.ok(asked.has("roles"));
+  assert.ok(!asked.has("status"), "무거운 현황을 불렀다");
+});
+
+test("떠 있는 세션 줄: 역할 창구가 실패하거나 모르거나 옛 서버면 현황으로 읽는다", async (t) => {
+  const fromStatus = [{ role: "현황의 역할" }];
+  const failures: [string, typeof roles][] = [
+    ["원격 보기·오류", { error: "이 창구는 이 기계에서만 조회할 수 있습니다" }],
+    ["받은 뒤의 오류", { data: { live: launched }, error: "저장소 확인 불가" }],
+    ["세션 목록을 모름", { data: { live: null }, error: null }],
+    ["live 칸이 없음", { data: {}, error: null }],
+    ["launch 칸이 없는 옛 서버", { data: { live: [{ role: ROLE, profile: "worker", pidState: "match" }] }, error: null }],
+  ];
+  for (const [name, answer] of failures) {
+    const { seen, feed } = originFeed(t);
+    roles = answer;
+    state = { data: { live: fromStatus }, stored: false };
+    await feed();
+    assert.ok(asked.has("status"), name);
+    assert.deepEqual(seen.at(-1), fromStatus, name);
+    // 역할 창구가 되살아나면 다시 그쪽을 쓴다.
+    roles = { data: { live: launched }, error: null };
+    asked.clear();
+    await feed();
+    assert.deepEqual(seen.at(-1), launched, name);
+    assert.ok(!asked.has("status"), name);
+  }
+});
+
+test("떠 있는 세션 줄: 역할 창구가 받은 뒤에 끊겨도 현황이 올 때까지 앞 목록을 둔다", async (t) => {
+  const { seen, feed } = originFeed(t);
+  roles = { data: { live: launched }, error: null };
+  await feed();
+  roles = { ...roles, error: "저장소 확인 불가" };
+  state = { data: undefined };
+  await feed();
+  assert.deepEqual(seen.at(-1), launched, "줄이 사라졌다 다시 나타난다");
+});
+
+test("떠 있는 세션 줄: 현황으로 읽을 때는 둔 현황을 쓰지 않고 새 응답을 기다린다", async (t) => {
+  const { seen, feed } = originFeed(t);
+  roles = { error: "저장소 확인 불가" };
   state = { data: { live: [{ role: ROLE }] }, stored: true };
   await feed();
   assert.equal(seen.at(-1), null);

@@ -258,6 +258,87 @@ test('채운 역할 값과 대체 후보에 runner·model 글자가 없으면 �
   }
 });
 
+test('틀린 모양의 강도·대체 후보·역할 묶음은 설정 손상이고 위치만 알린다', async () => {
+  const home = makeHome(null);
+  const read = createDashboardPresetsReader(home);
+  const effortAt = where => `${where}의 강도(effort)는 글자로 적거나 칸을 빼야 합니다`;
+  const cases = [];
+  for (const effort of [3, 0, true, false, {command: SECRET_COMMAND}, [SECRET_COMMAND], '', '   ']) {
+    cases.push([s => {s.presets.B.roles.worker.effort = effort;}, effortAt('프리셋 B의 worker 자리')],
+      [s => {s.presets.B.fallback['worker-hard'][1].effort = effort;},
+        effortAt('프리셋 B의 worker-hard 대체 후보 2번')]);
+  }
+  for (const list of [seat('demo', SECRET_COMMAND, 'high'), {length: 1}, {}, 'abc', '', 7, 0, true, false]) {
+    cases.push([s => {s.presets.B.fallback.reviewer = list;},
+      '프리셋 B의 reviewer 대체 후보가 [ ] 목록이 아닙니다']);
+  }
+  for (const group of [SECRET_COMMAND, '', 7, 0, true, false, [], [seat('demo', SECRET_COMMAND)]]) {
+    cases.push([s => {s.presets.B.fallback = group;}, '프리셋 B의 대체 후보(fallback)가 { } 꼴이 아닙니다'],
+      [s => {s.presets['B-agy'].roles = group;}, '프리셋 B-agy의 역할 값(roles)이 { } 꼴이 아닙니다']);
+  }
+  for (const preset of [null, SECRET_COMMAND, 7, [SECRET_COMMAND]]) {
+    cases.push([s => {s.presets['B-agy'] = preset;}, '프리셋 B-agy의 값이 { } 꼴이 아닙니다']);
+  }
+  for (const [damage, message] of cases) {
+    const settings = baseSettings();
+    damage(settings);
+    writeSettings(home, settings);
+    const {collectedAt, ...result} = read(urlOf());
+    // 칸은 늘 같다: 새 칸 없이 기존 settingsError에만 적고, 파일에 적힌 값은 싣지 않는다.
+    assert.deepEqual(result, {settings: null, settingsError: `실행 모델 설정 손상: ${message}`, sessions: []}, message);
+    assert.ok(collectedAt);
+  }
+  const app = await serve(home);
+  try {
+    const response = await app.call(pathOf());
+    assert.equal(response.status, 200);
+    assert.deepEqual(Object.keys(JSON.parse(response.text)), ['collectedAt', 'settings', 'settingsError', 'sessions']);
+  } finally { app.close(); }
+});
+
+test('묶음 칸을 빼면 빈 자리로 읽고, null이라고 적으면 설정 손상으로 알린다', () => {
+  const omitted = baseSettings();
+  delete omitted.presets.B.fallback;
+  delete omitted.presets['B-agy'].roles;
+  const result = createDashboardPresetsReader(makeHome(omitted))(urlOf());
+  assert.equal('settingsError' in result, false, result.settingsError);
+  const [first, second] = result.settings.presets;
+  assert.deepEqual(first.fallback, {});
+  assert.deepEqual(Object.values(second.roles), [null, null, null, null]);
+  for (const [group, message] of [
+    ['roles', '프리셋 B-agy의 역할 값(roles)이 { } 꼴이 아닙니다'],
+    ['fallback', '프리셋 B-agy의 대체 후보(fallback)가 { } 꼴이 아닙니다'],
+  ]) {
+    const settings = baseSettings();
+    settings.presets['B-agy'][group] = null;
+    const {settings: view, settingsError} = createDashboardPresetsReader(makeHome(settings))(urlOf());
+    assert.equal(view, null, group);
+    assert.equal(settingsError, `실행 모델 설정 손상: ${message}`);
+  }
+});
+
+// 활성 프리셋의 roles는 설정 파일 공통 검사(readSettings)가 필수로 본다. 그래서 칸을 빼도 손상이다.
+test('활성 프리셋은 roles를 빼거나 null로 적으면 손상이고, fallback은 빼도 된다', () => {
+  const readWith = (group, value) => {
+    const settings = baseSettings();
+    assert.equal(settings.activePreset, 'B');
+    settings.presets.B[group] = value; // undefined면 JSON에 칸이 남지 않는다.
+    return createDashboardPresetsReader(makeHome(settings))(urlOf());
+  };
+  for (const value of [undefined, null]) {
+    const {settings, settingsError} = readWith('roles', value);
+    assert.equal(settings, null, String(value));
+    assert.match(settingsError, /^실행 모델 설정 손상: .+$/);
+    assert.equal(settingsError.includes(SECRET_COMMAND), false);
+  }
+  const omitted = readWith('fallback', undefined);
+  assert.equal('settingsError' in omitted, false, omitted.settingsError);
+  assert.deepEqual(omitted.settings.presets[0].fallback, {});
+  const {settings, settingsError} = readWith('fallback', null);
+  assert.equal(settings, null);
+  assert.equal(settingsError, '실행 모델 설정 손상: 프리셋 B의 대체 후보(fallback)가 { } 꼴이 아닙니다');
+});
+
 test('정상 빈 자리와 네 자리 밖의 값은 설정 손상으로 보지 않는다', () => {
   const settings = baseSettings();
   const {roles, fallback} = settings.presets.B;
@@ -267,6 +348,7 @@ test('정상 빈 자리와 네 자리 밖의 값은 설정 손상으로 보지 �
   roles.senior = [seat('demo', 'senior-1', 'high')];
   roles.watch = {runner: 'demo'};
   fallback.watch = [null];
+  roles.explain = seat('demo', 'explain-1', 3);
   fallback.super = 'unused';
   fallback.conductor = null;
   const result = createDashboardPresetsReader(makeHome(settings))(urlOf());

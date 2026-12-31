@@ -13,6 +13,10 @@ import {createDashboardRolesReader} from '../src/dashboard-roles.mjs';
 import {createWallServer} from '../src/wall.mjs';
 import {createDashboardReaders, collectProcessesAsync, runAsync} from '../src/commands/tree-wall.mjs';
 import {spawnSync} from 'node:child_process';
+import {buildTree} from '../src/cli-tree.mjs';
+import {liveSessions} from '../src/dashboard-band.mjs';
+import {readLedger} from '../src/ledger.mjs';
+import {reuseOfFor} from '../src/role-conversation.mjs';
 
 function makeHome() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-roles-api-'));
@@ -120,6 +124,71 @@ test('roles 판독기: 살아 있는 역할·계층·메모리·잠든 역할을
     assert.equal(reader.stats.scanned, scannedBefore + 1);
   } finally {
     fs.rmSync(home, {recursive: true, force: true});
+  }
+});
+
+// 실행 모델 설정 화면의 '값의 출처'가 현황(status) 대신 이 창구를 읽는다. 두 값이 다르면 화면 글이 달라진다.
+test('roles 판독기: live의 launch는 현황(status.live)의 launch와 같다', () => {
+  const home = makeDbHome();
+  const LOG = '/out/2026-12-09T01-00-00-000Z-00000000-0000-4000-8000-000000000001/manifest.json';
+  const launched = (role, pid, extra = {}) => startOf(role, pid, {cmd: 'claude --model opus', outputLog: LOG, ...extra});
+  // 살아 있는 세션에 다시 친 start: 명령·출처 칸이 없고, 쓰는 쪽과 같은 함수로 reuseOf를 적는다.
+  const retyped = (role, pid) => {
+    const reuseOf = reuseOfFor(readLedger(home), `kadan-${role}`, pid);
+    return {kind: 'start', role, session: `kadan-${role}`, panePid: pid, roleProfile: 'worker', ...(reuseOf ? {reuseOf} : {})};
+  };
+  const steps = [
+    () => launched('설정', 11, {launchSource: 'settings'}),
+    () => launched('대체', 12, {launchSource: 'fallback', fallbackIndex: 2}),
+    () => launched('검수', 13, {roleProfile: 'reviewer', launchSource: 'review-for', fallbackIndex: 1}),
+    () => launched('검수첫째', 14, {roleProfile: 'reviewer', launchSource: 'review-for'}),
+    () => launched('덮어씀', 15, {launchSource: 'override'}),
+    () => launched('직접지정', 16, {launchSource: 'override', overrideKind: 'as'}),
+    () => launched('다시띄움', 17, {restartOf: 'x', launchSource: 'settings'}),
+    () => launched('다시열기', 18, {reopenOf: 'x'}),
+    () => launched('어려운일', 19, {launchSource: 'settings', difficulty: 'hard'}),
+    () => launched('출처없음', 20),
+    () => launched('다른PID', 21, {launchSource: 'settings'}),
+    () => startOf('명령없음', 22),
+    // 재사용: 원래 세대의 출처가 남는다. 두 번 다시 쳐도 같다.
+    () => retyped('대체', 12), () => retyped('대체', 12), () => retyped('어려운일', 19),
+    // 끈 뒤 새 세대, 새 세대를 다시 침.
+    () => ({kind: 'stop', role: '덮어씀', session: 'kadan-덮어씀'}),
+    () => launched('덮어씀', 25, {launchSource: 'fallback', fallbackIndex: 1}), () => retyped('덮어씀', 25),
+    // 끈 적 없이 PID가 바뀐 명령 없는 새 세대: 앞 세대의 출처를 빌리지 않는다.
+    () => startOf('설정', 31),
+  ];
+  const pids = new Map();
+  const sessions = () => [...pids].map(([session, pid]) => ({session, alive: true, pid}));
+  const readers = {상태표: createDashboardRolesReader(home, {listSessions: sessions}),
+    배열: createDashboardRolesReader(home, {listSessions: sessions, readEntries: () => readLedger(home)})};
+  const pick = live => Object.fromEntries(live.map(s => [s.role, [s.launch, s.profile, s.pidState === 'match']]));
+  let last;
+  for (const [index, step] of steps.entries()) {
+    const entry = step();
+    appendLedger({t: new Date(Date.UTC(2026, 11, 9, 1, index)).toISOString(), ...entry}, home);
+    if (entry.kind === 'start') pids.set(entry.session, entry.role === '다른PID' ? 99 : entry.panePid);
+    else pids.delete(entry.session);
+    const alive = Object.fromEntries(sessions().map(item => [item.session, item]));
+    const roles = buildTree(readLedger(home), alive).flatMap(board => board.roles);
+    last = pick(liveSessions({runtimeKnown: true, models: {}, roles}));
+    for (const [name, reader] of Object.entries(readers)) {
+      assert.deepEqual(pick(reader().live), last, `${name}: ${index + 1}번째 기록 뒤`);
+    }
+  }
+  const launch = Object.fromEntries(Object.entries(last).map(([role, [value]]) => [role, value]));
+  assert.ok(readLedger(home).filter(e => e.reuseOf).length === 4, '재사용 기록이 실제 모양이다');
+  assert.deepEqual(launch, {
+    설정: {source: 'unknown'}, 대체: {source: 'fallback', fallbackIndex: 2},
+    검수: {source: 'review-for', fallbackIndex: 1}, 검수첫째: {source: 'review-for'},
+    덮어씀: {source: 'fallback', fallbackIndex: 1}, 직접지정: {source: 'override', as: true},
+    다시띄움: {source: 'resume'}, 다시열기: {source: 'resume'}, 어려운일: {source: 'settings', hard: true},
+    출처없음: {source: 'unknown'}, 다른PID: {source: 'settings'}, 명령없음: {source: 'unknown'},
+  });
+  // 시작 기록이 없는 세션도 칸은 있다(null). 칸 자체가 없으면 화면이 옛 서버로 읽는다.
+  pids.set('kadan-기록없음', 77);
+  for (const reader of Object.values(readers)) {
+    assert.equal(reader().live.find(s => s.role === '기록없음').launch, null);
   }
 });
 

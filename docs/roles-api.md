@@ -33,11 +33,12 @@
 | `role` · `session` | 역할 이름, 세션 이름 |
 | `profile` · `parent` | 역할 프로필, 관계표의 직속 상위(모르면 `null`) |
 | `harness` · `model` · `effort` | 시작 때의 실행기·모델·강도(읽지 못하면 `null`). 과거 기록에 따옴표가 섞여 남은 실행기 이름은 `kadan status`와 같게 바로잡아 준다(기록은 고치지 않는다) |
+| `launch` | 떠 있는 방식 `{source, fallbackIndex?, hard?, as?}`. `source`는 `settings`·`fallback`·`override`·`review-for`·`resume`·`unknown`. 시작 기록이 없으면 `null`. 칸 자체가 없으면 이 칸이 생기기 전의 서버다 |
 | `pid` · `livePid` · `pidState` | 기록된 pid(없으면 지금 pid), 지금 pid, 둘의 비교(`match`·`mismatch`·`unknown`). 시작 기록이 있는지는 `pid`가 아니라 `pidState`·`startedAt`으로 본다 |
 | `startedAt` · `cwd` | 시작 시각, 시작 폴더 |
 | `rssMb` · `processCount` | 이 세션 아래 메모리·프로세스 수(모르면 `null`) |
 
-`harness`·`model`·`effort`·`startedAt`·`cwd`는 **지금 세대를 띄운 시작 기록 기준**이다. 살아 있는 세션에 `kadan start`를 다시 쳐서(창 다시 열기) 뒤에 붙은 기록의 값이 아니다. 띄운 명령을 모르는 새 세대면 앞 세대의 값을 빌리지 않고 마지막 시작 기록을 쓴다.
+`harness`·`model`·`effort`·`launch`·`startedAt`·`cwd`는 **지금 세대를 띄운 시작 기록 기준**이다. 살아 있는 세션에 `kadan start`를 다시 쳐서(창 다시 열기) 뒤에 붙은 기록의 값이 아니다. 띄운 명령을 모르는 새 세대면 앞 세대의 값을 빌리지 않고 마지막 시작 기록을 쓴다.
 
 `sleeping[]`의 항목: `role`·`session`·`profile`·`parent`·`sleptAt`·`runner`·`model`·`wakeable`·`blockMessage`·`waitingQuestions`.
 
