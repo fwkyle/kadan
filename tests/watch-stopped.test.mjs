@@ -1433,7 +1433,8 @@ test('깨어 있던 시계: 맥은 커널 절대 시계를 ms로 읽고, 출력�
   const read = (stdout, status = 0) => readAwakeMs(() => ({status, stdout}), 'darwin');
   assert.equal(read('24000000\n28766797353332 69344742000000\n'), 2889364250);
   assert.equal(read('1000000000\n5 7000000\n'), 7);
-  for (const bad of ['', undefined, '24000000\n', '0\n1 2\n', '24000000\n1\n']) assert.equal(read(bad), null, String(bad));
+  for (const bad of ['', undefined, '24000000\n', '0\n1 2\n', '24000000\n1\n'])
+    assert.equal(read(bad), null, String(bad));
   assert.equal(read('24000000\n1 2\n', 1), null);
   assert.equal(readAwakeMs(() => { throw new Error('없음'); }, 'darwin'), null);
   assert.ok(readAwakeMs(() => assert.fail('리눅스는 외부 명령을 부르지 않는다'), 'linux') > 0);
