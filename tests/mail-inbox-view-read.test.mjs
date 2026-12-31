@@ -15,6 +15,7 @@ import {ledgerViewPath} from '../src/ledger-view-store.mjs';
 import {withLedgerView} from '../src/ledger-view.mjs';
 import {withMailboxView} from '../src/mail-view.mjs';
 import {composeRoleInstructions} from '../src/role-instructions.mjs';
+import {guardedSend} from '../src/cli.mjs';
 
 const ROLES = ['p-감독', 'p-작업자', 'p-후임', 'p-묶음', 'p-옛', '사람', '비서'];
 const [LEAD, WORKER, HEIR, BATCH, OLD] = ROLES;
@@ -454,4 +455,105 @@ test('우편 하나만 읽은 상태는 전체를 읽어 계산한 상태와 같
   for (const id of Object.values(ids)) assert.ok(readOneMailLedger(home, id), id);
   assert.ok(decided >= Object.keys(ids).length);
   for (const id of ['legacy-1', digestAsked, MISSING]) assert.equal(readOneMailLedger(home, id), null, id);
+});
+
+// ── 창으로 보낸 우편(본문 지문 12자리) ──
+// Why: 보통 우편·답장·발령은 지문이 12자리(cli-basics.mjs digest)인데 64자리만 받아, 읽음 한 번에 우편 이력 전체를 다시 읽었다.
+// 실제 전송 함수(guardedSend)로 보내 원장 줄·본문 파일·발령 짝이 운영과 같은 모양이다. 바닥만 가짜다.
+function paneFixture() {
+  const home = freshHome(), pids = {[LEAD]: 51, [WORKER]: 52, [HEIR]: 53};
+  for (const [role, pid] of Object.entries(pids)) start(home, role, pid, {floor: 'tmux', cmd: 'codex --model test-model'});
+  const floor = {name: 'tmux', alive: () => true, pid: name => pids[name.slice('kadan-'.length)],
+    send: () => ({keyDelivery: 'sent'})};
+  const send = (role, by, message, {taskId, raw, ...mailContext} = {}) => guardedSend({floor, role,
+    session: `kadan-${role}`, message, taskId, raw, mailContext, home, recordedPid: pids[role],
+    env: {KADAN_HOME: home, KADAN_ROLE: by}}).mailId;
+  const done = taskId => appendLedger({kind: 'done', role: WORKER, taskId, result: 'ok', by: LEAD}, home);
+  const ids = {};
+  ids.plain = send(WORKER, LEAD, '보통 우편');
+  ids.raw = send(WORKER, LEAD, '원문 그대로', {raw: true});
+  ids.question = send(WORKER, LEAD, '답 대기 질문', {expectReply: true});
+  ids.toClose = send(WORKER, LEAD, '닫을 질문', {expectReply: true});
+  ids.answered = send(WORKER, LEAD, '답이 온 질문', {expectReply: true});
+  ids.answer = send(LEAD, WORKER, '답', {replyTo: ids.answered, replyFinal: true});
+  ids.task = send(WORKER, LEAD, '발령', {taskId: 'card-a'});
+  ids.askTask = send(WORKER, LEAD, '답도 달라는 발령', {taskId: 'card-b', expectReply: true});
+  ids.doneTask = send(WORKER, LEAD, '끝난 발령', {taskId: 'card-c'}); done('card-c');
+  ids.doneAsk = send(WORKER, LEAD, '끝나서 답이 된 발령', {taskId: 'card-d', expectReply: true}); done('card-d');
+  appendLedger({kind: 'handover', phase: 'transferred', handoverId: 'p1', from: LEAD, to: HEIR, by: LEAD, taskIds: ['card-a']}, home);
+  ids.late = send(HEIR, WORKER, '인계 뒤 답', {replyTo: ids.question});
+  return {home, ids, send};
+}
+const mailRow = (home, mailId) => readLedger(home).find(e => e.kind === 'send' && e.mailId === mailId);
+
+test('창으로 보낸 우편·답장·발령도 읽음·취소·닫기가 우편 이력을 훑지 않고, 답과 붙는 사건이 원장을 직접 읽을 때와 같다', t => {
+  for (const domain of ['mailbox', null]) {
+    const {home, ids} = paneFixture();
+    for (const id of Object.values(ids)) assert.match(mailRow(home, id).digest, /^[a-f0-9]{12}$/);
+    assert.equal(mailRow(home, ids.task).dispatchId, ids.task, '발령 짝이 있는 줄이다');
+    warm(home, domain);
+    const twin = twinOf(home);
+    // [이름, 명령, 역할, 우편 이력 전체를 훑는 횟수]
+    const steps = [
+      ['읽음', ['ack', ids.plain], WORKER, 0], ['다시 읽음', ['ack', ids.plain], WORKER, 0],
+      ['창 전달로 읽은 우편', ['ack', ids.raw], WORKER, 0], ['보낸 쪽의 읽음', ['ack', ids.plain], HEIR, 0],
+      ['답을 청하지 않은 우편 취소', ['cancel', ids.plain], HEIR, 0], ['질문 읽음', ['ack', ids.question], WORKER, 0],
+      ['질문 취소', ['cancel', ids.question], HEIR, 0], ['취소한 질문 닫기', ['resolve', ids.question], WORKER, 0],
+      ['질문 닫기', ['resolve', ids.toClose], WORKER, 0], ['다시 닫기', ['resolve', ids.toClose], WORKER, 0],
+      ['답이 온 질문 취소', ['cancel', ids.answered], HEIR, 0], ['답이 온 질문 닫기', ['resolve', ids.answered], WORKER, 0],
+      ['인계 뒤 새 담당이 답장 읽음', ['ack', ids.answer], HEIR, 0], ['인계 뒤 온 답장 읽음', ['ack', ids.late], HEIR, 0],
+      ['옛 담당의 답장 읽음', ['ack', ids.answer], LEAD, 0],
+      ['발령 읽음', ['ack', ids.task], WORKER, 0], ['답을 청한 발령 읽음', ['ack', ids.askTask], WORKER, 0],
+      ['답을 청한 발령 취소', ['cancel', ids.askTask], HEIR, 0],
+      // 완료 우편이 답한 발령은 원발령을 다시 계산해야 해서 전체를 읽는다.
+      ['끝난 발령 읽음', ['ack', ids.doneTask], WORKER, 1], ['완료가 답한 발령 취소', ['cancel', ids.doneAsk], HEIR, 1],
+    ];
+    for (const [step, args, role, whole] of steps) {
+      const label = `${domain} ${step}`, seen = countReads(t, () => attempt(home, args, role));
+      assert.deepEqual(seen.value, attempt(twin, args, role), label);
+      assert.deepEqual(eventsOf(home), eventsOf(twin), `${label} 원장`);
+      assert.equal(seen.all, whole, label);
+      warm(home, domain);
+    }
+  }
+});
+
+test('12자리 지문이 다른 줄에 우연히 들어 있어도 그 줄은 쓰지 않고, 상태는 전체 읽기와 같다', t => {
+  const {home, ids, send} = paneFixture(), {digest} = mailRow(home, ids.question);
+  // 우편 번호 끝 12자리, 미리보기, 64자리 지문, 묶음 번호가 우연히 겹친 다른 우편과 그 우편의 읽음·답·취소. 같은 지문의 다른 우편도 둔다.
+  const other = `00000000-0000-4000-8000-${digest}`;
+  appendLedger({kind: 'send', role: WORKER, by: HEIR, mailId: other, digest: digest + 'a'.repeat(52), expectReply: true,
+    preview: `지문 ${digest} 확인`, batchId: digest}, home);
+  appendLedger({kind: 'mail-read', role: WORKER, by: WORKER, mailId: other}, home);
+  appendLedger({kind: 'send', role: HEIR, by: WORKER, digest: 'b'.repeat(12), replyTo: other, replyFinal: true}, home);
+  appendLedger({kind: 'mail-cancel', role: WORKER, by: HEIR, mailId: other}, home);
+  appendLedger({kind: 'send', role: WORKER, by: HEIR, digest}, home);
+  const reply = send(HEIR, WORKER, '진짜 답', {replyTo: ids.question});
+  const used = readOneMailLedger(home, ids.question).filter(e => e.kind !== 'handover').map(e => e.mailId);
+  assert.deepEqual(used, [ids.question, ids.late, reply]);
+  const {previousGeneration: _unknown, ...expected} = mailboxLetters(readMailboxLedger(home)).find(e => e.mailId === ids.question);
+  assert.equal(expected.replyStatus, 'waiting');
+  const {previousGeneration: _ignored, ...actual} = mailboxLetters(readOneMailLedger(home, ids.question))
+    .find(e => e.mailId === ids.question);
+  assert.deepEqual(actual, expected);
+  warm(home);
+  const twin = twinOf(home), args = ['cancel', ids.question], seen = countReads(t, () => attempt(home, args, HEIR));
+  assert.equal(seen.all, 0);
+  assert.deepEqual(seen.value, {value: {mailId: ids.question, replyStatus: 'cancelled'}});
+  assert.deepEqual(seen.value, attempt(twin, args, HEIR));
+  assert.deepEqual(eventsOf(home), eventsOf(twin));
+});
+
+test('12자리 지문으로 가리킨 답장과 모르는 모양의 지문은 원장을 직접 읽는다', t => {
+  const {home, ids} = paneFixture(), {digest} = mailRow(home, ids.toClose);
+  appendLedger({kind: 'send', role: HEIR, by: WORKER, digest: 'c'.repeat(12), replyTo: digest, replyFinal: true}, home);
+  assert.equal(readOneMailLedger(home, ids.toClose), null);
+  warm(home);
+  const seen = countReads(t, () => attempt(home, ['cancel', ids.toClose], HEIR));
+  assert.deepEqual({all: seen.all, value: seen.value}, {all: 1, value: {error: '이미 최종 답변이 도착한 우편입니다'}});
+  for (const [shape, value] of Object.entries({'11자리': 'a'.repeat(11), '13자리': 'a'.repeat(13), '63자리': 'a'.repeat(63),
+    '65자리': 'a'.repeat(65), 대문자: 'A'.repeat(12), '16진수 아님': 'g'.repeat(12), 없음: undefined})) {
+    const {mailId} = JSON.parse(appendLedger({kind: 'send', role: WORKER, by: LEAD, digest: value}, home));
+    assert.equal(readOneMailLedger(home, mailId), null, shape);
+  }
 });
