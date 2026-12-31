@@ -236,7 +236,7 @@ test('429 뒤에 AI의 새 응답이 있으면 회복된 화면이다: 재개 �
 const UNSURE={없음:'','가로선':'─'.repeat(40),'도구 실행':'• Ran npm test\n  └ • 통과했습니다.','모르는 도구':'• Fetched 문서 3개.\n  └ 결과',
  '편집':'• Edited src/a.mjs (+1 -0)\n    12 +한 줄.','작업 정리':'• Updated Plan\n  └ □ 시험을 돌린다.','모델 변경':'• Model changed to gpt-6.1-sol high',
  '권한 안내':'• You canceled the request to run npm test.','허용 안내':'• You approved codex to run npm test this time.',
- '직접 실행 안내':'• You ran npm test.','도구 출력 표시(⎿)':'• Fetched 3 files.\n  ⎿  done',
+ '직접 실행 안내':'• You ran npm test.','거절 안내':'• You did not approve codex to run rg TODO .','네트워크 거절 안내':'• You denied codex network access to a.b.','도구 출력 표시(⎿)':'• Fetched 3 files.\n  ⎿  done',
  '응답 뒤 ⓘ 오류':`${REPLY}\n\nⓘ This content can't be shown`,'문장 아닌 영어':'• Investigating the watcher','들여쓴 점':'  • 다시 시도해 끝냈습니다.',
  '처음 보는 표시':'∷ 다시 시도해 끝냈습니다.','Claude 표시':'⏺ 다시 시도해 끝냈습니다.','우편 안내':'[감시sh] 미확인 우편 1건\n• 앞 일을 끝냈습니다.\n원 작업과 별개입니다.',
  '끝을 모르는 안내':'[감시sh] 미확인 우편 1건\n• 앞 일을 끝냈습니다.','응답 뒤 다른 오류':`${REPLY}\n\n■ stream error: insufficient_quota`};

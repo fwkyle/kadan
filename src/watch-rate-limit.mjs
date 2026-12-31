@@ -27,7 +27,7 @@ const last429 = lines => lines.findLastIndex(line => FINAL_429.test(line));
 const CODEX_STATUS = new RegExp('^•\\s+(?:Ran|Running|Explor(?:ed|ing)|Edited|Added|Deleted|Updated|Proposed'
   + '|Call(?:ed|ing)|Search(?:ed|ing)|Open(?:ed|ing)|Brows(?:ed|ing)|View(?:ed|ing)|Generated|Wait(?:ed|ing)|Interacted|Spawned'
   + '|Work(?:ed|ing)|Reconnecting|Context|Model|Fast|Permissions'
-  + '|You\\s+(?:ran|approved|canceled|did\\s+not\\s+approve))\\b', 'u');
+  + '|You\\s+(?:ran|approved|canceled|denied|granted|persisted|did\\s+not\\s+(?:approve|grant)))\\b', 'u');
 const AI_REPLY = /^•\s+(?:\p{Script=Hangul}|\S.*[.!?]\s*$)/u;
 function repliedAfter(lines, index) {
   let replied = false, notice = false;
