@@ -207,7 +207,7 @@ function chatNotice(d,via,by){
  const head=`열린 채팅 결정 유지(${via}): ${d.id.slice(0,8)} · 요청자 ${d.requestedBy} · ${q}`;
  return d.requestedBy===by||isUserActor(by)
   ?`${head} · 답을 받았으면 ${command}`
-  :`${head} · 요청자(${d.requestedBy}) 또는 kyle만 닫을 수 있습니다 — kyle 답을 받았으면 ${d.requestedBy}가 닫습니다: ${command}`;
+  :`${head} · 요청자(${d.requestedBy}), 인계로 넘겨받은 지금 담당 슈퍼감독, kyle만 닫을 수 있습니다 — kyle 답을 받았으면 요청자나 넘겨받은 담당이 닫습니다: ${command}`;
 }
 function chatDecisionsAfter([action='list',key],flags,{home,by},revisionBefore,failure){
  if(skipsChat(action)||!key||flags.help)return;

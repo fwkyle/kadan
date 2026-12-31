@@ -24,9 +24,11 @@ export function detailData(snapshot, url, stamp, m) {
     throw Object.assign(new Error("카드를 찾을 수 없습니다"), {
       status: 404,
     });
+  // 읽지 못해 건너뛴 결정이 있으면 그 사실을 함께 싣는다(없으면 칸도 없다).
+  const base = snapshot.decisionWarning ? { ...stamp, decisionWarning: snapshot.decisionWarning } : stamp;
   if (w)
     return {
-      ...stamp,
+      ...base,
       key,
       kind: "work",
       revision: w.revision,
@@ -75,7 +77,7 @@ export function detailData(snapshot, url, stamp, m) {
   const mail = snapshot.ledger ? snapshot.ledger.workLetters(pseudoWork, m.cards)
     : workLetters(pseudoWork, snapshot.entries || [], m.cards);
   return {
-    ...stamp,
+    ...base,
     key,
     kind: "execution",
     revision: c.revision,

@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {CardStore} from '../src/card-store.mjs';
 import {DecisionStore, decisionSkipWarning} from '../src/decisions.mjs';
+import {appendLedger} from '../src/ledger.mjs';
 import {appendStream} from '../src/storage.mjs';
 import {verifyStorage} from '../src/storage-migration.mjs';
 import {runWatch} from '../src/watch-runner.mjs';
@@ -245,6 +246,33 @@ test('대시보드: 정상 결정을 계속 보이면서 건너뛴 사실을 경
       assert.match(summary.errors.join('\n'), warning);
       assert.doesNotMatch(JSON.stringify(summary), new RegExp(SECRET));
     }
+  } finally { f.server.close(); }
+});
+
+test('현황·칸반·상세: 건너뛴 사실을 decisionWarning으로 싣고, 없으면 칸이 없다(KDN-TODO-725)', async () => {
+  const f = dashboardFixture({count: 3}), root = 'qa-슈퍼감독';
+  const file = path.join(f.home, 'hierarchy.json');
+  fs.writeFileSync(file, JSON.stringify({감독: root, [root]: '@user'}));
+  appendLedger({kind: 'hierarchy-loaded', path: file, by: 'watch', t: new Date().toISOString()}, f.home);
+  await new Promise(resolve => f.server.listen(0, '127.0.0.1', resolve));
+  const routes = ['status', 'status?repo=demo', `status?super=${encodeURIComponent(root)}`, 'kanban', 'kanban?repo=demo',
+    'detail?card=demo/card-1', 'detail?card=work:demo/dashboard'];
+  const read = async route => {
+    const response = await fetch(`http://127.0.0.1:${f.server.address().port}/api/dashboard/${route}`);
+    assert.equal(response.status, 200, route);
+    return response.json();
+  };
+  try {
+    for (const route of routes) assert.equal('decisionWarning' in await read(route), false, route);
+    const row = f.decisions.list().find(d => d.card === 'demo/card-2');
+    appendStream(f.home, STREAM, {...row, revision: 2, status: 'answered', answer: {text: SECRET, source: 'slack'}});
+    for (const route of routes) {
+      const data = await read(route);
+      assert.match(data.decisionWarning, /^결정 기록 1줄을 읽지 못해 건너뜀\(모르는 칸 꼴\)/, route);
+      assert.doesNotMatch(JSON.stringify(data), new RegExp(SECRET), route);
+    }
+    assert.deepEqual([(await read(routes[5])).kind, (await read(routes[6])).kind], ['execution', 'work']);
+    assert.deepEqual(f.delivered, [], '알림·우편을 만들지 않는다');
   } finally { f.server.close(); }
 });
 

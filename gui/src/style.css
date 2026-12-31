@@ -667,6 +667,10 @@ summary .preview, summary .muted { display: block; font-weight: 400; margin-top:
 .radar-count { position: absolute; right: 6px; bottom: 3px; font: 10px ui-monospace, Menlo, monospace; color: rgb(150, 205, 255); }
 @media (prefers-reduced-motion: reduce) { .radar-sweep, .radar-blip { animation: none; } }
 .decision-linked { border: 1px solid #d8ded8; border-radius: 10px; padding: 14px 18px; margin: 12px 0; scroll-margin-top: 12px; background: #f0f6f2; }
+/* 읽지 못해 건너뛴 결정 알림과, 저장소를 고른 화면의 '저장소를 알 수 없는 결정' 링크 한 줄. */
+.decision-skip, .unknown-repo-decisions { margin: 0 0 12px; font-size: 13px; line-height: 1.5; word-break: keep-all; overflow-wrap: break-word; text-wrap: pretty; }
+.decision-skip { padding: 8px 12px; border: 1px solid #e5c98a; border-radius: 8px; background: #fdf6e6; color: #5c4510; }
+.kb-lead + .decision-skip, .kb-lead + .unknown-repo-decisions { margin-top: 12px; }
 /* 감독별 칸반(보기 전용). 한국어 줄바꿈 기준은 이 화면 안에서만 적용한다. */
 .kb-view { word-break: keep-all; overflow-wrap: break-word; }
 .kb-lead h1 { font-size: 22px; margin: 0 0 4px; }

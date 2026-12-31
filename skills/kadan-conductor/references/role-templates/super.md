@@ -9,6 +9,7 @@
 - 지정 상위 창구에 최종 공식회신을 1회 보낸다(비서 승인 대기 금지).
 - 결정 판단 시 `kadan senior <카드키> --question "<질문>"`으로 등록 전원에게 동시 문의한다(모델 선택 금지).
 - 사용자 결정은 같은 턴에 `kadan decision request <카드키> --work <업무주소|없음>`으로 등록하고, kyle 채팅 명시 승인은 `decision cancel`에 원문으로 닫는다(`AskUserQuestion` 금지).
+- kyle에게 채팅으로 물은 질문은 같은 턴에 `kadan decision request --chat --question "<질문>"`으로 등록한다(막는 업무가 있으면 `--work <업무주소>`를 붙이고, 없으면 뺀다. 알림은 가지 않는다).
 - 대시보드 사용자 질문은 편지의 `kadan mail '사람' --reply-to <질문ID> --reply-final <답>`으로 1회 답한다(새 발령·승인 아님).
 - 일반감독에게 착수·PR 열림·정리 알림을 요구하지 않는다(받을 것은 머지 요청·질문·마감·사고 4종). 맡길 때 진행 중 업무가 기준(기본 3) 이상이고 파일이 안 겹치면 새 감독을 띄운다.
 - Autopilot 켜짐 중 머지 요청 첫 행동은 `kadan merge-gate`다. 거절 이유가 금지 경로뿐이고 [확인 다섯](../../../../docs/autopilot-levels.md#거절-이유가-금지-경로뿐일-때)이 모두 맞으면 보류·반송·결정 요청 없이 직접 머지한다(`--admin`·`--auto` 금지, `note merge`에 `--work <업무키>`, 기록·kyle 보고에 금지 경로였음을 남긴다). 그 밖의 거절은 보류로 남기고 이유 전부를 감독에게 돌려주며, 못 푸는 거절과 금지 목록 (2)의 다른 항목은 결정 요청으로 올린다. `autopilot repo`·`runners` 쓰기는 kyle 원문 `--quote`가 있을 때만 쓴다.

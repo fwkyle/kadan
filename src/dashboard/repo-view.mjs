@@ -6,6 +6,14 @@ import { repoOfKey, UNKNOWN_REPO } from "./front.mjs";
 export const repoOfRow = (row) => row.repo || repoOfKey(row.key);
 export const repoOfDecision = (d) => repoOfKey(d.card ?? d.work);
 
+// 특정 저장소를 고른 화면에 알릴 '저장소를 알 수 없는 열린 결정' 건수 칸(업무·카드 없는 채팅 결정 등). 그 저장소 목록에는 끼워 넣지 않는다.
+// 전체 보기·'저장소 모름' 탭(이미 그 결정이 보인다)·0건·결정을 못 읽은 때(null)는 칸을 싣지 않는다. 이미 읽은 목록만 센다.
+export function unknownRepoDecisions(decisions, repo) {
+  if (!repo || repo === UNKNOWN_REPO) return {};
+  const count = (decisions ?? []).filter((d) => d.status === "open" && repoOfDecision(d) === UNKNOWN_REPO).length;
+  return count ? { unknownRepoDecisions: count } : {};
+}
+
 // 사이드 탭 목록: 행(워크·카드, 끝난 것 포함)과 열린 결정 키의 첫 마디 합집합.
 // decisions가 null(결정 기록을 못 읽음)이면 결정·머지 수는 0이 아니라 모름(null)이다.
 // 슈퍼감독 이름은 관계표를 아는 경우에 그 저장소 행을 가진 슈퍼감독만 적고, 모르면 null이다(추측 없음).

@@ -141,6 +141,7 @@ export default function Detail({ card, url, onDraft }: {
         error={resource.error}
         retry={() => void resource.refresh(true)}
       />
+      {data?.decisionWarning && <p className="decision-skip" role="status">{data.decisionWarning}</p>}
       {!data ? (
         <Loading />
       ) : (
