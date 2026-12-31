@@ -75,23 +75,18 @@ function tell(ops, warn, now, fields, message, key) {
   catch { warn('서버 세션 목록 저장 상태 알림 전달 실패'); }
 }
 
-const errorKey = text => 'server-restore-error-' + createHash('sha256').update(text).digest('hex');
-
 function reportRestoreError(error, options, ops, warn, loss) {
   // 오류 원문에는 명령·비밀값이 섞일 수 있다. 알려진 사유와 시스템 코드만 통지한다.
   const reason = error?.restoreReason ?? (error?.code ? `복원 처리 실패 (${error.code})` : '복원 처리 실패');
-  // 사건은 손실(관찰 시각)마다, 알림은 사유마다 한 시간에 한 번이다. 손실이 이어지는 동안 매분 쌓지 않는다.
-  const key = errorKey(reason), recordKey = errorKey(`${reason}\n${loss.observedAt ?? ''}`);
-  let fresh = new Set([key, recordKey]);
-  try { fresh = claimErrors(options.home, [key, recordKey], options.now); }
+  const key = 'server-restore-error-' + createHash('sha256').update(reason).digest('hex');
+  try {
+    ops.record({kind: 'revive', reason: 'server-restore-error', by: 'autostart',
+      t: new Date(options.now ?? Date.now()).toISOString(), result: 'skipped', detail: reason, ...loss});
+  } catch { warn('서버 복원 실패 사유 원장 기록 실패'); }
+  let notify = true;
+  try { notify = claimErrorNotice(options.home, key, options.now); }
   catch { warn('서버 복원 오류 알림 중복 방지 저장 실패'); }
-  if (fresh.has(recordKey)) {
-    try {
-      ops.record({kind: 'revive', reason: 'server-restore-error', by: 'autostart',
-        t: new Date(options.now ?? Date.now()).toISOString(), result: 'skipped', detail: reason, ...loss});
-    } catch { warn('서버 복원 실패 사유 원장 기록 실패'); }
-  }
-  if (fresh.has(key)) {
+  if (notify) {
     try {
       ops.notify(`감독 자동 복원 건너뜀: ${reason}. 수동 확인 필요\n${describeLostSessions(loss)}`, {ring: true, key});
     }
@@ -101,19 +96,17 @@ function reportRestoreError(error, options, ops, warn, loss) {
 
 // 기존 notifyUser의 키 중복 제거는 디코 전송에만 적용된다. OS 알림도 한 시간 한 번으로 제한한다.
 // revive 잠금 안에서 예약하며 한 시간 안의 오류 키만 보존한다. 실패한 알림도 자동 재전송하지 않는다.
-// 반환: 이번에 새로 예약한 키(한 시간 안에 이미 예약했으면 빠진다).
-function claimErrors(home, keys, now) {
+function claimErrorNotice(home, key, now) {
   const file = path.join(home, 'server-restore-errors.json');
   let previous = {};
   try { previous = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* 첫 기록 또는 손상 */ }
   const recent = Object.fromEntries(Object.entries(previous ?? {}).filter(([name, at]) =>
     /^server-restore-error-[a-f0-9]{64}$/.test(name) && Number.isFinite(at) && now - at < 3600_000));
-  const fresh = new Set(keys.filter(key => !Object.hasOwn(recent, key)));
-  if (!fresh.size) return fresh;
-  for (const key of fresh) recent[key] = now;
+  if (Object.hasOwn(recent, key)) return false;
+  recent[key] = now;
   const tmp = `${file}.${process.pid}.tmp`;
   fs.mkdirSync(home, {recursive: true, mode: 0o700});
   fs.writeFileSync(tmp, JSON.stringify(recent) + '\n', {mode: 0o600});
   fs.renameSync(tmp, file);
-  return fresh;
+  return true;
 }

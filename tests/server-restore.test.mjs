@@ -468,19 +468,6 @@ test('present 스냅숏 쓰기 실패: 표시 파일도 못 쓰면 조용히 넘
   assert.equal(warnings.length, 1);
 });
 
-test('복원 준비 오류가 이어지면 사건도 알림처럼 한 시간에 한 번이다. 다른 손실이면 새로 남긴다', () => {
-  const f = fixture();
-  const cycle = now => runServerRestoreCycle({...f.options, now, runBase: () => {},
-    read: () => { throw new Error('database is locked'); }}, f.ops);
-  for (const minute of [0, 1, 2]) cycle(NOW + minute * 60_000);
-  assert.deepEqual(f.calls.records.map(e => [e.result, e.detail]), [['skipped', '복원 원장 조회 실패']]);
-  f.snapshot(NOW + 180_000, ['kadan-test-lead']);
-  cycle(NOW + 240_000);
-  assert.equal(f.calls.records.length, 2, '다른 손실의 직전 세션 목록은 따로 남는다');
-  assert.deepEqual(f.calls.records[1].observedSessions, ['kadan-test-lead']);
-  assert.equal(f.calls.notices.length, 1);
-});
-
 test('손실이 이어지는 같은 관찰은 원장을 읽기 전에 건너뛴다', () => {
   const f = fixture();
   let reads = 0;

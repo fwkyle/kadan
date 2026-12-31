@@ -152,7 +152,6 @@ Why: 사람이 자리를 비운 동안 tmux 서버 전체가 사라져도 직전
   머지 직후 첫 주기에 서버가 없고 스냅숏도 없으면 알림만 한다. 서버가 있으면 첫 스냅숏을 저장한다.
 - 복원 준비·실행의 예외는 기반 결과에 영향을 주지 않는다. `revive(reason=server-restore-error)`에 사유를 남기고
   같은 오류 키는 한 시간에 한 번만 알린다. OS 알림에도 적용하도록 `server-restore-errors.json`에 예약한다.
-  사건도 같은 손실(관찰 시각)·같은 사유면 한 시간에 한 번이다. 손실이 이어지는 동안 매분 쌓지 않는다.
 - 세션 스냅숏 쓰기 실패는 복원 건너뜀이 아니다. 같은 `reason`에 `result: save-failed`로 처음 한 번만 사건·알림을 남기고,
   다시 저장되면 `save-recovered`로 한 번 더 남긴다. 이어지는 중인지는 `server-sessions-save-failed` 표시 파일로 안다.
   표시 파일도 쓰지 못하면 조용히 넘기지 않고 알린다. 정상 주기에는 `server-restore-state.json`을 읽지 않는다.
