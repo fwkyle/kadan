@@ -260,9 +260,12 @@ function checkHierarchyLock({home, systemLedger}) {
   if (!fs.existsSync(home)) return result('na', '데이터 폴더가 없다');
   const hierarchyPath = activeHierarchyPath(systemLedger());
   if (!hierarchyPath) return result('na', '감시기가 읽는 관계표가 아직 없다');
-  // 등록·정리·인계와 같은 실제 경로에서 본다. 깨진 링크·없는 파일은 원래 경로로 둔다(hierarchy-register.mjs hierarchyPathFor).
+  // 등록·정리·인계와 같은 실제 경로에서 본다. 깨진 링크·없는 파일만 원래 경로로 둔다.
+  // 권한 등 다른 오류는 던져 '확인 불가'로 알린다: 실제 폴더를 못 봤는데 정상이라 하거나 다른 파일을 지우라고 하지 않는다.
   let file = hierarchyPath;
-  try { file = fs.realpathSync(hierarchyPath); } catch { /* 원래 경로 */ }
+  try { file = fs.realpathSync(hierarchyPath); } catch (error) {
+    if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw error;
+  }
   const lock = path.join(path.dirname(file), 'hierarchy-register.lock');
   let stat;
   try { stat = fs.lstatSync(lock); } catch (error) {

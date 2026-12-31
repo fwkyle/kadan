@@ -508,6 +508,33 @@ test('관계표가 다른 폴더를 가리키는 링크면 등록·정리·인�
   assert.equal(row().state, 'ok');
 });
 
+// 검수 876d9afe-1.
+test('관계표의 실제 폴더에 접근할 수 없으면 정상이나 삭제 안내가 아니라 확인 불가다', t => {
+  if (process.getuid?.() === 0) return t.skip('root는 권한과 무관하게 읽는다');
+  const w = world();
+  const real = path.join(w.root, 'real'), alias = path.join(w.root, 'alias');
+  fs.mkdirSync(real); fs.mkdirSync(alias);
+  const link = path.join(alias, 'hierarchy.json');
+  fs.writeFileSync(path.join(real, 'table.json'), '{}');
+  fs.writeFileSync(path.join(real, 'hierarchy-register.lock'), '');
+  fs.symlinkSync(path.join(real, 'table.json'), link);
+  appendLedger({kind: 'hierarchy-loaded', by: 'watch', path: link, t: new Date().toISOString()}, w.home);
+  const look = () => {
+    const report = runDoctor(w.deps), row = byId(report, 'hierarchy-lock');
+    return {state: row.state, fix: row.fix, exitCode: report.exitCode, denied: row.reason.includes('EACCES')};
+  };
+  const seen = {};
+  fs.chmodSync(real, 0o000);
+  try {
+    seen['실제 잠금만 있음'] = look();
+    fs.writeFileSync(path.join(alias, 'hierarchy-register.lock'), '');
+    seen['링크 쪽에도 같은 이름 파일이 있음'] = look();
+  } finally { fs.chmodSync(real, 0o700); }
+  const unknown = {state: 'unknown', fix: '', exitCode: 2, denied: true};
+  assert.deepEqual(seen, {'실제 잠금만 있음': unknown, '링크 쪽에도 같은 이름 파일이 있음': unknown});
+  assert.equal(byId(runDoctor(w.deps), 'hierarchy-lock').state, 'warn', '대조군: 접근할 수 있으면 실제 잠금을 본다');
+});
+
 test('--json 꼴: 같은 내용을 id·state·stateLabel·reason·fix로 낸다', () => {
   const json = doctorJson(runDoctor(world({build: false}).deps));
   assert.equal(json.ok, false);
