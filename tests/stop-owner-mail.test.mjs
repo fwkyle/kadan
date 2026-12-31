@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {spawn} from 'node:child_process';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {Mailbox} from '../src/mailbox.mjs';
@@ -67,4 +68,37 @@ test('책임 업무가 기록 상한(20건)에 걸리면 우편이 정확한 건
   const many = count => stop({by: 'other', works: Array.from({length: count}, (_, i) => work(`r/${i}`))});
   assert.match(JSON.stringify(many(19).text()), /열린 업무 19건: /);
   assert.match(JSON.stringify(many(21).text()), /열린 업무 20건 이상: /);
+});
+
+// 첫 stop이 세션을 끈 뒤 기록·우편을 마치기 전에 다른 프로세스의 stop이 들어온다. 둘째는 "세션 없음" 길이라 예전에는 잠금 없이 먼저 적었다.
+test('겹친 두 stop: 세션을 끈 직후 끼어든 두 번째 stop은 첫 기록을 기다렸다가 "이미 꺼짐"으로 끝나고, 기록과 우편은 1건이다', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-owner-mail-race-'));
+  createDatabase(home); writeStorageMarker(home, 'sqlite');
+  appendLedger({kind: 'start', floor: 'tmux', role: 'boss', session: 'kadan-boss', cmd: 'codex', panePid: '100', by: 'top'}, home);
+  const parents = path.join(home, 'parents.json'), ready = path.join(home, 'ready'), out = path.join(home, 'second.json');
+  fs.writeFileSync(parents, JSON.stringify({boss: 'top', top: '@user'}));
+  appendLedger({kind: 'hierarchy-loaded', path: parents, pid: 1, by: 'watch'}, home);
+  const second = path.join(home, 'second.mjs');
+  fs.writeFileSync(second, `import fs from 'node:fs';
+import {stopRole} from ${JSON.stringify(new URL('../src/role-stop.mjs', import.meta.url).href)};
+fs.writeFileSync(${JSON.stringify(ready)}, '');
+const r = stopRole({role: 'boss', session: 'kadan-boss', home: ${JSON.stringify(home)}, recordGone: true, log() {}, warn() {},
+  floor: {name: 'fake', alive: () => false, list: () => [], pid: () => null}, readWorks: () => [{key: 'r/a', owner: 'boss', status: 'open', executions: []}]});
+fs.writeFileSync(${JSON.stringify(out)}, JSON.stringify({ok: r.ok, alreadyRecorded: r.alreadyRecorded, message: r.message}));`);
+  const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  let live = true, child;
+  const first = stopRole({role: 'boss', session: 'kadan-boss', home, recordGone: true, log() {}, warn() {}, readWorks: () => [work('r/a')],
+    lookup: () => ({conversationMissing: 'undetermined'}),
+    floor: {name: 'fake', alive: () => live, list: () => [], pid: () => '100', stop: () => {
+      live = false;
+      child = spawn(process.execPath, [second], {env: {...process.env, KADAN_HOME: home}, stdio: 'inherit'});
+      for (let i = 0; i < 200 && !fs.existsSync(ready); i++) pause(50);
+      for (let i = 0; i < 20 && !fs.existsSync(out); i++) pause(50); // 잠금이 없으면 이 사이에 둘째가 먼저 적는다
+    }}});
+  if (child.exitCode === null) await new Promise(resolve => child.once('exit', resolve));
+  assert.equal(first.ok, true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')), {ok: true, alreadyRecorded: true});
+  const events = readLedger(home);
+  assert.equal(events.filter(e => e.kind === 'stop').length, 1);
+  assert.deepEqual(events.filter(e => e.kind === 'send').map(e => e.role), ['top']);
 });

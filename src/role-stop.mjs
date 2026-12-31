@@ -205,9 +205,17 @@ export function stopRole({ role, session, home, floor = defaultFloor, log = cons
     // 기반 프로세스는 꺼짐 기록을 만들지 않는다: stop 기록이 생기면 `kadan up --auto`가 되살리기를 건너뛴다(잠긴 규칙 3).
     if (!recordGone || infrastructure) return refuse(`세션 없음: ${session}`);
     if (sleep && !sleep.record) return refuse(`세션 없음: ${session}`, "stop-failed");
-    const gone = recordGoneStop({ role, session, home, floor, log, warn, announce, sleep,
+    const record = () => recordGoneStop({ role, session, home, floor, log, warn, announce, sleep,
       serverAbsent: () => floor.name === "tmux" && serverAbsent() === true });
-    release();
+    // 다른 stop이 방금 끄고 아직 기록 전일 수 있다. 같은 복원 잠금에서 그 기록을 기다린 뒤 원장을 읽어야 같은 종료를 두 번 적고 두 번 알리지 않는다.
+    // sleep은 부르는 쪽(commands/sleep.mjs)이 이미 쥐고 있어 다시 잡지 않는다. 기반 프로세스는 위에서 돌아가 revive.lock2와 겹치지 않는다.
+    if (sleep) return record();
+    let gone = null;
+    try { withRecoveryLock(home, session, () => { gone = record(); }); }
+    catch (error) {
+      if (!gone) return refuse(error.message);
+      warn(error.message); // 기록은 끝났고 잠금만 풀지 못했다(아래 끄기와 같다)
+    }
     return gone;
   }
   const entries = readLedger(home);

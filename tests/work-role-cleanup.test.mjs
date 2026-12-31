@@ -8,7 +8,7 @@ import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
-import {closeWorkRoles} from '../src/work-role-cleanup.mjs';
+import {closeWorkRoles, recheckWorkClose} from '../src/work-role-cleanup.mjs';
 import {workCommand} from '../src/work-command.mjs';
 import {startDigest} from '../src/secretary-resume.mjs';
 
@@ -17,7 +17,7 @@ import {startDigest} from '../src/secretary-resume.mjs';
 const IDLE = '\n❯ \n';
 const FUTURE = '2999-01-01T00:00:00Z';
 
-function world({profiles = {}, extraOpenWork = null} = {}) {
+function world({profiles = {}, extraOpenWork = null, panePids = {}} = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-wrc-'));
   createDatabase(home); writeStorageMarker(home, 'sqlite');
   const store = new WorkStore(home), cards = new CardStore(home);
@@ -35,8 +35,9 @@ function world({profiles = {}, extraOpenWork = null} = {}) {
   };
   const pids = {}, alive = {}, stopped = [], screens = {};
   for (const [role, profile] of Object.entries(roles)) {
-    pids[`kadan-${role}`] = '100'; alive[`kadan-${role}`] = true; screens[`kadan-${role}`] = IDLE;
-    const start = {kind: 'start', floor: 'tmux', role, session: `kadan-${role}`, cmd: 'codex --model m', cwd: home, panePid: '100', by: '감독'};
+    const panePid = panePids[role] ?? '100';
+    pids[`kadan-${role}`] = panePid; alive[`kadan-${role}`] = true; screens[`kadan-${role}`] = IDLE;
+    const start = {kind: 'start', floor: 'tmux', role, session: `kadan-${role}`, cmd: 'codex --model m', cwd: home, panePid, by: '감독'};
     if (profile) start.roleProfile = profile;
     appendLedger(start, home);
     link('repo/w', role);
@@ -520,7 +521,7 @@ test('KDN-TODO-462 함께 끄기: 끄려는 세션이 자기 세션이면 끄기
 test('KDN-TODO-462 넘겨받은 쪽도 업무 마감 판정을 처음부터 다시 하고, 걸리면 끄지 않는다', async () => {
   const {runSelfStopTail} = await import('../src/self-stop.mjs');
   const tail = (w, closeWork) => runSelfStopTail({role: '작업A', parentPid: 2 ** 22 + 777, closeWork}, {role: '작업A', session: 'kadan-작업A', home: w.home},
-    {waitMs: 50, floor: w.floor, readTable: () => new Map([[process.pid, {ppid: 1, pgid: 7}], [1, {ppid: 0, pgid: 1}]])});
+    {waitMs: 50, floor: w.floor, recheckWorkClose, readTable: () => new Map([[process.pid, {ppid: 1, pgid: 7}], [1, {ppid: 0, pgid: 1}]])});
   const good = {key: 'repo/w', callerRole: '감독', pid: '100'};
   const a = world(); a.done();
   assert.equal(tail(a, good).ok, true); assert.deepEqual(a.stopped, ['kadan-작업A']);
@@ -531,4 +532,26 @@ test('KDN-TODO-462 넘겨받은 쪽도 업무 마감 판정을 처음부터 다�
   assert.equal(tail(open, good).ok, false, '마감되지 않은 업무'); assert.deepEqual(open.stopped, []);
   const moved = world(); moved.done();
   assert.equal(tail(moved, {...good, pid: '99'}).ok, false, '판정 때와 다른 프로세스'); assert.deepEqual(moved.stopped, []);
+});
+test('KDN-TODO-462 프로세스 목록을 못 읽으면 자기 세션인지 모르므로 아무 역할도 직접 끄지 않고 이유를 적는다', async () => {
+  const {stopRole: realStop} = await import('../src/role-stop.mjs');
+  const w = world(); w.done();
+  const out = run(w, {stopRole: realStop, readTable: () => null});
+  assert.deepEqual([w.stopped, out.closed, out.handedOff], [[], [], undefined]);
+  assert.deepEqual(out.skipped.map(s => s.role).sort(), ['검수B', '작업A']);
+  for (const s of out.skipped) assert.match(s.reason, /프로세스 목록을 읽지 못해/);
+  // 끄지 않는 --keep-roles 미리 보기는 프로세스 목록이 필요 없다.
+  assert.deepEqual(run(w, {keep: true, readTable: () => assert.fail('읽지 않는다')}).wouldClose.sort(), ['검수B', '작업A']);
+});
+test('KDN-TODO-462 여러 역할을 끌 때 자기 세션은 다른 역할을 모두 끈 뒤 맨 마지막에 넘긴다', async () => {
+  const {stopRole: realStop} = await import('../src/role-stop.mjs');
+  const {createSelfStop} = await import('../src/self-stop.mjs');
+  const w = world({panePids: {'검수B': '200'}}); w.done();
+  const order = [], stop = w.floor.stop;
+  w.floor.stop = s => { order.push(`stop:${s}`); stop(s); };
+  const table = new Map([[process.pid, {ppid: 100, pgid: 1}], [100, {ppid: 1, pgid: 1}]]); // 이 명령은 작업A의 세션 안에서 돈다
+  const out = run(w, {stopRole: realStop, readTable: () => table,
+    selfStopFor: body => createSelfStop(w.home, {table, spawnFn: (exe, args) => { order.push(`handoff:${args[2]}`); return {pid: 777, unref() {}}; }}, body)});
+  assert.deepEqual(order, ['stop:kadan-검수B', 'handoff:작업A']);
+  assert.deepEqual([out.closed.map(c => c.role), out.handedOff.map(h => h.role)], [['검수B'], ['작업A']]);
 });

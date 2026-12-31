@@ -34,3 +34,12 @@ test('KDN-TODO-498 프로필 없는 옛 세션: 발령과 같은 추론으로 �
   // 업무 하나만 보는 미리 보기에는 그 업무에 붙지 않은 세션을 싣지 않는다.
   assert.equal(relaunchPreview({home, floor, workKey: 'pin/w'}).unknownProfile, undefined);
 });
+
+test('KDN-TODO-498 프로필을 모르는 세션만 있으면 "다시 띄울 작업자·검수자 없음"이라고 단정하지 않는다', () => {
+  const base = {checked: 0, ok: 0, relaunch: [], fallbackOk: []}, unknownProfile = [{role: 'old', have: 'codex · m'}];
+  const text = preview => relaunchLines(preview).join('\n');
+  assert.match(text({...base, unknownProfile}), /프로필을 알 수 없음 1개/);
+  assert.doesNotMatch(text({...base, unknownProfile}), /작업자·검수자 없음/);
+  assert.match(text(base), /다시 띄울 작업자·검수자 없음\(살아 있는 세션·업무 짝 0개 확인\)/, '모르는 세션이 없으면 지금 그대로');
+  assert.match(text({...base, checked: 2, ok: 2, unknownProfile}), /다시 띄울 작업자·검수자 없음\(살아 있는 세션·업무 짝 2개 확인\)/, '확인한 범위가 있으면 그 수를 적는다');
+});

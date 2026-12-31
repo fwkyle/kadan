@@ -22,6 +22,7 @@ import { withEffectiveOwner, effectiveCardRole } from "./handover-state.mjs";
 import { TARGETS } from "./revive.mjs";
 import { stopRole as defaultStopRole } from "./role-stop.mjs";
 import { createSelfStop } from "./self-stop.mjs";
+import { isInPaneTree, readProcessTable } from "./pane-tree.mjs";
 import { confirmIdleBeforeStop } from "./commands/restart.mjs";
 import { floor as defaultFloor } from "./floor.mjs";
 import { startConversationCertainty } from "./conversation-ref.mjs";
@@ -175,7 +176,7 @@ export function recheckWorkClose({ home, role, session, floor, closeWork }) {
 // 반환: {kept, closed:[{role,session,conversation}], skipped:[{role,reason}], already:[role], wouldClose:[role], lines:[stderr 줄], idleOwner}.
 // 던지지 않는다 — 마감 결과를 바꾸지 않기 위해 모든 실패는 항목의 이유로 남긴다.
 export function closeWorkRoles({ home, work, keep = false, callerRole = "", floor = defaultFloor, stopRole = defaultStopRole, warn = () => {},
-  selfStopFor = body => createSelfStop(home, {}, body) }) {
+  readTable = readProcessTable, selfStopFor = (body, table) => createSelfStop(home, { table }, body) }) {
   const out = { kept: keep, closed: [], skipped: [], already: [], wouldClose: [], lines: [] };
   let roles = [];
   try {
@@ -183,6 +184,10 @@ export function closeWorkRoles({ home, work, keep = false, callerRole = "", floo
     if (entries.some(e => e.broken)) throw new Error("원장 손상: 인계 상태를 읽지 못함");
     roles = [...new Set(assignments(work, cards, entries, taskIdentity(cards.listSummaries())).map(a => a.role))];
   } catch (error) { out.skipped.push({ role: "(전체)", reason: `대상 판정 실패: ${error.message}` }); }
+  // 자기 세션은 맨 마지막에 넘긴다: 넘겨받은 쪽은 이 명령이 끝나기를 5초만 기다린다(kadan sleep의 sleepOrder와 같은 이유).
+  const table = keep || !roles.length ? null : readTable();
+  const isOwn = role => { try { return isInPaneTree(floor.pid(`kadan-${role}`), { table }); } catch { return false; } };
+  if (table) roles = [...roles.filter(role => !isOwn(role)), ...roles.filter(isOwn)];
   for (const role of roles) {
     const session = `kadan-${role}`, input = { home, role, session, work, callerRole, floor };
     let verdict;
@@ -191,12 +196,14 @@ export function closeWorkRoles({ home, work, keep = false, callerRole = "", floo
     if (verdict.already) { out.already.push(role); continue; }
     if (verdict.skip) { out.skipped.push({ role, reason: verdict.skip }); continue; }
     if (keep) { out.wouldClose.push(role); continue; }
+    // 자기 세션인지 모르는 채 끄면 이 명령도 함께 죽어 기록이 안 남을 수 있다.
+    if (!table) { out.skipped.push({ role, reason: "프로세스 목록을 읽지 못해 이 명령이 그 역할의 세션 안에서 도는지 확인할 수 없음" }); continue; }
     // 끄기 직전 확인(F3): 대화 번호 조회가 끝난 뒤 floor.stop 앞에서 최신 원장·화면으로 같은 판정을 다시 하고,
     // 세션이 판정 때와 같은 프로세스인지 본다. 걸리거나 확인이 실패하면 던져서 끄지 않는다(stop 사건도 남기지 않는다).
     const beforeStop = () => confirmClose(input, verdict.pid);
     // 끄려는 세션 안에서 이 명령을 쳤으면(KADAN_ROLE만 다른 이름인 경우) 끄는 순간 이 명령도 죽어 기록이 안 남는다.
     // kadan stop과 같이 분리된 프로세스로 넘긴다. 넘기기 직전에도, 넘겨받은 쪽이 끄기 직전에도 같은 확인을 한다.
-    const own = selfStopFor({ closeWork: { key: work.key, callerRole, pid: verdict.pid } });
+    const own = selfStopFor({ closeWork: { key: work.key, callerRole, pid: verdict.pid } }, table);
     const selfStop = { isSelf: own.isSelf, handoff: payload => { beforeStop(); return own.handoff(payload); } };
     try {
       const result = stopRole({ role, session, home, floor, log: warn, warn, beforeStop, selfStop });

@@ -230,7 +230,10 @@ export function relaunchLines(preview) {
     for (const item of preview.unknownProfile) lines.push(`  ${item.role}(${item.have})`);
   }
   if (!preview.relaunch.length && !preview.fallbackOk.length) {
-    lines.push(`다시 띄울 작업자·검수자 없음(살아 있는 세션·업무 짝 ${preview.checked}개 확인)`);
+    // 확인한 것이 하나도 없고 모르는 세션만 있으면 "없음"이라고 단정하지 않는다.
+    if (preview.checked || !preview.unknownProfile?.length) {
+      lines.push(`다시 띄울 작업자·검수자 없음(살아 있는 세션·업무 짝 ${preview.checked}개 확인)`);
+    }
   } else if (preview.ok) lines.push(`그대로 쓰는 세션·업무 짝 ${preview.ok}개`);
   return lines;
 }

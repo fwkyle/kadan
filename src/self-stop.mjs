@@ -18,7 +18,6 @@ import { fileURLToPath } from "node:url";
 import { floor as defaultFloor } from "./floor.mjs";
 import { stopRole } from "./role-stop.mjs";
 import { ancestorsOf, isInPaneTree, readProcessTable } from "./pane-tree.mjs";
-import { recheckWorkClose } from "./work-role-cleanup.mjs";
 
 export { ancestorsOf, isInPaneTree, readProcessTable };
 
@@ -66,22 +65,30 @@ const parentGone = parentPid => {
   try { process.kill(parentPid, 0); return false; } catch (error) { return error.code !== "EPERM"; }
 };
 
-// 정상 단계 줄뿐인 기록인가. 실행기 경고처럼 우리가 쓰지 않은 글이나 warn·error 줄이 하나라도 있으면 아니다.
+// 이번 한 번의 정상 단계 줄뿐인 기록인가. 실행기 경고처럼 우리가 쓰지 않은 글이나 warn·error 줄이 하나라도 있으면 아니다.
+// 앞쪽 PID가 다시 쓰이면 앞선 기록에 이어 쓴다. 넘기기나 끝(done)이 둘 이상이거나 성공이 아닌 끝이 있으면 앞선 실패일 수 있어 남긴다.
 // 예외: 로티 탭을 정상으로 닫고 지웠다는 안내 두 줄(cli-start-support.mjs closeStartedWindow)은 warn 통로로 나오지만 문제가 아니다.
-const CLEAN_STEPS = new Set(["handoff", "before-stop", "out", "done"]);
+const CLEAN_STEPS = new Set(["handoff", "before-stop"]);
 const TAB_CLOSED = /^(창 닫힘|탭 제거됨): \S+$/;
-const isCleanRow = row => CLEAN_STEPS.has(row?.step) || (row?.step === "warn" && TAB_CLOSED.test(row.text));
+// kadan sleep은 경고와 보류 실패를 결과 줄(out)로 낸다(commands/sleep.mjs describeResult).
+const OUT_PROBLEM = /^(보류하지 못함: |경고\(|상위에게 알리지 않았습니다\()/;
+const isCleanRow = row => row?.step === "warn" ? TAB_CLOSED.test(row.text)
+  : row?.step === "out" ? !OUT_PROBLEM.test(row.text)
+  : row?.step === "done" ? row.ok === true && !row.windowIncomplete
+  : CLEAN_STEPS.has(row?.step);
 function removeCleanLog(logPath) {
   try {
-    const rows = fs.readFileSync(logPath, "utf8").split("\n").filter(line => line.trim());
-    if (rows.every(line => isCleanRow(JSON.parse(line)))) fs.unlinkSync(logPath);
+    const rows = fs.readFileSync(logPath, "utf8").split("\n").filter(line => line.trim()).map(line => JSON.parse(line));
+    const once = step => rows.filter(row => row?.step === step).length <= 1;
+    if (rows.every(isCleanRow) && once("handoff") && once("done")) fs.unlinkSync(logPath);
   } catch { /* 읽거나 해석하지 못하면 남긴다 */ }
 }
 
 // 넘겨받은 프로세스의 본체(`kadan stop <역할> --self-stop-tail <JSON>`). role·session은 명령 인자에서 온 값이고
 // body에서는 parentPid와 closeWork만 읽는다(body.role은 명령의 역할과 같아야 한다). closeWork는 확인을 더할 뿐 빼지 않는다. 어떤 실패도 로그에 남긴다.
+// recheckWorkClose(deps): closeWork가 왔을 때의 확인. commands/stop.mjs가 넣는다(여기서 불러오면 work-role-cleanup.mjs와 서로 물고 돈다). 없으면 끄지 않는다.
 export function runSelfStopTail(body, { role, session, home }, deps = {}) {
-  const { floor = defaultFloor, waitMs = PARENT_WAIT_MS, readTable = readProcessTable, stop = stopRole } = deps;
+  const { floor = defaultFloor, waitMs = PARENT_WAIT_MS, readTable = readProcessTable, stop = stopRole, recheckWorkClose = null } = deps;
   const parentPid = body?.parentPid;
   const logPath = Number.isInteger(parentPid) && parentPid > 1 ? selfStopLogPath(home, session, parentPid) : null;
   const write = line => {
@@ -108,7 +115,10 @@ export function runSelfStopTail(body, { role, session, home }, deps = {}) {
       panePid: Number(panePid) || null, ancestors: ancestorsOf(process.pid, table), inPaneTree,
     });
     if (inPaneTree) throw new Error("분리된 프로세스가 아직 pane 안에 있어 끄지 않았다");
-    if (body.closeWork !== undefined) recheckWorkClose({ home, role, session, floor, closeWork: body.closeWork });
+    if (body.closeWork !== undefined) {
+      if (!recheckWorkClose) throw new Error("업무 마감 확인을 할 수 없어 끄지 않았다");
+      recheckWorkClose({ home, role, session, floor, closeWork: body.closeWork });
+    }
   };
   const text = step => line => write({ step, text: String(line) });
   try {
