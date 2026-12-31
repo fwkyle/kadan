@@ -32,7 +32,7 @@
 | --- | --- |
 | `role` · `session` | 역할 이름, 세션 이름 |
 | `profile` · `parent` | 역할 프로필, 관계표의 직속 상위(모르면 `null`) |
-| `harness` · `model` · `effort` | 시작 때의 실행기·모델·강도(읽지 못하면 `null`) |
+| `harness` · `model` · `effort` | 시작 때의 실행기·모델·강도(읽지 못하면 `null`). 과거 기록에 따옴표가 섞여 남은 실행기 이름은 `kadan status`와 같게 바로잡아 준다(기록은 고치지 않는다) |
 | `pid` · `livePid` · `pidState` | 기록된 pid(없으면 지금 pid), 지금 pid, 둘의 비교(`match`·`mismatch`·`unknown`). 시작 기록이 있는지는 `pid`가 아니라 `pidState`·`startedAt`으로 본다 |
 | `startedAt` · `cwd` | 시작 시각, 시작 폴더 |
 | `rssMb` · `processCount` | 이 세션 아래 메모리·프로세스 수(모르면 `null`) |

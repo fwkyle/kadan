@@ -25,6 +25,7 @@ import {isBusy, sourceAnchor, readSourceTail, retryWhileBusy, RETRY_MS} from './
 import {legacyCorrupt} from './ledger-domains.mjs';
 import {LEDGER_STREAMS} from './dashboard-today.mjs';
 import {launchIdentityOf} from './ai-identity.mjs';
+import {startDisplay} from './cli-family.mjs';
 import {parseHierarchy} from './hierarchy.mjs';
 import {advanceStart, shownStart} from './lifecycle-tail.mjs';
 
@@ -56,7 +57,8 @@ const samePrint = (a, b) => a?.last === b?.last && a?.heads === b?.heads;
 
 function identityOfStart(start) {
   if (!start) return {harness: null, model: null, effort: null};
-  let harness = typeof start.harness === 'string' && start.harness ? start.harness : null;
+  // 과거 기록의 따옴표 섞인 실행기 이름(`codex'`)은 kadan status와 같은 읽기로 바로잡는다. 빈 칸은 아래에서 명령으로 채운다.
+  let harness = typeof start.harness === 'string' && start.harness ? startDisplay(start).harness : null;
   let model = typeof start.model === 'string' && start.model ? start.model : null;
   const effort = typeof start.effort === 'string' && start.effort ? start.effort : null;
   if ((!harness || !model) && typeof start.cmd === 'string' && start.cmd) {
