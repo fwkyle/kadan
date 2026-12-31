@@ -4,7 +4,7 @@ import {ownerGenerations} from './owner-generation.mjs';
 import {buildRallies} from './rallies.mjs';
 import { workEntries, effectiveCardRole, cardHandovers } from './handover-state.mjs';
 import {isEnded} from './status-labels.mjs';
-import {listFactsOf} from './card-list-facts.mjs';
+import {currentRuns,listFactsOf} from './card-list-facts.mjs';
 import {advanceStart,shownStart} from './lifecycle-tail.mjs';
 import {startModel} from './cli-family.mjs';
 
@@ -115,16 +115,21 @@ export function buildCardCenter({cards,entries,tree,runtimeKnown=true,now=Date.n
     const possible=plans.get(identity.taskIdFor(card));
     const board=card.board||(possible?.size===1?[...possible][0]:null);
     const lastEdit=Date.parse(card.at)||0;
-    const lastRun=Math.max(0,...own.map(r=>Date.parse(r.at)||0));
+    // 표시 상태는 지금 담당의 실행으로 정한다. 옛 담당의 결과는 이력(runs)에만 남는다.
+    const current=currentRuns(card,own);
+    const lastRun=Math.max(0,...current.map(r=>Date.parse(r.at)||0));
     let state=card.status;
     // 완료/보류 결정은 과거 발송으로 지우지 않는다. 이후 새 발령은 다시 표시한다.
-    if(own.length&&state!=='superseded'&&(!['done','hold','cancelled','superseded','archived'].includes(state)||lastRun>lastEdit)) {
-      state=own.every(r=>r.state==='done')?'done':own.some(r=>r.state==='failed')?'failed':own.some(r=>r.state==='orphaned')?'orphaned':'unconfirmed';
+    if(current.length&&state!=='superseded'
+      &&(!['done','hold','cancelled','superseded','archived'].includes(state)||lastRun>lastEdit)) {
+      state=current.every(r=>r.state==='done')?'done'
+        :['failed','orphaned'].find(s=>current.some(r=>r.state===s))??'unconfirmed';
     }
     const facts=card.watchHistorySummary??listFactsOf(card).center;
     const transition=facts.transition;
     if(transition&&Date.parse(transition.at)>lastRun&&['ready','draft'].includes(card.status))state=card.status;
-    if(transition&&Date.parse(transition.at)>lastRun&&card.status==='assigned'&&own.every(r=>r.state==='done'))state='assigned';
+    if(transition&&Date.parse(transition.at)>lastRun&&card.status==='assigned'
+      &&current.every(r=>r.state==='done'))state='assigned';
     if(state==='unconfirmed'&&reportedActivity(card,own,{now,alive:true}))state=card.activity;
     const question=facts.question;
     const answer=facts.answer;

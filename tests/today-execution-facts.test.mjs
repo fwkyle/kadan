@@ -163,7 +163,7 @@ test('today 사례 표 5767797f-2 (ii) 배정 상태 그대로 담당만 B로 �
   r.send('01:05', key, A);r.report('02:00', key, A, 'pass');r.done('02:01', key, A);
   r.role('03:00', key, B);
   check(t, '(ii) 담당만 B로', r.observe('03:05', key),
-    {today: ['ok', null, null], label: '검수 판정 미기록', flow: ['ok', null], display: 'done'});
+    {today: ['ok', null, null], label: '검수 판정 미기록', flow: ['ok', null], display: 'assigned'});
 });
 
 test('today 사례 표 30dda702-1가 옛 담당 실패 → B로 재배정 → B 발령 → B pass → B 완료(단계마다)', t => {
@@ -174,18 +174,19 @@ test('today 사례 표 30dda702-1가 옛 담당 실패 → B로 재배정 → B 
     {today: ['failed', null, null], label: '검수 중단', flow: ['failed', null], display: 'failed', stuck: 1});
   r.status('02:00', key, 'done');r.status('03:00', key, 'assigned', B);
   check(t, 'B로 assigned(새 발령 전)', r.observe('03:05', key),
-    {today: [null, null, null], label: '검수 중', flow: ['unreported', null], display: 'failed', stuck: 1});
+    {today: [null, null, null], label: '검수 중', flow: ['unreported', null], display: 'assigned', stuck: 1});
   r.send('03:10', key, B);
   check(t, 'B 발령 뒤', r.observe('03:15', key),
-    {today: [null, null, null], label: '검수 중', flow: ['failed', null], display: 'failed', stuck: 1, differs: DOC});
+    {today: [null, null, null], label: '검수 중', flow: ['failed', null], display: 'unconfirmed', stuck: 1, differs: DOC});
   r.report('03:30', key, B, 'pass');
   check(t, 'B pass 등록 뒤(완료 표시 전)', r.observe('03:35', key),
-    {today: [null, 'pass', '03:30'], label: '검수 중', flow: ['failed', 'pass'], display: 'failed', stuck: 1,
+    {today: [null, 'pass', '03:30'], label: '검수 중', flow: ['failed', 'pass'], display: 'unconfirmed', stuck: 1,
       differs: DOC});
   r.done('03:40', key, B);
   check(t, 'B 완료 뒤', r.observe('03:45', key),
-  // 여기서는 단계 값과 막힌 것 수가 갈린다: 카드 표시 상태(기존 계산)는 옛 담당의 실패를 계속 실패로 본다.
-    {today: ['ok', 'pass', '03:30'], label: '최종 검수 통과', flow: ['failed', 'pass'], display: 'failed', stuck: 1,
+  // 카드 표시 상태와 막힌 것 수도 지금 담당 기준이다(KDN-TODO-516). 운영 흐름의 실행 요약만 옛 담당의 실패를 센다.
+  // 위 단계들의 1건은 실패가 아니라 새 담당의 발령 기록이 없거나(발령 전) 세션을 확인할 수 없어서다(발령 뒤).
+    {today: ['ok', 'pass', '03:30'], label: '최종 검수 통과', flow: ['failed', 'pass'], display: 'done', stuck: 0,
       differs: DOC});
 });
 
@@ -194,10 +195,10 @@ test('today 사례 표 30dda702-1나 A 발령 → hold → B로 재배정 → A�
   const key = r.execution('01:00', 'exec-review', 'review', A);
   r.send('01:05', key, A);r.status('02:00', key, 'hold');r.status('03:00', key, 'assigned', B);
   check(t, '재배정 직후(A 완료 전)', r.observe('03:05', key),
-    {today: [null, null, null], label: '검수 중', flow: ['unreported', null], display: 'unconfirmed'});
+    {today: [null, null, null], label: '검수 중', flow: ['unreported', null], display: 'assigned'});
   r.done('03:20', key, A);
   check(t, 'A의 늦은 ok 뒤', r.observe('03:25', key),
-    {today: ['ok', null, null], label: '검수 판정 미기록', flow: ['ok', null], display: 'done'});
+    {today: ['ok', null, null], label: '검수 판정 미기록', flow: ['ok', null], display: 'assigned'});
 });
 
 test('today 사례 표 c5a05c54-1 원장 인계 A→B 뒤 인계받은 담당이 pass·DONE: ok/pass·최종 검수 통과(기준 줄)', t => {
@@ -273,10 +274,10 @@ test('today 사례 표 b0aed4b3-1 새 발령 뒤에 늦게 저장된 옛 담당�
   r.send('01:05', key, A);r.status('02:00', key, 'done');r.status('03:00', key, 'assigned', B);
   r.send('03:10', key, B);r.done('03:20', key, A, 'failed');
   check(t, 'B 발령 뒤 A의 늦은 failed', r.observe('03:25', key),
-    {today: [null, null, null], label: '검수 중', flow: ['failed', null], display: 'failed', differs: DOC});
+    {today: [null, null, null], label: '검수 중', flow: ['failed', null], display: 'unconfirmed', differs: DOC});
   r.report('03:30', key, B, 'pass');r.done('03:40', key, B);
   check(t, 'B pass 등록 → B DONE', r.observe('03:45', key),
-    {today: ['ok', 'pass', '03:30'], label: '최종 검수 통과', flow: ['failed', 'pass'], display: 'failed', differs: DOC});
+    {today: ['ok', 'pass', '03:30'], label: '최종 검수 통과', flow: ['failed', 'pass'], display: 'done', differs: DOC});
 });
 
 test('today 사례 표 b0aed4b3-1 대조: 새로 발령받은 B가 스스로 실패하면 검수 중단이다', t => {
@@ -368,7 +369,7 @@ const REASSIGNED = [['changes', KEPT], ['pass', LOST]];
 for (const [name, act] of Object.entries(reassigned)) for (const [outcome, expected] of REASSIGNED) {
   test(`12-25 F14 재배정 ${name} | ${outcome}`, t => {
     const {r, key} = reviewed(t, A, outcome);act(r, key);
-    check(t, name, r.observe('02:35', key), expected);
+    check(t, name, r.observe('02:35', key), {...expected, display: 'assigned'});
   });
 }
 for (const [name, act] of Object.entries(lost)) {
@@ -401,12 +402,12 @@ for (const phase of ['preparing', 'prepared', 'accepted', 'routes-pending', 'abo
     r.handover('02:10', key, A, B, phase);r.done('02:20', key, A);r.note('02:30', key);
     check(t, '선임 그대로', r.observe('02:35', key), KEPT);
     r.role('02:40', key, B);
-    check(t, '후임 이름으로 변경', r.observe('02:45', key), KEPT);
+    check(t, '후임 이름으로 변경', r.observe('02:45', key), {...KEPT, display: 'assigned'});
   });
   test(`12-25 F14 (i) 미확정·중단 인계(${phase}) 뒤 후임 이름으로 바꾸면 pass는 낡는다`, t => {
     const {r, key} = reviewed(t, A, 'pass');
     r.handover('02:10', key, A, B, phase);r.done('02:20', key, A);r.role('02:40', key, B);
-    check(t, '후임 이름으로 변경', r.observe('02:45', key), LOST);
+    check(t, '후임 이름으로 변경', r.observe('02:45', key), {...LOST, display: 'assigned'});
   });
 }
 

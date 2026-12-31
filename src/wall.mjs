@@ -3,7 +3,11 @@ import {mailboxLetters} from './mailbox.mjs';
 import {filterMail,mailStatus,mailViews,replyStates} from './dashboard-inbox.mjs';
 import {storageSnapshot} from './storage.mjs';
 import {storageObservation} from './storage-observation.mjs';
-import {sendDashboardData} from './dashboard-api.mjs';
+import {isDashboardRoute,sendDashboardData} from './dashboard-api.mjs';
+import {assertSuperName} from './dashboard/status.mjs';
+import {dashFact} from './dashboard-state-store.mjs';
+import {activeHierarchyPath,readHierarchyAt} from './hierarchy-register.mjs';
+import {superProfiles} from './super-role.mjs';
 import {createResponseCache} from './response-cache.mjs';
 import {sendVersionedJson} from './versioned-response.mjs';
 import {createDashboardPresetsReader} from './dashboard-presets-reader.mjs';
@@ -17,7 +21,7 @@ import {DecisionStore,decisionSkipWarning} from './decisions.mjs';
 import {createRunnerSettingsHistory} from './runner-settings-history.mjs';
 import {loadRemoteConfig, createRemoteGate, judgeRequest, sameOrigin, decisionToken, remoteOriginOk, remoteAudit} from './remote-access.mjs';
 import {centerSummary} from './center-summary.mjs';
-import { renderCenterWall, createCenterHandler, prepareCenterWall } from "./center-wall.mjs";
+import { renderCenterWall, createCenterHandler, prepareCenterWall, CENTER_POSTS } from "./center-wall.mjs";
 import fs from "node:fs";
 import {randomBytes} from "node:crypto";
 import { dutyHead, renderRound } from "./cli.mjs";
@@ -470,6 +474,26 @@ const DECISION_ROUTES=new Set(['status','decisions','summary','detail','kanban']
 const NO_SNAPSHOT_ROUTES=new Set(['runners','create','decisions']);
 // 공유 수집으로 답하지 않는 GET. 이 조회들은 12초 뒤 미리 수집을 걸지 않는다(걸어도 다음 요청이 쓰지 않는 수집이다).
 const NO_SNAPSHOT_GETS=new Set(['/runners/compare','/runners/compare-report','/api/autopilot/repos','/api/operations-flow','/api/operations-flow/mail']);
+// 여기까지 온 요청이 처리하는 곳이 없는 주소인가. /api/ 밖의 주소는 화면 빌드를 서빙하는 서버(gui)에서만 가른다:
+// 옛 화면 서버는 어느 주소에나 화면을 그린다. POST로만 쓰는 주소를 GET으로 연 것도 처리하는 곳이 없다.
+function unknownAddress(method,pathname,gui){
+  if(NO_SNAPSHOT_GETS.has(pathname)||method==='POST'&&CENTER_POSTS.has(pathname))return false;
+  if(pathname.startsWith('/api/dashboard/'))return !isDashboardRoute(pathname.slice('/api/dashboard/'.length));
+  if(pathname.startsWith('/api/'))return pathname!=='/api/cards';
+  return gui&&pathname!=='/';
+}
+// ?super= 이름이 틀렸으면 수집 전에 400을 던진다. 원장이 손상돼 확실히 모르면 던지지 않고 지금처럼 수집한 뒤 답한다.
+// 데이터가 10배면? 상태표에서 관계표 경로 한 건과 역할별 프로필만 읽는다(역할 수에 비례, 상주 없음).
+function checkSuperName(home,name){
+  let facts;
+  try{
+    facts=dashFact(home,view=>({path:view.lastHierarchyPath(),profiles:view.roleProfiles()}),entries=>{
+      if(entries.some(e=>e?.broken))throw new Error('원장 손상');
+      return {path:activeHierarchyPath(entries),profiles:superProfiles(entries)};
+    });
+  }catch{return;}
+  assertSuperName(name,readHierarchyAt(facts.path),facts.profiles);
+}
 export function needsDecisions(url){
   if(url.pathname.startsWith('/api/dashboard/'))return DECISION_ROUTES.has(url.pathname.slice('/api/dashboard/'.length));
   return !url.pathname.startsWith('/api/')&&url.searchParams.get('legacy')!=='1';
@@ -658,13 +682,21 @@ export function createWallServer(loadSnapshot, {home,notify,cacheSec=10,now=Date
       }
     }
     if(gui&&url.searchParams.get('legacy')!=='1'&&serveDashboard(request,response,url,{root:guiRoot}))return;
-    // 화면 빌드를 서빙하는 서버에서 파일 이름 꼴(끝이 .확장자)인 없는 주소 — 브라우저가 스스로 찾는 /favicon.ico·/apple-touch-icon.png·
-    // /robots.txt 따위 — 는 수집도 옛 화면 그리기도 하지 않고 404로 끝낸다. 2026-11-20 실측(운영): 크롬은 아이콘 링크가 없는 화면을
-    // 열 때마다 /favicon.ico를 요청했고, 그 한 번이 전체 수집 + 17MB 옛 화면 그리기로 6.6~24.7초 동안 다른 요청(session·runners)을 모두 세웠다.
-    // 확장자가 없는 주소는 지금처럼 옛 화면으로 간다(원격 캐시 구분 시험이 그 길을 쓴다).
-    if(gui&&['GET','HEAD'].includes(request.method)&&url.searchParams.get('legacy')!=='1'&&!url.pathname.startsWith('/api/')&&/\.[A-Za-z0-9]+$/.test(url.pathname)){
-      response.writeHead(404,{'content-type':'text/plain; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});
-      response.end('없는 주소');return;
+    // 없는 주소는 수집도 옛 화면 그리기도 하지 않고 404로 끝낸다(미리 수집 예약·캐시 비우기보다 앞이다). 2026-11-20 실측(운영): 크롬은
+    // 아이콘 링크가 없는 화면을 열 때마다 /favicon.ico를 요청했고, 그 한 번이 전체 수집 + 17MB 옛 화면 그리기로 6.6~24.7초 동안
+    // 다른 요청(session·runners)을 모두 세웠다.
+    if(unknownAddress(request.method,url.pathname,gui)){
+      const api=url.pathname.startsWith('/api/');
+      response.writeHead(404,{'content-type':api?'application/json; charset=utf-8':'text/plain; charset=utf-8',
+        'cache-control':'no-store','x-content-type-options':'nosniff'});
+      response.end(api?JSON.stringify({error:'없는 주소'}):'없는 주소');return;
+    }
+    if(url.pathname==='/api/dashboard/status'&&url.searchParams.get('super')){
+      try{checkSuperName(home,url.searchParams.get('super'));}
+      catch(error){
+        response.writeHead(error.status||503,{'content-type':'text/plain; charset=utf-8','cache-control':'no-store'});
+        response.end('저장소 확인 불가: '+error.message);return;
+      }
     }
     const separateRead = url.pathname === '/api/dashboard/ledger' ? loadLedger
       : ['/api/dashboard/mail', '/api/dashboard/mail-body'].includes(url.pathname) ? loadMail : null;

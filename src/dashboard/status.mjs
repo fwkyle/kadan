@@ -23,7 +23,7 @@ import { lastRuns } from "./summary.mjs";
 import { effectiveWorkOwner, withEffectiveOwner } from "../handover-state.mjs";
 import { previousGenerationExecutions, previousGenerationWorks } from "../watch-scope.mjs";
 import { isDescendant } from "../hierarchy.mjs";
-import { superProfiles } from "../super-role.mjs";
+import { isSuperRole, superProfiles } from "../super-role.mjs";
 import { heldRoles } from "../hierarchy-prune.mjs";
 import { taskIdentity } from "../task-identity.mjs";
 import { nextTimeBoundary } from "../wall-snapshot-cache.mjs";
@@ -110,11 +110,23 @@ function heldReasons(snapshot, ledger, roles, allAlerts) {
 // '슈퍼감독에게 묻기'의 받는 사람(유닛 → 받는 사람). 질문을 실제로 보내는 /ask와 같은 함수(center-wall.mjs askRecipient)·같은 프로필
 // 기준으로 서버가 정하고, 화면은 이 값을 그대로 쓴다 — 화면이 관계표 위치로 따로 계산하자 실제 받는 사람과 다른 세션을 보고
 // 막거나 열었다(검수 exec-61aef215 발견 1). 받는 사람의 생존은 화면이 같은 응답의 live로 본다. 관계표를 모르면 null(/ask도 거부한다).
-// 비용: 역할마다 상위 사슬을 한 번 오른다(최대 64단). 원장을 읽지 않는다.
+// 비용: 역할마다 상위 사슬을 한 번 오른다(최대 64단). 원장을 읽지 않는다. 관계표는 한 번만 Map으로 바꿔 모든 역할이 같이 쓴다
+// (역할마다 바꾸면 역할 수의 제곱이 든다. 데이터가 10배면? 역할 수에 비례).
 function askRecipients(hierarchy, profiles, roles) {
   if (!hierarchy) return null;
-  try { return Object.fromEntries([...roles].sort((a, b) => a.localeCompare(b, "ko")).map((role) => [role, askRecipient(role, hierarchy, profiles)])); }
-  catch { return null; }
+  try {
+    const parents = new Map(Object.entries(hierarchy));
+    return Object.fromEntries([...roles].sort((a, b) => a.localeCompare(b, "ko"))
+      .map((role) => [role, askRecipient(role, parents, profiles)]));
+  } catch { return null; }
+}
+
+// ?super= 이름 확인. 서버(wall.mjs)는 수집하기 전에, statusData는 수집한 자료로 같은 함수를 부른다(문구가 갈리지 않게).
+export function assertSuperName(name, hierarchy, profiles) {
+  const refuse = (message) => { throw Object.assign(new Error(message), { status: 400 }); };
+  if (!hierarchy) refuse("관계표를 읽지 못해 슈퍼감독별로 거를 수 없습니다");
+  if (!Object.hasOwn(hierarchy, name) || !isSuperRole(name, hierarchy, profiles))
+    refuse(`슈퍼감독(--profile super)으로 시작한 역할이 아님: ${name}`);
 }
 
 export function statusData(snapshot, url, stamp, m) {
@@ -169,10 +181,9 @@ export function statusData(snapshot, url, stamp, m) {
   const previousItems = previousGenerationItems(snapshot, m);
   const superFilter = url.searchParams.get("super");
   if (superFilter) {
-    if (!supervisors) throw Object.assign(new Error("관계표를 읽지 못해 슈퍼감독별로 거를 수 없습니다"), { status: 400 });
+    assertSuperName(superFilter, supervisors && m.hierarchy, profiles);
     const parents = new Map(Object.entries(m.hierarchy));
     const item = supervisors.items.find((s) => s.super === superFilter);
-    if (!item) throw Object.assign(new Error(`슈퍼감독(--profile super)으로 시작한 역할이 아님: ${superFilter}`), { status: 400 });
     // 요약 목록의 행은 가장 가까운 슈퍼 조상에 한 번만 묶지만, ?super=는 X 자신과 X 아래 전부(하위 슈퍼감독의 몫 포함)를 돌려준다.
     const mine = (role) => isDescendant(role, superFilter, parents);
     const myAlerts = asReceived((heldAlerts?.items ?? []).filter((a) => mine(a.recipient)));

@@ -150,6 +150,17 @@ export function listFactsOf(card) {
   return facts;
 }
 
+// 카드의 지금 상태를 정하는 실행: 지금 담당의 실행이다. 재배정 전 담당의 결과는 이력(runs)에만 남는다(TODO:KDN-TODO-516).
+// 인계받은 실행은 이미 후임 이름으로 바뀌어 있다(handover-state.mjs workEntries). 다른 역할의 실행은 마지막 담당·상태 변경(changedAt)보다
+// 먼저 발령됐을 때만 옛 담당의 것이다. 그 뒤에 나간 발령을 빼면 새 발령이 앞 결과에 가려진다. 담당이 없거나 변경 이력을 모르면 모두 센다.
+// 취소로 저장한 카드도 모두 센다: 머지 판정(merge-check.mjs reviewRoster)이 '취소'로 보이는 검수를 명단에서 빼므로, 여기서 좁히면
+// 늦게 온 판정이 관문에서 사라진다.
+export function currentRuns(card, runs = card.runs ?? []) {
+  if (!card.role || card.status === 'cancelled') return runs;
+  const {changedAt} = card.watchHistorySummary ?? listFactsOf(card).center;
+  return runs.filter(r => r.role === card.role || changedAt === null || parse(r.sentAt) > changedAt);
+}
+
 // 진행 보고 조회(임의 since): 카드의 현재 역할 R 기준으로 기존 history 필터와 같은 결과만 돌려준다.
 export function progressQuery(facts, role, since) {
   const owned = [facts.authored.get(`${role}\u0000`), facts.authored.get(`${role}\u0000${role}`)].filter(Boolean);
