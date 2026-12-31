@@ -202,8 +202,8 @@ test("main 동치: 4176552의 모델 읽기가 값을 내는 입력은 새 함�
   assert.equal(describeStartCmd(`LC_ALL=C 'claude' '--model' 'm'`).harness, "claude");
 });
 
-// 수정 3(세 번째 검수 exec-182e4440): 새 읽기(따옴표 친 낱말)는 카단이 만든 비서 명령 꼴에만 쓴다 — 따옴표 밖 낱말이
-// 하나라도 있으면 결과가 main(4176552)과 같다. 카단이 만든 꼴은 serializeWords(낱말마다 통째로 따옴표) + withInlineScreen이
+// 수정 3(세 번째 검수 exec-182e4440): main(4176552)이 값을 내는 입력은 그 값이고, 프롬프트 따옴표 안의 `--model`은 옵션이 아니다.
+// KDN-TODO-287부터는 main이 못 읽던 따옴표 친 옵션(`'--model' 'x'`)을 등록 실행기의 옵션 자리에서만 낱말 단위로 읽는다. 카단이 만든 꼴은 serializeWords(낱말마다 통째로 따옴표) + withInlineScreen이
 // 끝에 따옴표 없이 붙이는 `--no-alt-screen`이다(secretary-resume.mjs·commands/start.mjs가 같은 순서로 만든다).
 const MAIN_MODEL = text => text.match(/--model[=\s]+["']*([^\s"']+)["']*/)?.[1];
 const MAIN_HARNESS = cmd => {
@@ -213,15 +213,15 @@ const MAIN_HARNESS = cmd => {
   return tokens[index]?.split("/").pop();
 };
 
-test("세 번째 검수 반례: 프롬프트 따옴표 안의 '--model'은 옵션이 아니다 — main과 같은 빈 칸", () => {
-  for (const cmd of [
-    `codex "please say '--model' aloud" '--model' 'fixture-old'`,
-    `codex '--model' 'fixture-old' "please say '--model' aloud"`,
-    `codex "please say '--model' aloud"`,
+test("세 번째 검수 반례: 프롬프트 따옴표 안의 '--model'은 옵션이 아니다 — 진짜 옵션 자리의 값만 읽는다", () => {
+  for (const [cmd, model] of [
+    [`codex "please say '--model' aloud" '--model' 'fixture-old'`, "fixture-old"],
+    [`codex '--model' 'fixture-old' "please say '--model' aloud"`, "fixture-old"],
+    [`codex "please say '--model' aloud"`, undefined],
   ]) {
     const described = describeStartCmd(cmd);
-    assert.equal(described.model, MAIN_MODEL(cmd), cmd);
-    assert.equal(described.model, undefined, cmd);
+    assert.equal(MAIN_MODEL(cmd), undefined, cmd);
+    assert.equal(described.model, model, cmd);
     assert.equal(described.harness, "codex", cmd);
   }
 });
@@ -241,7 +241,16 @@ test("실제 카단 비서 명령 꼴(복원·첫 시작, 끝의 --no-alt-screen
   }
 });
 
-test("main 동치 불변식: 따옴표 밖 낱말이 있으면 모델·실행기가 main(4176552)과 완전히 같다 — 지난 세 검수 반례 전부", () => {
+// main이 못 읽던 꼴만 달라진다(KDN-TODO-287·059): 실행기에 남던 따옴표를 벗기고, 비어 있던 모델을 옵션 자리에서 읽는다.
+const BEYOND_MAIN = {
+  [`codex "please say '--model' aloud" '--model' 'fixture-old'`]: ["codex", "fixture-old"],
+  [`codex '--model' 'fixture-old' "please say '--model' aloud"`]: ["codex", "fixture-old"],
+  [`codex '--model' 'gpt-x'`]: ["codex", "gpt-x"],
+  [`'codex' '--model' 'gpt-x' -c k=v`]: ["codex", "gpt-x"],
+  [`'codex' 'say' '--model' 'x' extra`]: ["codex", "x"],
+  [`LC_ALL=C 'codex' '--model' 'gpt-x' plain`]: ["codex", "gpt-x"],
+};
+test("main 동치 불변식: main(4176552)이 읽던 모델·실행기는 그대로다 — 지난 세 검수 반례 전부", () => {
   const inputs = [
     "codex", "claude", 'codex -p lite --model gpt-6-astra -c model_reasoning_effort="medium"', "codex --model=gpt-6-sol",
     "LC_ALL=C /opt/homebrew/bin/claude --model claude-fable-5-1", "omo --model openai-codex/gpt-6-astra --thinking high",
@@ -258,12 +267,17 @@ test("main 동치 불변식: 따옴표 밖 낱말이 있으면 모델·실행기
   ];
   for (const cmd of inputs) {
     const described = describeStartCmd(cmd);
+    if (Object.hasOwn(BEYOND_MAIN, cmd)) {
+      assert.equal(MAIN_MODEL(cmd.trim()), undefined, `main이 읽던 모델은 바꾸지 않는다: ${cmd}`);
+      assert.deepEqual([described.harness, described.model], BEYOND_MAIN[cmd], cmd);
+      continue;
+    }
     assert.equal(described.model, MAIN_MODEL(cmd.trim()), `model: ${cmd}`);
     assert.equal(described.harness, MAIN_HARNESS(cmd), `harness: ${cmd}`);
   }
 });
 
-// -m(짧은 옵션)으로 띄운 역할도 원장 model 칸을 채운다. `--model`이 한 글자라도 있는 명령은 위 main 동치 규칙 그대로다.
+// -m(짧은 옵션)으로 띄운 역할도 원장 model 칸을 채운다. main이 `--model`에서 값을 읽던 명령은 위 main 동치 규칙 그대로다.
 test("-m으로 띄운 명령은 모델 칸을 채우고, --model이 섞인 명령의 읽기는 그대로다", () => {
   const table = [
     ["codex -m gpt-6-sol", "gpt-6-sol", "codex"],
@@ -276,8 +290,9 @@ test("-m으로 띄운 명령은 모델 칸을 채우고, --model이 섞인 명�
     ["python3 -m http.server", undefined, "python3"], // 등록 실행기가 아니면 -m은 모델이 아니다
     ["codex -m gpt-6-sol; rm x", undefined, "codex"],
     [`codex -m a "--model b"`, "b", "codex"],
-    [`codex '--model' 'gpt-x'`, undefined, "codex"],
-    [`codex "please say '--model' aloud" '--model' 'fixture-old'`, undefined, "codex"],
+    [`codex '--model' 'gpt-x'`, "gpt-x", "codex"],
+    [`codex "please say '--model' aloud" '--model' 'fixture-old'`, "fixture-old", "codex"],
+    [`codex "please say '--model' aloud" -m gpt-6-sol`, "gpt-6-sol", "codex"],
   ];
   for (const [cmd, model, harness] of table) {
     const described = describeStartCmd(cmd);

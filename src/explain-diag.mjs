@@ -22,12 +22,18 @@ export const ATTEMPT_RESULTS = ['ok', 'timeout', 'output-limit', 'call-failed', 
   'field-rule:title', 'field-rule:workstream', 'field-rule:stage', 'field-rule:goal', 'field-rule:summary',
   'field-rule:next', 'field-rule:blocker', 'field-rule:required'];
 
+// template-error 시도의 cause 칸에 쓸 수 있는 값. 모르는 오류면 칸을 만들지 않는다.
+export const TEMPLATE_CAUSES = ['empty-effort', 'exec-template-missing', 'exec-value-missing', 'prompt-token-invalid', 'spawn-error'];
+
 // 입력 값이 목록에 있으면 '목록 쪽의 같은 리터럴'을 돌려준다. 입력 값 자체는 쓰지 않는다.
 // 문자열이 아닌 값은 문자열로 바꾸지 않고(===만 쓴다) 목록 비교에서 떨어진다.
 export const pick = (list, value) => list.find(item => item === value);
 // 예외 객체의 code는 한 번만 읽는다. 읽다가 예외가 나면 코드 없이 undefined.
 export function errnoOf(error) {
   try { return pick(ERRNO_CODES, error?.code); } catch { return undefined; }
+}
+export function templateCauseOf(error) {
+  try { return pick(TEMPLATE_CAUSES, error?.code); } catch { return undefined; }
 }
 export const MAX_KEYS = 16;
 const MAX_DEPTH = 2;

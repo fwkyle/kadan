@@ -1,7 +1,7 @@
 // 역할 이름·모델 계열 표시와 계열 충돌 경고 (HW-3-impl: cli.mjs에서 옮김)
 import { resolveLedgerBy } from "./ledger.mjs";
 import { boardFromRole } from "./board.mjs";
-import { launchIdentityOf } from "./ai-identity.mjs";
+import { launchIdentityOf, shownHarnessOf } from "./ai-identity.mjs";
 import { advanceStart, isLifecycle, shownStart } from "./lifecycle-tail.mjs";
 
 export function dutyHead(role) {
@@ -28,23 +28,22 @@ export function modelFamily(model) {
   return "모름";
 }
 
-// 짧은 옵션(-m)으로 준 모델. `--model`이 한 글자라도 있는 명령은 읽지 않는다 — 그 읽기는 describeStartCmd의 규칙 그대로 둔다.
-// 새 기록을 쓰는 describeStartCmd와 옛 기록을 보이는 startModel이 같은 답을 내게 여기 하나만 둔다.
-export function shortOptionModel(cmd) {
-  return typeof cmd === "string" && !cmd.includes("--model") ? launchIdentityOf(cmd).model : undefined;
+// 등록 실행기의 옵션 자리(-m·--model)에서 읽은 모델. 낱말 단위라 따옴표 친 옵션(`'--model' 'x'`)도 읽고, 프롬프트 따옴표 안의
+// `--model`은 옵션으로 보지 않는다. 새 기록을 쓰는 describeStartCmd와 옛 기록을 보이는 startModel이 같은 답을 내게 여기 하나만 둔다.
+export function modelFromCommand(cmd) {
+  return launchIdentityOf(cmd).model;
 }
 
-// start 기록의 모델. 모델 칸이 비었으면 -m으로 띄운 옛 기록인지 명령에서 본다. 모르면 undefined다.
+// start 기록의 모델. 모델 칸이 빈 옛 기록은 명령에서 본다. 모르면 undefined다.
 export function startModel(start) {
   const recorded = typeof start?.model === "string" ? start.model.trim() : "";
-  return recorded || shortOptionModel(start?.cmd);
+  return recorded || modelFromCommand(start?.cmd);
 }
 
+// 실행기는 칸이 있을 때 명령에서 다시 읽는다: 과거 기록에는 `codex'`처럼 따옴표가 남은 이름이 있다(원장은 고치지 않는다).
 export function startDisplay(start) {
-  const harness =
-    typeof start?.harness === "string" && start.harness.trim()
-      ? start.harness.trim()
-      : "모름";
+  const recorded = typeof start?.harness === "string" ? start.harness.trim() : "";
+  const harness = (recorded && shownHarnessOf(start.cmd)) || recorded || "모름";
   const model = startModel(start) ?? "모름";
   return {
     harness,

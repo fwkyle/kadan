@@ -10,6 +10,7 @@ import {ownerGenerations, isPreviousOwner} from '../src/owner-generation.mjs';
 import {createMailGenerations} from '../src/mail-generation.mjs';
 import {collectRoles} from '../src/watch-roles.mjs';
 import {TABLE, settingsWith} from './helpers/runner-table.mjs';
+import {chmodDenies} from './helpers/chmod-denied.mjs';
 import {writeClaudeSettings} from '../src/stop-hook-settings.mjs';
 
 const ID = '0197aaaa-1111-4222-8333-444455556666';
@@ -910,4 +911,16 @@ test('백그라운드 표시: 폭 24~100칸 어디서 접혀도 읽고, 그 아�
     }
   }
   assert.deepEqual([missed, stale], [[], []]);
+});
+
+test('TODO-047: 대화 폴더를 읽을 권한이 없으면 끄지 않고, 아직 저장 안 됨이 아니라 확인할 수 없다고 거절한다', t => {
+  const f = fixture({files: claudeFiles});
+  const project = path.join(f.homeDir, '.claude/projects/-x');
+  if (!chmodDenies(project)) return t.skip('권한 000이 막지 않는 환경이다(root)');
+  try {
+    fs.chmodSync(project, 0);
+    assert.throws(() => f.run(), /대화 폴더를 읽지 못해 확인할 수 없다 — 기존 세션을 끄지 않는다/);
+  } finally { fs.chmodSync(project, 0o700); }
+  assert.deepEqual(f.log, []);
+  assert.equal(f.entries.length, 1);
 });

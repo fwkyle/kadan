@@ -16,6 +16,7 @@ import {processTree} from '../src/process-tree.mjs';
 import {startDigest} from '../src/secretary-resume.mjs';
 import {Handover} from '../src/handover.mjs';
 import {settingsWith} from './helpers/runner-table.mjs';
+import {chmodDenies} from './helpers/chmod-denied.mjs';
 
 // 가짜 바닥·가짜 프로세스 조회로 "끌 때 대화 번호 남기기"를 시험한다. 실제 tmux·ps·lsof 왕복은 stop-reopen-tmux.test.mjs.
 const ID = '0197aaaa-1111-4222-8333-444455556666', OTHER = '0197bbbb-1111-4222-8333-444455556666';
@@ -352,4 +353,23 @@ test('겹친 꺼짐 기록: 두 호출이 겹쳐도 stop은 1건이고, 관측�
   const fine = run('겹침-무관', {...gone, list: () => { begin('겹침-다른역할', '200'); return []; }});
   assert.equal(fine.recordOnly, true);
   assert.deepEqual(life('겹침-무관'), [['start', '100', false], ['stop', null, true]]);
+});
+
+test('TODO-047: 대화 폴더 권한 오류여도 끄고, 원장에는 기존 낱말(undetermined)만 남긴다', t => {
+  const homeDir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-stop-denied-')));
+  const project = path.join(homeDir, '.claude/projects/-x');
+  fs.mkdirSync(project, {recursive: true});
+  fs.mkdirSync(path.join(homeDir, '.claude/sessions'), {recursive: true});
+  fs.writeFileSync(path.join(homeDir, '.claude/sessions/150.json'), JSON.stringify({sessionId: ID}));
+  if (!chmodDenies(project)) return t.skip('권한 000이 막지 않는 환경이다(root)');
+  const f = fixture({cmd: CLAUDE});
+  f.deps.homeDir = homeDir;
+  try {
+    fs.chmodSync(project, 0);
+    assert.equal(f.run().ok, true);
+  } finally { fs.chmodSync(project, 0o700); }
+  assert.deepEqual(f.calls.at(-1), ['stop', f.session]);
+  const [stop] = f.stops();
+  assert.deepEqual([stop.conversation, stop.conversationMissing], [undefined, 'undetermined']);
+  assert.ok(!JSON.stringify(stop).includes('읽지 못해'), '오류 문장은 원장에 옮기지 않는다');
 });
