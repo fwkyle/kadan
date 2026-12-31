@@ -217,15 +217,15 @@ test('결함 5: 마감된 업무의 미완료 카드·발령은 죽은 역할을
   }
 });
 
-test('결함 5: 열린·보류 업무, 업무 미연결, 연결 오류, 24시간 미경과, 살아 있는 역할은 계속 남긴다', () => {
+test('결함 5: 열린·보류 업무와 업무 미연결의 미완료 카드, 연결 오류, 24시간 미경과, 살아 있는 역할은 계속 남긴다', () => {
   for (const status of ['open', 'hold']) {
     assert.equal(why(plan({cards: [oldCard], works: [closedWork(status)]})), '미완료 카드', status);
     const sentPlan = plan({cards: [{...oldCard, status: 'done'}], entries: withSent, works: [closedWork(status)]});
-    assert.equal(why(sentPlan), '미완료 발령', status);
+    assert.deepEqual(removed(sentPlan), ['leaf'], `${status} 업무라도 카드가 끝났으면 옛 발령은 붙잡지 않는다(KDN-TODO-491)`);
   }
   assert.equal(why(plan({cards: [oldCard]})), '미완료 카드');
   const unlinked = plan({cards: [{...oldCard, status: 'done'}], entries: withSent, works: []});
-  assert.equal(why(unlinked), '미완료 발령');
+  assert.deepEqual(removed(unlinked), ['leaf']);
   const brokenEntries = [...withSent.slice(0, 2), {...sentOld, taskId: 'missing'}, ...withSent.slice(3)];
   const broken = plan({cards: [], entries: brokenEntries, works: [closedWork('done')]});
   assert.equal(why(broken), '미완료 발령');

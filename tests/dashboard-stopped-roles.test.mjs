@@ -40,6 +40,11 @@ function fixture() {
   for (const role of Object.keys(table)) {
     put({ kind: "start", role, session: `kadan-${role}`, panePid: pidOf(role), cmd: "claude --model sonnet", harness: "claude", model: "sonnet", by: "사람", t: at(90) });
   }
+  // 옛 미완료 발령: 중앙 카드는 이미 끝났는데 원장에 done 없는 send만 남았다(운영의 최상위 4개와 같은 꼴). 화면 행에는 없다.
+  // 카드가 끝났으므로 든 일이 아니다(KDN-TODO-491). 운영처럼 발령이 종료보다 먼저 적힌다.
+  const old = cards.create({ repo: "demo", id: "task-old", repoPath: home, title: "옛 카드", body: "# 옛", by: "사람" });
+  put({ kind: "send", role: "꺼짐-옛발령", session: "kadan-꺼짐-옛발령", taskId: "demo/task-old", by: "살아있음", t: at(85) });
+  cards.update(old.key, { status: "done", role: "꺼짐-옛발령", board: "판", scope: "격리 시험", rallyId: "r-1", rallyTitle: "묶음", rallyRound: "1", rallyStep: "implementation" }, { revision: old.revision, by: "사람", note: "끝" });
   // 정상 종료(restart 아님): 유예 24시간을 넘긴 옛 종료.
   for (const role of ["꺼짐-빈손", "꺼짐-업무", "꺼짐-차례", "꺼짐-발령", "꺼짐-옛발령", "꺼짐-하위", "꺼짐-우편"]) {
     put({ kind: "stop", role, session: `kadan-${role}`, by: "사람", t: at(72) });
@@ -56,10 +61,6 @@ function fixture() {
   const card = cards.create({ repo: "demo", id: "task-1", repoPath: home, title: "발령 카드", body: "# 발령", by: "사람" });
   cards.update(card.key, { status: "assigned", role: "꺼짐-발령", board: "판", scope: "격리 시험", rallyId: "r-1", rallyTitle: "묶음", rallyRound: "1", rallyStep: "implementation" }, { revision: card.revision, by: "사람", note: "발령" });
   put({ kind: "send", role: "꺼짐-발령", session: "kadan-꺼짐-발령", taskId: "demo/task-1", by: "살아있음", t: at(80) });
-  // 옛 미완료 발령: 중앙 카드는 이미 끝났는데 원장에 done 없는 send만 남았다(운영의 최상위 4개와 같은 꼴). 화면 행에는 없다.
-  const old = cards.create({ repo: "demo", id: "task-old", repoPath: home, title: "옛 카드", body: "# 옛", by: "사람" });
-  cards.update(old.key, { status: "done", role: "꺼짐-옛발령", board: "판", scope: "격리 시험", rallyId: "r-1", rallyTitle: "묶음", rallyRound: "1", rallyStep: "implementation" }, { revision: old.revision, by: "사람", note: "끝" });
-  put({ kind: "send", role: "꺼짐-옛발령", session: "kadan-꺼짐-옛발령", taskId: "demo/task-old", by: "살아있음", t: at(85) });
   return { home, cards, works };
 }
 
@@ -83,7 +84,7 @@ test("현황 응답의 stopped는 감시와 같은 판정이고, held는 관계�
     if (ALIVE.includes(role)) continue;
     assert.equal(data.stopped.includes(role), intendedStop(snapshot.entries, `kadan-${role}`), role);
   }
-  assert.deepEqual(data.held, { "꺼짐-업무": "미완료 업무", "꺼짐-차례": "미완료 업무", "꺼짐-발령": "미완료 카드", "꺼짐-옛발령": "미완료 발령", "살아있음": "미완료 업무" });
+  assert.deepEqual(data.held, { "꺼짐-업무": "미완료 업무", "꺼짐-차례": "미완료 업무", "꺼짐-발령": "미완료 카드", "살아있음": "미완료 업무" });
   // 관계표 정리가 같은 원장으로 내는 판정과 대조한다(같은 함수 heldRoles). 현황의 held에는 정리에 없는 이유 "열린 경보"가
   // 더 있을 수 있다(tests/dashboard-review-fixes.test.mjs) — 이 자료에는 경보가 없어 두 쪽이 그대로 같다.
   const plan = planHierarchyPrune({ table, entries: snapshot.entries, cards: f.cards.listSummaries(), works: f.works.list(), now,
@@ -96,7 +97,7 @@ test("현황 응답의 stopped는 감시와 같은 판정이고, held는 관계�
     else assert.ok(!(role in data.held), `${role}: 정리가 든 일로 붙잡지 않으면 현황에도 없다(${reason ?? "정리 대상"})`);
   }
   // 재시작중: 정리는 restart stop도 종료 관측으로 센다(기존 동작). 지도는 그때까지 빨강으로 보이고, 정리되면 관계표와 함께 사라진다.
-  assert.deepEqual(plan.remove.map((r) => r.role).sort(), ["꺼짐-빈손", "꺼짐-우편", "재시작중"].sort(), "든 일 없는 꺼진 역할은 정리 대상이다(보관 우편은 막지 않는다)");
+  assert.deepEqual(plan.remove.map((r) => r.role).sort(), ["꺼짐-빈손", "꺼짐-옛발령", "꺼짐-우편", "재시작중"].sort(), "든 일 없는 꺼진 역할은 정리 대상이다(보관 우편·끝난 카드의 옛 발령은 막지 않는다)");
   assert.equal(now - Date.parse(at(72)) > PRUNE_GRACE_MS, true);
 });
 
@@ -112,7 +113,7 @@ test("원장에서 지도까지: 합격 기준 표(가짜 역할)", async () => 
     "꺼짐-업무": "꺼짐 · 인계 필요",
     "꺼짐-차례": "꺼짐 · 인계 필요",
     "꺼짐-발령": "꺼짐 · 인계 필요",
-    "꺼짐-옛발령": "꺼짐 · 인계 필요",
+    "꺼짐-옛발령": "지도에 없음",
     "꺼짐-하위": "꺼짐 · 인계 필요",
     "꺼짐-하위-작업자": "대기",
     "꺼짐-우편": "지도에 없음",
@@ -128,6 +129,7 @@ test("원장에서 지도까지: 합격 기준 표(가짜 역할)", async () => 
   const lines = Object.fromEntries(shownSupervisors(data.supervisors.items, new Set(units.keys())).map((s) => [s.super, supervisorLife(s)]));
   assert.equal(lines["꺼짐-빈손"], undefined);
   assert.equal(lines["꺼짐-우편"], undefined);
+  assert.equal(lines["꺼짐-옛발령"], undefined);
   assert.equal(lines["꺼짐-업무"], "꺼짐 · 인계 필요");
   assert.equal(lines["꺼짐-하위"], "꺼짐 · 인계 필요");
   assert.equal(lines["사라짐"], "세션 사라짐");
@@ -143,6 +145,37 @@ test("원장에서 지도까지: 합격 기준 표(가짜 역할)", async () => 
   assert.ok(blindUnits.every((u) => u.alive === null && !["dead", "stopped"].includes(u.state)));
   assert.equal(STATE_LABEL[blindUnits.find((u) => u.role === "꺼짐-빈손").state], "세션 모름");
   assert.equal(STATE_LABEL[blindUnits.find((u) => u.role === "사라짐").state], "세션 모름");
+});
+
+test("끝난 카드의 옛 발령(KDN-TODO-491): 다시 발령하거나 다시 열면 지도에 돌아오고, 살아 있거나 잠든 역할은 그대로 보인다", async () => {
+  const { buildMap, STATE_LABEL } = await import("../gui/src/strategy-map.ts");
+  const role = "꺼짐-옛발령", send = { kind: "send", role, session: `kadan-${role}`, taskId: "demo/task-old", by: "살아있음" };
+  const seen = (f) => {
+    const data = status(snapshotOf(f));
+    const units = buildMap({ ...data, held: data.held }).bases.flatMap((b) => b.units);
+    return (name) => [data.held[name], STATE_LABEL[units.find((u) => u.role === name)?.state]];
+  };
+  // 완료 뒤 같은 실행에 다시 보낸 발령(첫 완료만 인정돼 짝이 없다)도 카드가 끝났으면 든 일이 아니다.
+  const again = fixture();
+  appendLedger({ ...send, kind: "done", result: "ok", by: role, t: at(84) }, again.home);
+  appendLedger({ ...send, t: at(83) }, again.home);
+  assert.deepEqual(seen(again)(role), [undefined, undefined]);
+  // 카드를 닫은 뒤의 새 발령은 화면 상태가 미완료라 다시 붙잡는다.
+  const resent = fixture();
+  appendLedger({ ...send, t: at(-1) }, resent.home);
+  assert.deepEqual(seen(resent)(role), ["미완료 카드", "꺼짐 · 인계 필요"]);
+  // 끝난 카드를 다시 열면(담당은 다른 역할) 옛 발령이 다시 붙잡는다.
+  const reopened = fixture(), card = reopened.cards.get("demo/task-old");
+  reopened.cards.update(card.key, { status: "assigned", role: "살아있음" },
+    { revision: card.revision, by: "사람", note: "다시 엶" });
+  assert.deepEqual(seen(reopened)(role), ["미완료 발령", "꺼짐 · 인계 필요"]);
+  // 잠든 역할과 살아 있는 역할은 든 일이 없어도 지도에 남는다.
+  const napping = fixture();
+  nap(napping, role);
+  assert.deepEqual(seen(napping)(role), [undefined, "잠재움"]);
+  const working = fixture();
+  appendLedger({ ...send, role: "꺼짐-하위-작업자", session: "kadan-꺼짐-하위-작업자", t: at(82) }, working.home);
+  assert.deepEqual(seen(working)("꺼짐-하위-작업자"), [undefined, "대기"]);
 });
 
 test("정상 종료 판정은 역할 나무의 기존 훑기에서 나온다(현황 계산이 원장을 다시 훑지 않는다)", () => {
