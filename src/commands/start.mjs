@@ -15,6 +15,7 @@ import { inspectStartCmdPolicy } from "../ai-identity.mjs";
 import { describeCommand } from "../command-summary.mjs";
 import { floor } from "../floor.mjs";
 import { withInlineScreen } from "../inline-screen.mjs";
+import { checkAlternateScreen } from "../alternate-screen.mjs";
 import { withStopHook } from "../stop-hook-settings.mjs";
 import { appendLedger, ledgerHome, resolveLedgerBy, readLedger } from "../ledger.mjs";
 import { mailboxLetters } from "../mailbox-state.mjs";
@@ -46,26 +47,6 @@ import {
   workdirInsideHome,
   workdirInsideHomeMessage,
 } from "../cli-start-support.mjs";
-
-// 세션을 만든 뒤(창을 열기 전) 잠깐 기다렸다가 tmux #{alternate_on}(0/1)을 읽는다. 기다림은 KADAN_ALT_CHECK_MS(기본 2000, 0이면 건너뜀).
-// 1이 보이면 바로 끝낸다. 읽지 못하면 null — 시작을 막지 않는다.
-const altCheckMs = () => Number(process.env.KADAN_ALT_CHECK_MS ?? 2000);
-// tmux #{alternate_on}을 한 번 읽는다. "1"·"0"·""(못 읽음) 중 하나.
-function readAlternateOnce(session) {
-  const result = tmux(["display-message", "-p", "-t", `=${session}:`, "#{alternate_on}"]);
-  return result.status === 0 ? result.stdout.trim() : "";
-}
-function readAlternateOn(session) {
-  const wait = altCheckMs();
-  if (!(wait > 0)) return null;
-  const until = Date.now() + wait;
-  for (;;) {
-    const value = readAlternateOnce(session);
-    if (value === "1") return 1;
-    if (Date.now() >= until) return value === "0" ? 0 : null;
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
-  }
-}
 
 // 늦게 뜬 슈퍼감독 첫 안내에 Autopilot 켜짐 지시를 붙일지: 지금도 켜져 있고, 처음 본 그 켜짐 사건(lateOn.t)이며, 이 역할이 아직 받지 않았을 때만.
 export function lateAutopilotWanted(entries, lateOn, role, now) {
@@ -535,13 +516,8 @@ export function cmdStart(argv, flags, { createOnly = false, unusedOnly = false }
   let orcaTerminalHandle;
   let reused;
   let rottieConnection = {};
-  // 풀스크린(alternate screen)으로 떴는지 한 번 읽어 적는다. 1이면 DONE 마커·마지막 줄 보존이 약해진다.
-  // 창(로티 탭)을 열기 전에 읽는다: 로티는 탭을 만들자마자 kadan tree를 부르므로, 최대 2초 기다림이 탭과 시작 기록·
-  // 관계표 등록 사이에 끼면 그동안 새 역할이 원장·관계표에 없어 세션바에 늦게 붙는다(2026-12-11 세션바 지연).
-  // 10배 데이터: 이 기다림은 tmux 한 칸 읽기 반복이라 원장·관계표 크기와 무관하다(시간·메모리 그대로).
-  let alternateOn = !reusing && floor.name === "tmux" && startedCmd ? readAlternateOn(session) : null;
-  const alternateWarning = () => console.error(`경고: ${session}이 풀스크린(alternate screen)으로 떴다`
-    + " — 스크롤백·출력 기록이 약하다. 실행 명령의 화면 옵션을 확인하라.");
+  // 풀스크린(alternate screen)으로 떴는지 창을 열기 전에 읽고, 창을 연 뒤 한 번 더 본다(alternate-screen.mjs).
+  const alternateFields = !reusing && startedCmd ? checkAlternateScreen({ floor, session }) : () => ({});
   if (!flags.hidden && floor.name === "tmux") {
     if (process.platform === "darwin") {
       const window = openStartedWindow(session, process.platform, {
@@ -563,12 +539,7 @@ export function cmdStart(argv, flags, { createOnly = false, unusedOnly = false }
       method = "manual";
     }
   }
-  // 창(탭)이 붙은 뒤에야 풀스크린으로 바꾸는 실행기가 있다. 창을 실제로 열었으면 기다림 없이 한 번만 더 읽는다
-  // (2026-12-11 검수 d2789567-1: 탭 연결 뒤 전환하면 실제 1인데 0으로 적혔다). 경고는 기록 직전에 한 번만 낸다.
-  const windowOpened = method !== "manual" && method !== "hidden";
-  if (!reusing && floor.name === "tmux" && startedCmd && windowOpened && alternateOn !== 1 && altCheckMs() > 0
-    && readAlternateOnce(session) === "1") alternateOn = 1;
-  if (alternateOn === 1) alternateWarning();
+  const alternate = alternateFields(method);
 
   try {
     appendLedger({ ...buildStartLedgerEntry({
@@ -582,7 +553,7 @@ export function cmdStart(argv, flags, { createOnly = false, unusedOnly = false }
       reused,
       cmd: startedCmd,
       cwd: process.cwd(),
-    }), ...(reuseOf ? { reuseOf } : {}), ...(alternateOn === null ? {} : { alternateOn }), ...rottieConnection, ...(roleProfile?{roleProfile}: {}), ...(nameCheck?.nameReuse && flags["inherit-mail"] === true ? { inheritMail: true, inheritedUnread: nameCheck.nameReuse.previousUnread } : {}), ...launchRecord, ...(flags.startExtra && typeof flags.startExtra === "object" ? flags.startExtra : {}), ...(preflight.switched ? { rottieBinSwitched: preflight.switched } : {}) });
+    }), ...(reuseOf ? { reuseOf } : {}), ...alternate, ...rottieConnection, ...(roleProfile?{roleProfile}: {}), ...(nameCheck?.nameReuse && flags["inherit-mail"] === true ? { inheritMail: true, inheritedUnread: nameCheck.nameReuse.previousUnread } : {}), ...launchRecord, ...(flags.startExtra && typeof flags.startExtra === "object" ? flags.startExtra : {}), ...(preflight.switched ? { rottieBinSwitched: preflight.switched } : {}) });
   } catch (error) {
     // 시작 기록이 없는 세션은 다음 start에서 재사용으로 읽혀 막히고 감시에도 잡히지 않는다(2026-10-08).
     // 방금 만든 세션만 닫는다. 재사용한 세션은 남의 세대라 건드리지 않는다.

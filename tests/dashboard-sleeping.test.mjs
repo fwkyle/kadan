@@ -369,6 +369,7 @@ test('[G2][G14] children: 모든 하위의 수·살아 있는 수·잠든 수. �
   assert.deepEqual([w.one('app-감독').parent, w.one('app-슈퍼').parent], ['app-슈퍼', '@user']);
   w.state.sessions = new Error('세션 조회 실패');
   assert.deepEqual(w.one('app-슈퍼').children, {total: 4, live: null, sleeping: 2});
+  assert.deepEqual(w.one('app-검수자').children, {total: 0, live: 0, sleeping: 0}, '하위가 없으면 살아 있는 수도 0으로 확정이다');
   assert.equal(w.one('app-슈퍼').wakeable, true, '다른 칸은 그대로 답한다');
   w.state.sessions = [];
   w.state.table = new Error('관계표 손상');
@@ -944,5 +945,8 @@ test('[F7][X9] 관계표가 등록된 적 없으면 하위 없음이 확정이�
   table(x, {'app-감독': '@user', 'app-작업자': 'app-감독'});
   nap(x, 'app-밖', {n: 2});
   x.state.sessions = ['kadan-app-작업자'];
-  assert.deepEqual([x.one('app-밖').parent, x.one('app-밖').children], [null, {total: 0, live: 0, sleeping: 0}]);
+  const none = [null, {total: 0, live: 0, sleeping: 0}];
+  assert.deepEqual([x.one('app-밖').parent, x.one('app-밖').children], none);
+  x.state.sessions = new Error('세션 조회 실패');
+  assert.deepEqual([x.one('app-밖').parent, x.one('app-밖').children], none, 'KDN-TODO-045: 세션 목록 실패와 무관하다');
 });

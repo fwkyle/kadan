@@ -8,6 +8,7 @@ import {systemBootTime} from './server-restore-runtime.mjs';
 import {readSystemLedger, appendLedger} from './ledger.mjs';
 import {commandWords, launchIdentityOf} from './ai-identity.mjs';
 import {withInlineScreen} from './inline-screen.mjs';
+import {checkAlternateScreen} from './alternate-screen.mjs';
 import {withStopHook} from './stop-hook-settings.mjs';
 import {buildStartLedgerEntry} from './start-ledger-entry.mjs';
 import {currentRottieWindow} from './restore.mjs';
@@ -361,17 +362,19 @@ export function resumeSecretary({home, floor, startNew, read = () => readSystemL
     const evidence = floor.create({session: start.session, role: start.role, home,
       cwd: saved.cwd, cmd: command, roleProfile: start.roleProfile || 'secretary'});
     try { onSettings(fromSettings); } catch { /* 알림 실패는 시작을 막지 않는다 */ }
+    const alternateFields = checkAlternateScreen({floor, session: start.session});
     let tab = null;
     try { tab = openTab?.({entries, session: start.session, role: start.role, cwd: saved.cwd,
       panePid: evidence.panePid}) ?? null; }
     catch (error) { tab = {window: 'hidden', reason: `error: ${error.message}`}; /* 탭을 못 열어도 시작은 성공(숨김) */ }
     try { if (tab) onTab?.(tab); } catch { /* 알림 실패는 시작을 막지 않는다 */ }
     const tabOpened = tab?.window === 'rottie' && Boolean(tab.rottieTerminalId);
+    const alternate = alternateFields(tabOpened ? 'rottie' : 'hidden');
     const entry = {...buildStartLedgerEntry({floorName: 'tmux', role: start.role, session: start.session,
       evidence, window: tabOpened ? 'rottie' : 'hidden', cmd: command, cwd: saved.cwd,
       rottieTerminalId: tabOpened ? tab.rottieTerminalId : window?.rottieTerminalId}),
       ...(tabOpened ? {rottieBundleId: tab.rottieBundleId, rottieConnect: tab.rottieConnect} : {}), roleProfile: start.roleProfile || 'secretary',
-      by: start.by || '사람', secretaryResumeSource: saved.startDigest,
+      ...alternate, by: start.by || '사람', secretaryResumeSource: saved.startDigest,
       secretaryConversation: saved.conversation, ...fromSettings.extra, ...startExtra};
     try { record(entry); }
     catch (error) { throw unrecordedError({floor, session: start.session, createdPid: evidence.panePid, error}); }

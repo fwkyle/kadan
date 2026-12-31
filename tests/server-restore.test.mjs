@@ -327,8 +327,23 @@ function baseRevival(f, {ring = false} = {}) {
       results: {비서: 'started', 대시보드: 'started'}});
     return 'base-ok';
   };
-  return {runBase, notices, records};
+  const byResult = result => records.filter(e => e.result === result);
+  return {runBase, notices, records, started: () => byResult('started'), noticed: () => byResult('notice')};
 }
+
+test('기반 시작 기록은 요약 전에 바로 쓴다: 복원 도중 죽어도 남고, 알림 결과는 뒤에 새 줄로 덧붙인다', () => {
+  const f = fixture(), base = baseRevival(f);
+  const startRole = f.ops.startRole;
+  let during = null;
+  f.ops.startRole = (...args) => { during ??= base.records.map(e => [e.target, e.result]); return startRole(...args); };
+  runServerRestoreCycle({...f.options, runBase: base.runBase}, f.ops);
+  assert.deepEqual(during, [['비서', 'started'], ['대시보드', 'started']], '감독을 띄우기 전에 이미 원장에 있다');
+  assert.deepEqual(base.records.map(e => [e.target, e.result]),
+    [['비서', 'started'], ['대시보드', 'started'], ['비서', 'notice'], ['대시보드', 'notice']]);
+  // 알림 결과 줄은 어느 시작 줄의 것인지 시각으로 가리키고, 되살린 횟수·이유를 다시 적지 않는다.
+  assert.deepEqual(base.noticed().map(e => e.startedAt), base.started().map(e => e.t));
+  assert.ok(base.noticed().every(e => e.kind === 'revive' && e.by === 'autostart' && e.count === undefined));
+});
 
 test('후보 0·off·같은 관찰: 요약 없이 기존 기반 알림·실제 영수증을 보존', () => {
   for (const kind of ['empty', 'off', 'same']) {
@@ -340,7 +355,8 @@ test('후보 0·off·같은 관찰: 요약 없이 기존 기반 알림·실제 �
     assert.equal(runServerRestoreCycle({...f.options, runBase: base.runBase}, f.ops), 'base-ok');
     assert.equal(base.notices.length, 2, kind);
     assert.ok(base.notices.every(n => n.ring === false));
-    assert.deepEqual(base.records.map(e => [e.target, e.notice, e.noticeSummary]),
+    assert.deepEqual(base.started().map(e => [e.target, e.notice]), [['비서', undefined], ['대시보드', undefined]]);
+    assert.deepEqual(base.noticed().map(e => [e.target, e.notice, e.noticeSummary]),
       [['비서', 'discord', undefined], ['대시보드', 'discord', undefined]]);
     assert.equal(f.calls.notices.length, 0);
   }
@@ -357,8 +373,9 @@ test('계획 있음: 기반 울림은 따로, 조용한 기반 결과는 요약�
     assert.match(f.calls.notices[1], /대시보드가 꺼져 있어 다시 띄웠습니다/);
     assert.equal(f.calls.notices[1].split('\n').filter(line => line.startsWith('기반:')).length, 1);
     assert.equal(f.calls.records[0].baseResults.length, 2);
-    assert.ok(base.records.every(e => e.notice === receipt.via && e.noticeSummary === OTHER));
-    assert.equal(base.records[0].noticeReason, receipt.reason);
+    assert.equal(base.noticed().length, 2);
+    assert.ok(base.noticed().every(e => e.notice === receipt.via && e.noticeSummary === OTHER));
+    assert.equal(base.noticed()[0].noticeReason, receipt.reason);
   }
 });
 
@@ -370,7 +387,8 @@ test('요약 전송 예외가 나면 보관한 기반 알림을 그대로 보내
   };
   runServerRestoreCycle({...f.options, runBase: base.runBase}, f.ops);
   assert.equal(base.notices.length, 2);
-  assert.ok(base.records.every(e => e.notice === 'discord' && e.noticeSummary === undefined));
+  assert.equal(base.noticed().length, 2);
+  assert.ok(base.noticed().every(e => e.notice === 'discord' && e.noticeSummary === undefined));
 });
 
 test('처리 오류·낡은 관찰·재부팅에도 직전 감독 세션 이름을 알림과 사건에 보존', () => {
@@ -401,20 +419,93 @@ test('원장 오류로 종류를 모르면 스냅숏의 세션 이름만 보존�
   assert.doesNotMatch(f.calls.notices[0], /--resume|옛 첫 지시/);
 });
 
-test('present 스냅숏 쓰기 실패: 기반 실행 유지, 오류 사건과 한 시간 한 번 알림', () => {
-  const f = fixture(); let base = 0;
+// rename 대상이 디렉터리라 쓰기 실패. 권한·실제 디스크 장애 없이 재현.
+function breakSnapshot(f) {
   const file = path.join(f.home, 'server-sessions.json');
   fs.renameSync(file, `${file}.saved`);
-  fs.mkdirSync(file); // rename 대상이 디렉터리라 쓰기 실패. 권한·실제 디스크 장애 없이 재현.
-  for (const now of [NOW, NOW + 60_000]) {
-    assert.equal(runServerRestoreCycle({...f.options, now,
-      listSessions: () => ({status: 0, stdout: 'kadan-test-lead\n'}),
-      runBase: () => { base++; return 'base-ok'; }}, f.ops), 'base-ok');
+  fs.mkdirSync(file);
+  return () => fs.renameSync(file, `${file}.broken`);
+}
+const presentCycle = (f, now, more = {}) => runServerRestoreCycle({...f.options, now,
+  listSessions: () => ({status: 0, stdout: 'kadan-test-lead\n'}), read: () => assert.fail('정상 주기 원장 조회'),
+  runBase: () => 'base-ok', ...more}, f.ops);
+
+test('present 스냅숏 쓰기 실패: 이어지는 실패는 사건·알림 한 번, 다시 저장되면 한 번 더, 또 실패하면 새로 한 번', () => {
+  const f = fixture(), options = [];
+  const notify = f.ops.notify;
+  f.ops.notify = (message, opts) => { options.push(opts); return notify(message); };
+  const repair = breakSnapshot(f);
+  // 한 시간이 넘게 이어져도 다시 울리지 않는다.
+  for (const minute of [0, 1, 2, 61, 125]) assert.equal(presentCycle(f, NOW + minute * 60_000), 'base-ok');
+  assert.deepEqual(f.calls.records.map(e => [e.kind, e.reason, e.result, e.detail]),
+    [['revive', 'server-restore-error', 'save-failed', '서버 세션 목록 저장 실패']]);
+  assert.equal(f.calls.notices.length, 1);
+  assert.match(f.calls.notices[0], /^서버 세션 목록 저장 실패/);
+  assert.doesNotMatch(f.calls.notices[0], /건너뜀/, '복원을 건너뛴 것이 아니다');
+  repair();
+  for (const minute of [126, 127]) presentCycle(f, NOW + minute * 60_000);
+  assert.deepEqual(f.calls.records.map(e => e.result), ['save-failed', 'save-recovered']);
+  assert.equal(f.calls.notices.length, 2);
+  assert.match(f.calls.notices[1], /다시 저장/);
+  assert.notEqual(options[0].key, options[1].key);
+  fs.rmSync(path.join(f.home, 'server-sessions.json.saved'));
+  breakSnapshot(f);
+  presentCycle(f, NOW + 128 * 60_000);
+  assert.deepEqual(f.calls.records.map(e => e.result), ['save-failed', 'save-recovered', 'save-failed']);
+});
+
+test('present 스냅숏 쓰기 실패: 운영처럼 now를 넘기지 않아도 지금 시각으로 사건·알림이 한 번씩이다', () => {
+  const f = fixture(), repair = breakSnapshot(f), from = Date.now();
+  for (let i = 0; i < 3; i++) presentCycle(f, undefined);
+  repair();
+  for (let i = 0; i < 2; i++) presentCycle(f, undefined);
+  assert.deepEqual(f.calls.records.map(e => e.result), ['save-failed', 'save-recovered']);
+  assert.ok(f.calls.records.every(e => Date.parse(e.t) >= from && Date.parse(e.t) <= Date.now()));
+  assert.equal(f.calls.notices.length, 2);
+});
+
+test('present 스냅숏 쓰기 실패: 기록 도중 프로세스가 죽으면 표시가 남지 않아 다음 주기가 알린다', () => {
+  const f = fixture();
+  breakSnapshot(f);
+  const cycle = new URL('../src/server-restore-cycle.mjs', import.meta.url).href;
+  // 원장에 쓰기 직전에 죽은 것과 같다: 기록 함수가 아무것도 남기지 않고 프로세스를 끝낸다.
+  const code = `const {runServerRestoreCycle}=await import(${JSON.stringify(cycle)});
+runServerRestoreCycle({home:${JSON.stringify(f.home)},runBase(){},listSessions:()=>({status:0,stdout:'kadan-test-lead'})},
+  {record(){process.exit(9)},notify(){}});`;
+  const died = spawnSync(process.execPath, ['--input-type=module', '-e', code], {encoding: 'utf8', timeout: 20_000});
+  assert.equal(died.status, 9, died.stderr);
+  for (const minute of [1, 2]) presentCycle(f, NOW + minute * 60_000);
+  assert.deepEqual(f.calls.records.map(e => e.result), ['save-failed']);
+  assert.equal(f.calls.notices.length, 1);
+});
+
+test('present 스냅숏 쓰기 실패: 표시 파일도 못 쓰면 조용히 넘기지 않고 알린다', () => {
+  const f = fixture(), warnings = [];
+  breakSnapshot(f);
+  const realWrite = fs.writeFileSync;
+  fs.writeFileSync = (file, ...rest) => {
+    if (String(file).endsWith('server-sessions-save-failed')) throw Object.assign(new Error('full'), {code: 'ENOSPC'});
+    return realWrite(file, ...rest);
+  };
+  try { presentCycle(f, NOW, {warn: line => warnings.push(line)}); } finally { fs.writeFileSync = realWrite; }
+  assert.equal(f.calls.notices.length, 1);
+  assert.equal(f.calls.records.length, 1);
+  assert.equal(warnings.length, 1);
+});
+
+test('손실이 이어지는 같은 관찰은 원장을 읽기 전에 건너뛴다', () => {
+  const f = fixture();
+  let reads = 0;
+  const read = () => { reads++; return f.entries; };
+  assert.ok(prepareServerRestore({...f.options, read}));
+  assert.equal(reads, 1);
+  for (const minute of [1, 2]) {
+    assert.equal(prepareServerRestore({...f.options, now: NOW + minute * 60_000,
+      read: () => assert.fail('같은 관찰에서 원장 조회')}), null);
   }
-  assert.equal(base, 2); assert.equal(f.calls.notices.length, 1);
-  assert.match(f.calls.notices[0], /서버 세션 목록 저장 실패/);
-  assert.equal(f.calls.records.length, 2);
-  assert.ok(f.calls.records.every(e => e.reason === 'server-restore-error'));
+  f.snapshot(NOW + 180_000);
+  assert.ok(prepareServerRestore({...f.options, now: NOW + 181_000, read}), '새 관찰이면 다시 읽는다');
+  assert.equal(reads, 2);
 });
 
 // 프리셋 분리 PR A 2라운드 수정(기대값 표 C3): --as(직접 지정)로 뜬 감독은 복원 전에 그 모델을 지금 설정으로 다시 검사한다.

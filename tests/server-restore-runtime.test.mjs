@@ -237,8 +237,8 @@ test('CLI: 후보 없음·off는 기존 기반 알림 경로와 실제 notice를
     const result = f.invoke();
     assert.equal(result.status, 0, result.stderr);
     const events = readSystemLedger(f.home).filter(e => e.kind === 'revive');
-    assert.equal(events.length, 2);
-    assert.ok(events.every(e => e.notice === 'none' && !e.noticeSummary));
+    assert.deepEqual(events.map(e => e.result), ['started', 'started', 'notice', 'notice']);
+    assert.ok(events.slice(2).every(e => e.notice === 'none' && !e.noticeSummary));
     assert.equal(fs.existsSync(f.env.KADAN_TEST_NOTIFY_SINK), false, '기존 조용한 알림은 OS 울림 없음');
   }
 });

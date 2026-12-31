@@ -138,13 +138,17 @@ export class WorkStore {
  // 마감(complete·cancel)은 업무 기록이 저장된 뒤, 잠금 밖에서 그 업무의 열린 실행 카드를 닫고 결과를 cardClose로 더한다.
  // CLI와 대시보드 마감이 같은 길이다. 카드 닫기가 실패해도 마감은 되돌리지 않는다(cardClose.failed).
  // 같은 경계에서 그 업무가 직접 소유한 답 대기 우편도 '답 없이 닫힘'으로 닫는다(replyWaitClose, work-reply-wait-close.mjs).
+ // opts.check(work): 쓰기 잠금 안에서 최신 업무를 받아 저장 직전에 한 번 더 본다. 던지면 쓰지 않고 그 오류로 끝난다.
+ // 잠금을 쥔 채 부르므로 새 줄 확인처럼 짧은 읽기만 하고, 원장 전체 읽기나 다른 잠금 얻기는 하지 않는다.
  change(key,action,fields,opts={}){
   let close=null;
   const onClosePlan=(plan,version,reply)=>{close={plan,version,reply};};
   let presetWarning=null;
   const readers=this.#readAhead(key,action,fields,opts);
   const saved=this.locked(()=>{
-   const work=this.#change(this.get(key),action,fields,{...opts,onClosePlan,mailTurn:false,readers});
+   const current=this.get(key);
+   opts.check?.(current);
+   const work=this.#change(current,action,fields,{...opts,onClosePlan,mailTurn:false,readers});
    // 다시 연 업무의 프리셋이 그사이 지워졌을 수 있다(닫힌 업무만 쓰는 프리셋은 지울 수 있다). 닫힌 업무는 수정할 수 없어
    // 다시 열기를 거절하면 막다른 길이므로 그대로 열고, 같은 트랜잭션 안에서 확인해 경고만 남긴다.
    if(action==='reopen')presetWarning=missingPresetWarning(this.home,work);

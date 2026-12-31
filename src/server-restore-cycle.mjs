@@ -24,12 +24,10 @@ export function runServerRestoreCycle({listSessions, runBase, warn = console.err
     try {
       writeServerSessions(options.home, String(observation.stdout ?? '').split('\n'), options.now);
     } catch {
-      const previous = readServerSessions(options.home, options.now).snapshot;
-      reportRestoreError({restoreReason: '서버 세션 목록 저장 실패'}, options, ops, warn, {
-        observedAt: previous?.observedAt ?? null, observedSessions: previous?.sessions ?? [],
-        supervisorSessions: null,
-      });
+      reportSaveFailure(options, ops, warn);
+      return result;
     }
+    reportSaveRecovery(options, ops, warn);
     return result;
   }
   const loss = {};
@@ -37,6 +35,44 @@ export function runServerRestoreCycle({listSessions, runBase, warn = console.err
   catch (error) { reportRestoreError(error, options, ops, warn, loss); }
   finally { baseNotices?.flush(); }
   return result;
+}
+
+// 세션 목록 저장 실패는 복원을 건너뛴 것이 아니다(서버는 살아 있다). 이어지는 실패는 표시 파일 하나로 묶어
+// 처음 한 번, 다시 저장된 때 한 번만 남긴다(KDN-TODO-231). 주기마다 새 프로세스라 메모리에는 기억할 수 없다.
+// 표시 파일도 쓰지 못하면(디스크 가득 등) 이미 알렸는지 모르므로 조용히 넘기지 않고 알린다. 이때만 주기마다 다시 남을 수 있다.
+// 10배 데이터: 정상 주기에 드는 것은 없는 파일 지우기 한 번이고, 원장 크기와 무관하다.
+const saveFailedFile = home => path.join(home, 'server-sessions-save-failed');
+const SAVE_KEY = 'server-sessions-save';
+
+function reportSaveFailure({home, now}, ops, warn) {
+  if (fs.existsSync(saveFailedFile(home))) return;
+  const previous = readServerSessions(home, now).snapshot;
+  tell(ops, warn, now, {result: 'save-failed', detail: '서버 세션 목록 저장 실패',
+    observedAt: previous?.observedAt ?? null, observedSessions: previous?.sessions ?? [], supervisorSessions: null},
+  '서버 세션 목록 저장 실패: 지금 떠 있는 세션은 그대로입니다. 이어지면 tmux 서버가 꺼졌을 때 감독을 자동으로 되살리지 못합니다. ' +
+    '디스크 여유와 카단 홈 폴더 권한을 확인하세요', `${SAVE_KEY}-failed`);
+  // 표시는 남긴 뒤에 쓴다. 먼저 쓰면 그 사이 프로세스가 죽었을 때 아무 기록 없이 뒤의 실패까지 묻힌다.
+  // 주기는 revive.lock2 안에서 하나씩만 돌아 확인과 쓰기 사이에 다른 주기가 끼어들지 않는다.
+  try { fs.writeFileSync(saveFailedFile(home), new Date(now).toISOString() + '\n', {flag: 'wx', mode: 0o600}); }
+  catch (error) { if (error.code !== 'EEXIST') warn('서버 세션 목록 저장 실패 표시 저장 실패'); }
+}
+
+function reportSaveRecovery({home, now}, ops, warn) {
+  try { fs.unlinkSync(saveFailedFile(home)); }
+  catch (error) {
+    if (error.code !== 'ENOENT') warn('서버 세션 목록 저장 실패 표시 정리 실패');
+    return;
+  }
+  tell(ops, warn, now, {result: 'save-recovered', detail: '서버 세션 목록 다시 저장됨'},
+    '서버 세션 목록이 다시 저장됩니다', `${SAVE_KEY}-recovered`);
+}
+
+function tell(ops, warn, now, fields, message, key) {
+  try {
+    ops.record({kind: 'revive', reason: 'server-restore-error', by: 'autostart', t: new Date(now).toISOString(), ...fields});
+  } catch { warn('서버 세션 목록 저장 상태 원장 기록 실패'); }
+  try { ops.notify(message, {ring: true, key}); }
+  catch { warn('서버 세션 목록 저장 상태 알림 전달 실패'); }
 }
 
 function reportRestoreError(error, options, ops, warn, loss) {
