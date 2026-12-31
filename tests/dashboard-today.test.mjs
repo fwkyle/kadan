@@ -624,12 +624,7 @@ test('today §6-2 실제 서버 연결: 요약 창구와 카드·업무·트리 
 
 // ── 8라운드 판정표 ──
 test('today f0455ac9-4 merge 표시는 대시보드 칸반과 같은 PR 주소 판정이다(www 주소는 참, 번호 뒤 영문자는 거짓)', async () => {
-  const home = makeHome(), repo = tmp('repo');
-  const work = addWork(home, repo, 'work-merge');
-  const store = new DecisionStore(home, {notify: () => ({delivered: true})});
-  const ask = address => store.request(null, {chat: true, work, question: `머지할까요? ${address}`,
-    options: ['머지', '보류'], recommendation: '머지', reason: '이유\n- 확인 경로 없음: 시험'}, 'demo-슈퍼감독');
-  const cases = [
+  const all = [
     ['https://www.github.com/example/project/pull/7', true],
     ['https://github.com/example/project/pull/7abc', false],
     ['https://github.com/example/project/pull/7', true],
@@ -649,17 +644,34 @@ test('today f0455ac9-4 merge 표시는 대시보드 칸반과 같은 PR 주소 �
     ['PR:https://github.com/example/project/pull/7,PR:https://github.com/example/project/pull/8', true],
     ['https://evil.com/확인https://github.com/example/project/pull/7', false],
     ['https://evil.com/a:github.com/example/project/pull/7', false],
+    ['https://github.com/example/project/pull/7,확인https://github.com/example/project/pull/8', true],
+    ['//github.com/example/project/pull/7', false],
+    ['PR://github.com/example/project/pull/7', false],
+    ['https://evil.com/github.com/example/project/pull/7', false],
+    ['https://user:github.com/example/project/pull/7', false],
+    ['https://evil.com/?next=https://github.com/example/project/pull/7', false],
+    ['notgithub.com/example/project/pull/7', false],
+    ['sub.github.com/example/project/pull/7', false],
   ];
-  const ids = cases.map(([address]) => ask(address).id);
-  const server = await serve(home, withSessions(home));
-  try {
-    const {mine} = JSON.parse((await server.call(pathOf(repo))).text);
-    const byId = new Map(mine.decisions.items.map(item => [item.id, item]));
-    assert.deepEqual(ids.map(id => byId.get(id).merge), cases.map(([, expected]) => expected));
-    // 칸반이 같은 결정을 머지 요청으로 보는지와 하나씩 같다.
-    const stored = new Map(store.list({dashboard: true}).map(decision => [decision.id, decision]));
-    assert.deepEqual(ids.map(id => isMergeRequest(stored.get(id))), cases.map(([, expected]) => expected));
-  } finally { server.close(); }
+  // 응답은 결정을 20건(TODAY_LIMITS.decisions)까지만 실으므로 나눠서 묻는다.
+  for (let at = 0; at < all.length; at += 20) {
+    const cases = all.slice(at, at + 20);
+    const home = makeHome(), repo = tmp('repo');
+    const work = addWork(home, repo, 'work-merge');
+    const store = new DecisionStore(home, {notify: () => ({delivered: true})});
+    const ask = address => store.request(null, {chat: true, work, question: `머지할까요? ${address}`,
+      options: ['머지', '보류'], recommendation: '머지', reason: '이유\n- 확인 경로 없음: 시험'}, 'demo-슈퍼감독');
+    const ids = cases.map(([address]) => ask(address).id);
+    const server = await serve(home, withSessions(home));
+    try {
+      const {mine} = JSON.parse((await server.call(pathOf(repo))).text);
+      const byId = new Map(mine.decisions.items.map(item => [item.id, item]));
+      assert.deepEqual(ids.map(id => byId.get(id).merge), cases.map(([, expected]) => expected));
+      // 칸반이 같은 결정을 머지 요청으로 보는지와 하나씩 같다.
+      const stored = new Map(store.list({dashboard: true}).map(decision => [decision.id, decision]));
+      assert.deepEqual(ids.map(id => isMergeRequest(stored.get(id))), cases.map(([, expected]) => expected));
+    } finally { server.close(); }
+  }
 });
 
 test('today 5767797f-6 경보의 역할 집합은 막힌 것과 같이 조율 카드를 뺀다', () => {
