@@ -365,3 +365,17 @@ test('F3: 150% 방어선·숫자 뒤 손상·중복·미완결 보조 줄을 구
   assert.equal(assessMachineMemory(once, tail, 2).resolved, undefined);
   assert.equal(assessMachineMemory(once, tail, 2).state.normalCycles, 0);
 });
+
+// KDN-TODO-174: 한도가 1000인데 100까지만 오고 줄바꿈이 없으면 100/100 = 100%로 읽힌다. 150% 방어선 안쪽이라 줄 완결 검사만 거른다.
+test('KDN-TODO-174: 줄바꿈 없이 잘린 한도가 방어선 안쪽 비율이어도 그 축은 모름이고 울리지 않는다', () => {
+  const complete = raw({segments: 400, pages: 100, pageLimit: 1000});
+  const cut = complete.slice(0, complete.lastIndexOf('1000') + 3);
+  assert.ok(cut.endsWith('vm.compressor.pages_compressed_limit: 100'));
+  const parsed = parseMachineMemory(cut);
+  assert.equal(parsed.pagePct, null);
+  assert.equal(parsed.segmentPct, 40, '완결된 줄은 그대로 쓴다');
+  assert.equal(parsed.known, false);
+  assert.equal(parsed.recoveryAllowed, false);
+  assert.equal(assessMachineMemory({}, parsed, 1).alert, undefined);
+  assert.equal(parseMachineMemory(cut + '\n').pagePct, 100, '같은 값도 줄이 끝났으면 100%다');
+});

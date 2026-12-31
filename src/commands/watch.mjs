@@ -35,7 +35,7 @@ import { floor } from "../floor.mjs";
 import { appendLedger, ledgerHome, readLedger } from "../ledger.mjs";
 import { runWatch } from "../watch-runner.mjs";
 import { createStoppedWatch } from "../watch-stopped.mjs";
-import {createMachineMemoryWatch} from '../watch-machine-memory.mjs';
+import {createMachineMemoryWatch, readOngoingMachineAlert} from '../watch-machine-memory.mjs';
 import { die, sessionName, lastStartFor, recordedPid } from "../cli-basics.mjs";
 import { guardedSend } from "../cli-guarded-send.mjs";
 import { HUMAN_IDLE_MS, forcedIdleMsFor, humanIdleMsFor, isNotificationHold } from "../notification-guard.mjs";
@@ -522,7 +522,8 @@ export function cmdWatch(argv, flags) {
   return runWatch({
     home: ledgerHome(),
     metrics,
-    machineMemory: createMachineMemoryWatch({home: ledgerHome()}),
+    machineMemory: createMachineMemoryWatch({home: ledgerHome(),
+      previousAlert: now => readOngoingMachineAlert(ledgerHome(), {now})}),
     collections,
     runtime:captureRuntimeVersion(),
     floor,
