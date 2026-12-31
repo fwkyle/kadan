@@ -76,6 +76,15 @@ test('조회마다 제한 시간을 넘긴다: 창 열기 전은 남은 시간(�
     assert.deepEqual(finish('rottie'), {alternateOn: 0});
     assert.deepEqual(timeouts, [700]);
   }));
+  // 기다림이 500ms보다 짧으면 창을 연 뒤의 조회는 그 기다림까지만이다(500ms로 늘리지 않는다).
+  withEnv({KADAN_ALT_CHECK_MS: '250'}, () => withClock(() => {
+    timeouts.length = 0;
+    const finish = checkAlternateScreen({floor: tmuxFloor, session: 'kadan-x', warn: () => {},
+      read: (_session, timeout) => { timeouts.push(timeout); return '0'; }});
+    assert.deepEqual(timeouts.splice(0), [500, 500, 500, 500]);
+    assert.deepEqual(finish('rottie'), {alternateOn: 0});
+    assert.deepEqual(timeouts, [250]);
+  }));
   // 창을 연 뒤의 조회는 기다림이 길어도 1초까지다.
   withEnv({KADAN_ALT_CHECK_MS: '5000'}, () => withClock(() => {
     const after = [];
