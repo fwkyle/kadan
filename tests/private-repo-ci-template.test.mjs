@@ -214,12 +214,14 @@ esac
     ['네트워크', 1, 'connect: connection refused'], ['인증', 1, 'HTTP 401: Bad credentials'], ['권한', 1, 'HTTP 403: Forbidden']]) {
     assert.equal(run(code, '', err), '', `${label}: 관문 입력이 빈다`);
   }
-  // 빈 입력은 실제 관문이 통과시키지 않는다.
+  // 빈 입력은 실제 관문이 입력 오류(종료 2)로 거절한다.
   const home = fs.mkdtempSync(path.join(process.env.KADAN_HOME, 'line-home-'));
   createDatabase(home); writeStorageMarker(home, 'sqlite');
   const gate = spawnSync(process.execPath, [CLI, 'merge-gate', 'repo/w'], {input: '', encoding: 'utf8', timeout: 20_000,
     env: {...process.env, KADAN_HOME: home, KADAN_WINDOW: 'none', KADAN_ROLE: ''}});
-  assert.notEqual(gate.status, 0, gate.stdout);
+  assert.equal(gate.status, 2, gate.stderr);
+  assert.match(gate.stderr, /stdin이 JSON이 아닙니다/);
+  assert.equal(gate.stdout, '');
 });
 
 test('kadan-super 지침: 검사 이름이 없으면 test, PR의 test Check Run 선확인, 없으면 틀부터', () => {
