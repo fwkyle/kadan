@@ -54,6 +54,14 @@ test('hold, done, waiting or task change cancels; different PID never resumes',(
   f.tick();assert.equal(f.sent.length,0,mode);
  }
 });
+test('역할 잠금이 잠깐 잡혀 못 보낸 작업자 재개는 포기하지 않고 다시 예약한다(KDN-TODO-015)',()=>{
+ const f=fixture(),resume=f.opts.resume;
+ f.opts.resume=()=>{throw Object.assign(Error('busy'),{code:'KADAN_ROLE_LOCK_BUSY',delivery:'not-sent'})};
+ f.tick();f.setTime(60000);f.tick();
+ assert.deepEqual([f.entries.at(-1).action,f.entries.at(-1).reason],['cancelled','send-held']);
+ f.opts.resume=resume;f.tick();assert.equal(f.entries.at(-1).action,'scheduled');
+ f.setTime(f.entries.at(-1).dueAt);f.tick();assert.equal(f.sent.length,1);
+});
 test('delivery failure consumes attempt, does not resend even on a new error',()=>{
  const f=fixture();f.opts.resume=()=>{throw Error('ambiguous send')};f.tick();f.setTime(60000);f.tick();
  assert.equal(f.entries.at(-1).action,'delivery-failed');

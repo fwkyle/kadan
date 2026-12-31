@@ -78,6 +78,14 @@ test('(a) 재우기가 끝나기를 기다린 발령·원문 전송은 상태를
   }
 });
 
+// 산 주인이 쥔 잠금 폴더를 직접 둔다(이 프로세스의 쥔 목록에는 없다: 다른 프로세스의 잠금과 같다).
+function otherHolder(home) {
+  const lock = recoveryLockPath(home, session), owner = path.join(lock, 'owner-00000000-0000-4000-8000-000000000001.json');
+  fs.mkdirSync(lock);
+  fs.writeFileSync(owner, JSON.stringify({pid: process.ppid, startToken: null, bootTimeMs: null, startedAt: 1}));
+  return () => { fs.unlinkSync(owner); fs.rmdirSync(lock); };
+}
+
 // kadan mail 명령 전체: 원장을 읽은 뒤 잠금을 기다리는 사이 받는 역할이 잠든다.
 function mailWhile(t, w, argv, flags, during) {
   const saved = {home: process.env.KADAN_HOME, role: process.env.KADAN_ROLE}, out = [], err = [];
@@ -106,6 +114,19 @@ test('(a) 기다리는 사이 잠든 역할 앞 일반 우편은 보관하고 �
   assert.match(err, new RegExp(`받는 역할 ${role}은\\(는\\) 잠들어 있습니다 — 깨우기: kadan wake ${role}`));
   assert.deepEqual(w.state.sent, []);
   assert.equal(readLedger(w.home).at(-1).transport, 'mailbox');
+});
+
+test('(c) 잠금이 끝내 풀리지 않으면 kadan mail은 보관하고 정상으로 끝난다', t => {
+  const w = world();
+  let clock = Date.now(), release = null;
+  // 2초를 실제로 기다리지 않는다: 볼 때마다 시계를 1초씩 민다.
+  const {out} = mailWhile(t, w, [role, '안녕'], {}, () => {
+    release = otherHolder(w.home);
+    t.mock.method(Date, 'now', () => (clock += 1000));
+  });
+  release();
+  assert.equal(JSON.parse(out.split('\n')[0]).status, 'stored');
+  assert.deepEqual([w.state.sent, readLedger(w.home).at(-1).transport], [[], 'mailbox']);
 });
 
 test('(b) 전송이 먼저 잡으면 전달과 기록이 끝날 때까지 재우기가 끼지 못하고, 뒤이은 재우기는 새 발령을 보고 거절한다', () => {

@@ -156,7 +156,7 @@ test('새 입력과 일시 화면 변경이 겹친 취소도 되살아나지 않
 
 test('화면 변경·send-held로 먼저 취소된 뒤 새 입력이 오면 같은 429는 다시 예약하지 않고, 입력이 없거나 새 429면 재개한다', () => {
   const {fingerprint} = terminal429(screen(1), 0), prior = {priorFingerprint: fingerprint, scheduledAt: 0};
-  // send-held는 solo에만 있다(작업자의 같은 보류는 전달 실패로 닫힌다).
+  // 입력 보호의 send-held는 solo에만 있다(작업자의 같은 보류는 전달 실패로 닫힌다).
   for (const [solo, reason] of [[true, 'inactive-or-screen-changed'], [false, 'inactive-or-screen-changed'], [true, 'send-held']]) {
     for (const input of ['direct', 'mailbox', null]) {
       const label = JSON.stringify({solo, reason, input}), f = fixture(), sendHeld = reason === 'send-held';
