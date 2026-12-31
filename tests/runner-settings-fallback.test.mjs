@@ -220,3 +220,103 @@ test('감시 AI(watch): codex만 고르고, 1순위+폴백을 상한까지 호�
   assert.match(shown.launch.watch, /KADAN_JUDGE_MODEL=zai\/glm-5.3 KADAN_JUDGE_EFFORT=high/);
   assert.match(shown.fallback.watch[0].cmd, /KADAN_JUDGE_MODEL=xai\/grok-4.7-build-fast/);
 });
+
+// ---- KDN-TODO-1173: 저장한 뒤 실행기의 모델 목록에서 빠진 대체 후보 ----
+// 가짜 실행기(잠자는 스크립트)와 격리 tmux 소켓, 임시 폴더의 모델 목록 파일만 쓴다.
+const FIX = "--revision N --reason <이유>", CHANGE = "--set '<실행기:모델[:강도],…>'";
+function fallbackRig() {
+  const f = fixture(), file = path.join(f.home, 'runner-settings.json'), fake = path.join(f.home, 'fake-runner');
+  fs.writeFileSync(fake, '#!/bin/sh\nexec sleep 30\n', {mode:0o755});
+  const glm = {runner:'codex', model:'zai/glm-5.3', effort:'high'}, swe = {runner:'devin', model:'swe-2-max'};
+  setFallback(f.home, {role:'worker', items:[swe, glm], ...f.meta(6)});
+  const edit = change => {
+    const s = JSON.parse(fs.readFileSync(file, 'utf8'));
+    change(s);
+    fs.writeFileSync(file, JSON.stringify(s));
+  };
+  edit(s => {
+    s.runners.codex.spawn = `${fake} --model {model} -c model_reasoning_effort="{effort}"`;
+    s.runners.devin.spawn = `${fake} --model {model}`;
+    s.presets.B = structuredClone(s.presets['기본']);
+    s.presets.B.roles['worker-hard'] = s.presets.B.roles.worker;
+    s.presets.B.fallback['worker-hard'] = [glm];
+  });
+  const socket = `runner-unlisted-${process.pid}-${Date.now()}`;
+  const env = {...process.env, KADAN_HOME:f.home, KADAN_SOCKET:socket, KADAN_FLOOR:'tmux', KADAN_WINDOW:'none',
+    KADAN_CODEX_MODELS_CACHE:f.cache, KADAN_ROLE:'시험-슈퍼', KADAN_ALT_CHECK_MS:'0',
+    KADAN_TRUST_TRIES:'1', KADAN_TRUST_INTERVAL_MS:'1'};
+  for (const name of ['TMUX', 'TMUX_PANE', 'KADAN_LITE_HOME']) delete env[name];
+  const run = (...args) => spawnSync(process.execPath, [cli, ...args], {env, encoding:'utf8', timeout:15000});
+  const start = (role, ...args) => run('start', role, '--hidden', '--no-prompt', '--profile', 'worker', ...args);
+  const alive = role => spawnSync('tmux', ['-L', socket, 'has-session', '-t', `=kadan-${role}`], {env}).status === 0;
+  const starts = role => readLedger(f.home).filter(e => e.kind === 'start' && e.role === role && e.cmd);
+  return {...f, edit, run, start,
+    list: models => fs.writeFileSync(f.cache, JSON.stringify({models})),
+    refused(role, expected, ...args) {
+      const p = start(role, ...args);
+      assert.deepEqual([p.status, alive(role), starts(role).length], [2, false, 0], `${role} ${p.stderr}`);
+      assert.equal(lastLine(p), expected);
+    },
+    started(role, ...args) {
+      const p = start(role, ...args);
+      assert.deepEqual([p.status, alive(role), starts(role).length], [0, true, 1], `${role} ${p.stderr}`);
+      return starts(role)[0];
+    },
+    cleanup: () => spawnSync('tmux', ['-L', socket, 'kill-server'], {env})};
+}
+// 앞줄에는 역할 이름 안내가 붙을 수 있다.
+const lastLine = p => p.stderr.trim().split('\n').at(-1).replace(/^오류: /u, '');
+const without = model => codexModels.filter(item => item.slug !== model);
+
+test('1173 모델 목록을 읽었는데 대체 후보가 없으면 세션을 만들기 전에 거절하고 고칠 명령을 알린다(codex 목록 파일·등록 목록)', () => {
+  const r = fallbackRig();
+  try {
+    r.list(without('zai/glm-5.3'));
+    const codex = (slot, at = '') => `모델 목록에 없는 모델: zai/glm-5.3 — 지금 codex에서 고를 수 없다 (${slot}). 다른 번호를 고르거나, `
+      + `kadan runners fallback ${slot.split(' ')[0]}${at} ${CHANGE} ${FIX}로 목록을 바꿔라`;
+    r.refused('un-codex', codex('worker 폴백 2번'), '--fallback', '2', '--reason', '429');
+    r.refused('un-hard', codex('worker-hard 폴백 1번', ' --preset B'),
+      '--preset', 'B', '--difficulty', 'hard', '--fallback', '1', '--reason', '429');
+    // 직접 등록하는 실행기: 목록에 있으면 뜨고, 빠지면 거절하며, 안내한 등록 명령을 그대로 치면 다시 뜬다.
+    r.started('un-listed', '--fallback', '1', '--reason', '429');
+    r.edit(s => { s.runners.devin.models = []; });
+    r.refused('un-devin', '모델 목록에 없는 모델: swe-2-max — 지금 devin에서 고를 수 없다 (worker 폴백 1번). 다른 번호를 고르거나, '
+      + `kadan runners fallback worker ${CHANGE} ${FIX}로 목록을 바꾸거나, `
+      + `kadan runners model devin swe-2-max ${FIX}로 모델을 등록해라`, '--fallback', '1', '--reason', '429');
+    const added = r.run('runners', 'model', 'devin', 'swe-2-max', '--revision', '7', '--reason', '다시 등록');
+    assert.equal(added.status, 0, added.stderr);
+    r.started('un-devin', '--fallback', '1', '--reason', '429');
+  } finally { r.cleanup(); }
+});
+
+test('1173 모델 목록을 읽지 못하면 거절하지 않고 전처럼 띄운다(파일 없음·깨진 JSON·배열 아님)', () => {
+  const r = fallbackRig();
+  try {
+    const go = role => assert.equal(r.started(role, '--fallback', '2', '--reason', '429').fallbackIndex, 2);
+    go('un-ok');
+    const broken = {'un-broken': '{"models":[', 'un-shape': '{"models":{}}', 'un-null': 'null', 'un-empty': ''};
+    for (const [role, text] of Object.entries(broken)) {
+      fs.writeFileSync(r.cache, text);
+      go(role);
+    }
+    fs.renameSync(r.cache, `${r.cache}.moved`);
+    go('un-missing');
+  } finally { r.cleanup(); }
+});
+
+test('1173 설정값 시작과 --cmd는 목록을 보지 않고, 막은 모델·빈 강도 거절이 먼저다', () => {
+  const r = fallbackRig();
+  try {
+    r.list([]);
+    r.started('un-settings');
+    r.started('un-cmd', '--cmd', 'sleep 30', '--reason', '직접 지정');
+    r.edit(s => { delete s.presets['기본'].fallback.worker[1].effort; });
+    const effort = r.start('un-order', '--fallback', '2', '--reason', '429');
+    assert.equal(effort.status, 2);
+    assert.match(lastLine(effort), /^강도가 비어 있다: worker 폴백 2번/u);
+    r.edit(s => { s.blocked.push({model:'zai/glm-5.3', reason:'시험 차단'}); });
+    const blocked = r.start('un-order', '--fallback', '2', '--reason', '429');
+    assert.equal(blocked.status, 2);
+    assert.match(lastLine(blocked), /^정책으로 막은 모델: zai\/glm-5\.3/u);
+  } finally { r.cleanup(); }
+});
