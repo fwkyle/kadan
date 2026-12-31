@@ -489,6 +489,30 @@ test('KDN-TODO-175 순회 기록의 시각을 읽지 못하면 이어졌는지 �
   assert.equal(m.seek(epoch + 6 * MIN), null);
 });
 
+test('KDN-TODO-175 시각이 거꾸로 기록됐으면 이어졌다는 증거가 아니므로 울리고, 같은 시각과 15분 경계는 이어진다 (603a8bb3-1)', async () => {
+  const at = minute => new Date(epoch + minute * MIN).toISOString();
+  const prepare = (alertAt, cycles) => {
+    const m = memoryHome();
+    m.put({kind: 'alert', id: 'machine:memory', alertKind: '기기메모리', level: 'RED', by: 'watch', recipient: '@user',
+      since: epoch, stage: 2, delivered: true, t: at(alertAt)});
+    for (const minute of cycles) m.put({kind: 'watch-cycle', by: 'watch', t: at(minute)});
+    return m;
+  };
+  const cases = [
+    ['알림·순회 60분 → 현재 1분', 60, [60], 1, 1],
+    ['알림·순회 60분 → 순회 0분 → 현재 1분', 60, [60, 0], 1, 1],
+    ['알림 0분 → 순회 10분 → 5분 → 현재 11분', 0, [10, 5], 11, 1],
+    ['모두 같은 시각', 0, [0, 0], 0, 0],
+    ['정확히 15분 간격', 0, [15, 30], 45, 0],
+  ];
+  const seen = [];
+  for (const [label, alertAt, cycles, now] of cases) {
+    const m = prepare(alertAt, cycles), found = m.seek(epoch + now * MIN);
+    seen.push([label, found, (await m.start([98], {from: now})).notices.length]);
+  }
+  assert.deepEqual(seen, cases.map(([label, , , , rings]) => [label, rings ? null : {since: epoch, stage: 2}, rings]));
+});
+
 test('KDN-TODO-175 부팅 시각의 기본값도 넘겨받은 now에서 잰다 (16c55f78-3)', () => {
   const {home, put} = memoryHome(), old = Date.parse('2020-01-01T00:00:00Z');
   put({kind: 'alert', id: 'machine:memory', alertKind: '기기메모리', level: 'RED', by: 'watch', recipient: '@user',

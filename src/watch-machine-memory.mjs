@@ -91,7 +91,8 @@ export function readOngoingMachineAlert(home, {now = Date.now(), bootedAt = now 
     const alertedAt = Date.parse(alert.t);
     if (!Number.isFinite(alert.since) || !(alertedAt >= bootedAt)) return null;
     let later = now;
-    const joins = at => { const near = later - at <= CYCLE_STALE_MS; later = at; return near; }; // 못 읽은 시각(NaN)은 거짓이다
+    // 못 읽은 시각(NaN)과 거꾸로 간 시각은 이어졌다는 증거가 아니다.
+    const joins = at => { const near = later >= at && later - at <= CYCLE_STALE_MS; later = at; return near; };
     for (const cycle of db.prepare(`SELECT json_extract(payload,'$.t') AS t ${rows} AND seq>? ORDER BY seq DESC`)
       .iterate(ledgerStreams.system, 'watch-cycle', found.seq)) if (!joins(Date.parse(cycle.t))) return null;
     return joins(alertedAt) ? {since: alert.since, stage: alert.stage} : null;
