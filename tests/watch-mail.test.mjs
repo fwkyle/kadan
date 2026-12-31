@@ -825,7 +825,7 @@ test('비서 앞 우편: 일반 역할이 보냈거나 키로 전달된 우편�
   }
 });
 
-test('슈퍼감독 → 비서 저장 우편도 사람 입력 보호·일시정지·닫힌 업무 규칙은 그대로다',()=>{
+test('슈퍼감독 → 비서 저장 우편도 사람 입력 보호·일시정지 규칙은 그대로다',()=>{
   const f=secretaryFixture();let hold={code:'KADAN_HUMAN_ACTIVE',message:'보류'};
   const watch=new MailWatch({record:e=>f.record(e),send:(...args)=>f.send(...args),hold:()=>hold});
   f.run(watch);f.run(watch);assert.equal(f.sent.length,0);
@@ -835,9 +835,28 @@ test('슈퍼감독 → 비서 저장 우편도 사람 입력 보호·일시정�
   const late=secretaryFixture(),send=late.send;
   late.send=()=>{throw Object.assign(Error('보류'),{code:'KADAN_HUMAN_ACTIVE',delivery:'not-sent'});};
   late.run();late.send=send;late.run();assert.equal(late.sent.length,1);
-  for(const status of ['hold','done','cancelled']) {
-    const g=secretaryFixture({workKey:'r/w'});g.works=[{key:'r/w',status,executions:[]}];
-    g.run();assert.equal(g.sent.length,0,status);
+  const paused=secretaryFixture({workKey:'r/w'});paused.works=[{key:'r/w',status:'hold',executions:[]}];
+  paused.run();paused.now=400000;paused.run();assert.equal(paused.sent.length,0);
+});
+
+test('슈퍼감독 → 비서 저장 우편은 연결 업무가 done/cancelled로 닫혀도 한 번만 알린다(TODO:KDN-TODO-1162)',()=>{
+  for(const status of ['done','cancelled']) for(const link of [{workKey:'r/w'},{executionKey:'r/e'}]) {
+    const f=secretaryFixture(link),label=`${status} ${JSON.stringify(link)}`;
+    f.works=[{key:'r/w',status,executions:[{key:'r/e'}]}];
+    f.run();assert.deepEqual(f.sent.map(([to])=>to),['비서'],label);
+    // 매번 새 감시기로 돌려 재시작 뒤에도 다시 알리지 않는지 함께 본다.
+    f.now=400000;f.run();assert.equal(f.sent.length,1,label);
+  }
+});
+
+test('비서 앞 우편: 닫힌 업무 예외는 슈퍼감독이 보낸 저장 우편에만 있다',()=>{
+  const parents=new Map([['boss','top'],['top','@user']]);
+  const link={workKey:'r/w'};
+  for(const status of ['done','cancelled']) for(const [label,f] of [
+    ['작업자',secretaryFixture(link,{profile:'worker',parents})],['일반감독',secretaryFixture(link,{profile:'conductor',parents})],
+    ['프로필 모름',secretaryFixture(link,{profile:null,parents})],['키 전달',secretaryFixture({...link,keyDelivery:'sent'})]]) {
+    f.works=[{key:'r/w',status,executions:[]}];
+    f.now=400000;f.run();assert.equal(f.sent.length,0,`${status} ${label}`);
   }
 });
 

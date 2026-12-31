@@ -13,6 +13,7 @@ import {notificationHold, sendTmux} from '../src/floor-tmux.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
 import {createWatchLedgerHandle} from '../src/watch-ledger-handle.mjs';
 import {NotifyHoldTracker, NOTIFY_FORCE_AT, NOTIFY_WARN_AT} from '../src/watch-notify-hold.mjs';
+import {formatAlertBody} from '../src/watch-alert-body.mjs';
 import * as S from './fixtures/choice-dialog-screens.mjs';
 import * as Q from './fixtures/question-dialog-screens.mjs';
 
@@ -234,6 +235,25 @@ for (const [name, [makeFloor, state, code]] of Object.entries(stuck)) {
     assert.equal(f.delivery(report).delivery, 'sent', '풀리면 전달한다');
   });
 }
+
+test('herdr 기록 보기 중이면 강제 차례에도 넣지 않고 알림밀림 문구도 그렇게 말하며, 기록 보기가 끝나면 한 번 전달한다', () => {
+  const f = fixture({makeFloor: herdrFloor});
+  f.scroll = 4;
+  const report = f.submit('정체', '보류될 보고');
+  for (let n = 1; n <= NOTIFY_FORCE_AT + 1; n++) f.cycle();
+  assert.deepEqual(f.pasted, [], '6번째 강제 차례에도 전송 0회');
+  const [alert] = f.tracker.alerts();
+  assert.equal(alert.holdCode, 'KADAN_HERDR_SCROLLED');
+  const body = formatAlertBody(alert);
+  assert.match(body, /그 창이 과거 기록을 보는 중이라 기록 보기가 끝날 때까지 넣지 않음\)$/u);
+  assert.doesNotMatch(body, /입력 보호 없이 넣음/u);
+  f.scroll = 0;
+  f.cycle();
+  assert.deepEqual(f.pasted.map(p => p.role), ['boss'], '풀린 뒤 다음 차례에 전달');
+  f.cycle();
+  assert.equal(f.pasted.length, 1, '한 번만');
+  assert.equal(f.delivery(report).delivery, 'sent');
+});
 
 const freed = {
   'tmux 사람 입력': [tmuxFloor, {typed: 1}],
