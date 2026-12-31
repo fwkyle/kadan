@@ -290,8 +290,15 @@ test('끊긴 전송의 잠금을 휴지통으로 못 옮기면 기다리지 않�
   const refused = options => {
     try { withRecoveryLock(home, SESSION, () => assert.fail('되찾음'), {...quiet, ...options}); } catch (error) { return error; }
   };
-  const started = Date.now(), error = refused({waitMs: 60_000});
-  assert.ok(Date.now() - started < 30_000, '다시 해도 같으므로 60초를 기다리지 않는다');
+  const mkdir = fs.mkdirSync;
+  let tries = 0, error;
+  // 기다리면 잠금 자리를 거듭 만들어 본다. 두 번째에서 바로 실패시켜 실제로 기다리지 않고 가른다.
+  fs.mkdirSync = (...args) => {
+    if (args[0] === lock && ++tries > 1) throw new Error('다시 해도 같은데 기다렸다');
+    return mkdir(...args);
+  };
+  try { error = refused({waitMs: 60_000}); } finally { fs.mkdirSync = mkdir; }
+  assert.equal(tries, 1);
   assert.equal(error.lockBusy, true);
   assert.match(error.message, /TRASH_SETTING_CORRUPT/);
   assert.match(error.message, /도중에 끊긴 전송/);
