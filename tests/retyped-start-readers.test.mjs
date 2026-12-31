@@ -235,6 +235,39 @@ test('F33 현황 모델: 다시 침은 모델을 지키고, 모델 없는 새 �
   assert.equal(buildCardCenter({cards: [], entries: stopped, tree: []}).models[ROLE].model, 'opus', '끈 뒤에도 마지막 세대의 모델');
 });
 
+// KDN-TODO-1163: 과거 원장에는 따옴표가 남은 실행기 이름이 있다. 원장은 고치지 않고 화면마다 startDisplay와 같은 이름을 보인다.
+test('따옴표 섞인 과거 실행기 이름: 역할 목록 API·현황 모델이 kadan status·kadan tree와 같은 이름을 보인다', () => {
+  for (const [harness, cmd, want] of [
+    ["codex'", "'/opt/bin/codex' '--model' 'gpt-x'", 'codex'],
+    ["'codex'", "'codex' 'resume' 'c1' '--model' 'gpt-x' --no-alt-screen", 'codex'],
+    ['claude', 'claude --model opus', 'claude'],
+    ['codex', undefined, 'codex'], // 명령이 없는 옛 기록은 적힌 이름 그대로다
+  ]) {
+    const start = L(1, 'gpt-x', {harness, cmd}), entries = cmd ? [start, R(2)] : [start];
+    assert.equal(startDisplay(start).harness, want, cmd);
+    const tree = buildTree(entries, {[SESSION]: {alive: true, pid: pidOf(entries)}}).flatMap(b => b.roles)[0];
+    assert.equal(tree.harness, want, `트리: ${cmd}`);
+    assert.equal(buildCardCenter({cards: [], entries, tree: []}).models[ROLE].harness, want, `현황 모델: ${cmd}`);
+    const home = dbHome();
+    for (const entry of entries) appendLedger(entry, home);
+    for (const options of [{}, {readEntries: () => readLedger(home)}]) {
+      assert.equal(liveRow(home, entries, options)().live[0].harness, want, `역할 목록: ${cmd}`);
+    }
+    assert.equal(readLedger(home).find(e => e.kind === 'start').harness, harness, '원장 기록은 그대로다');
+  }
+});
+
+test('실행기 칸이 빈 기록: 현황 모델은 빈 글자, 역할 목록은 null이다(모름을 지어내지 않는다)', () => {
+  for (const harness of [undefined, '']) {
+    const entries = [L(1, 'gpt-x', {harness, cmd: 'mytool --model gpt-x'})], home = dbHome();
+    assert.equal(buildCardCenter({cards: [], entries, tree: []}).models[ROLE].harness, '');
+    for (const entry of entries) appendLedger(entry, home);
+    for (const options of [{}, {readEntries: () => readLedger(home)}]) {
+      assert.equal(liveRow(home, entries, options)().live[0].harness, null);
+    }
+  }
+});
+
 test('F37 카드 모델: stop 없이 사라진 뒤 다른 모델로 다시 띄워도 앞선 카드는 옛 모델이다', () => {
   const minute = n => Date.parse(at(n));
   const entries = [L(1, 'opus'), R(2), L(20, 'sonnet', {panePid: '2'}), R(21, {panePid: '2'})];

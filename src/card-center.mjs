@@ -6,7 +6,7 @@ import { workEntries, effectiveCardRole, cardHandovers } from './handover-state.
 import {isEnded} from './status-labels.mjs';
 import {currentRuns,listFactsOf} from './card-list-facts.mjs';
 import {advanceStart,shownStart} from './lifecycle-tail.mjs';
-import {startModel} from './cli-family.mjs';
+import {startDisplay,startModel} from './cli-family.mjs';
 
 // 실행 명령에서 추론 강도를 읽는다. 실행기마다 강도 플래그가 다르다: codex는 model_reasoning_effort, claude는 --effort, omo는 --thinking.
 // 하나만 읽으면 다른 실행기의 강도가 화면에서 빈칸이 된다(2026-09-12 fable 발령에서 실제로 빔).
@@ -90,7 +90,8 @@ export function buildCardCenter({cards,entries,tree,runtimeKnown=true,now=Date.n
   }
   for(const [role,state] of generations) {
     const e=shownStart(state),model=startModel(e);
-    if(model)models[role]={harness:e.harness||'',model,at:e.t||'',effort:effortOfCmd(e.cmd)};
+    // 과거 기록의 따옴표 섞인 실행기 이름(`codex'`)은 kadan status와 같은 읽기로 바로잡는다. 빈 칸은 빈 글자 그대로다.
+    if(model)models[role]={harness:e.harness?startDisplay(e).harness:'',model,at:e.t||'',effort:effortOfCmd(e.cmd)};
   }
   const classify=run=>{
     const role=roles.get(run.role);

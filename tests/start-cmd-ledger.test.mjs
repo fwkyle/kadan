@@ -7,6 +7,18 @@ import { buildStartLedgerEntry, describeStartCmd } from "../src/cli.mjs";
 import { serializeWords } from "../src/codex-option-merge.mjs";
 import { withInlineScreen } from "../src/inline-screen.mjs";
 
+// KDN-TODO-1164: 옛 읽기(4176552 정규식)는 따옴표 친 글 안의 `--model` 문구를 실제 옵션보다 먼저 잡았다.
+// 옛 값이 옵션 자리의 값이 아니었던 명령만 여기 적는다: 명령 → [옛 오독, 실제 옵션 자리의 모델]. 나머지 명령의 결과는 그대로다.
+const MISREAD_FIXED = {
+  [`codex '--model' 'gpt-real' "explain --model demo"`]: ["demo", "gpt-real"],
+  [`codex -m gpt-real "explain --model demo"`]: ["demo", "gpt-real"],
+  [`'codex' '--model' 'gpt-real' 'explain --model demo' --no-alt-screen`]: ["demo", "gpt-real"],
+  [`codex "describe --model x" --model fixture-old`]: ["x", "fixture-old"],
+  [`codex -p 'a --model b' --model=gpt-z`]: ["b", "gpt-z"],
+  [`codex --config 'p="--model z"' --model fixture-old`]: ["z", "fixture-old"],
+  [`codex -m a "--model b"`]: ["b", "a"],
+};
+
 test("codex 명령이면 실행기와 모델을 원장에 남기고 명령 원문도 보존한다 — 2026-09-06", () => {
   const entry = buildStartLedgerEntry({
     floorName: "tmux",
@@ -136,14 +148,14 @@ test("따옴표 친 프롬프트 끝이 --model이어도 실제 --model 옵션 �
 });
 
 test("프롬프트·옵션·복원 명령 꼴별 모델 칸: 따옴표 없는 꼴은 원래 코드(4176552)와 같고 따옴표 친 옵션만 새로 읽는다", () => {
-  // 앞 6줄의 기대값은 이 묶음을 넣기 전 코드(4176552)가 같은 입력에 낸 실제 출력이다(프롬프트 안의 `--model x`를 값으로 읽는
-  // 기존 한계도 그대로다). 뒤 4줄은 따옴표 친 꼴로, 원래 코드는 대부분 모델을 못 읽었고 harness에 따옴표가 남았다(2026-11-20 TODO 18행).
+  // 앞 6줄의 기대값은 이 묶음을 넣기 전 코드(4176552)가 같은 입력에 낸 실제 출력이다(옵션 자리에 모델이 없을 때 프롬프트 안의
+  // `--model x`를 값으로 읽는 기존 한계도 그대로다). 옵션 자리에 모델이 있는 1·5번째 줄만 그 값으로 바로잡았다(MISREAD_FIXED). 뒤 4줄은 따옴표 친 꼴로, 원래 코드는 대부분 모델을 못 읽었고 harness에 따옴표가 남았다(2026-11-20 TODO 18행).
   const cases = [
-    ['codex "describe --model x" --model fixture-old', "x"],
+    ['codex "describe --model x" --model fixture-old', "fixture-old"],
     ['codex "describe --model x"', "x"],
     ['codex --model="gpt-x" -c a=b', "gpt-x"],
     ["codex --model='gpt-x'", "gpt-x"],
-    ["codex -p 'a --model b' --model=gpt-z", "b"],
+    ["codex -p 'a --model b' --model=gpt-z", "gpt-z"],
     ["codex --model=gpt-x", "gpt-x"],
     [`'codex' '--model' 'gpt-x' '-c' 'k=v'`, "gpt-x"],
     [`'codex' '--model=gpt-x'`, "gpt-x"],
@@ -174,7 +186,7 @@ test("기대 결과 표: 모델·실행기 칸 — 재검수 반례 포함", () 
   }
 });
 
-test("main 동치: 4176552의 모델 읽기가 값을 내는 입력은 새 함수도 같은 값을 낸다", () => {
+test("main 동치: 4176552의 모델 읽기가 값을 내는 입력은 바로잡은 오독(MISREAD_FIXED) 말고는 새 함수도 같은 값을 낸다", () => {
   // 4176552 src/cli-start-support.mjs의 모델 읽기 원문(사본).
   const mainModel = text => text.match(/--model[=\s]+["']*([^\s"']+)["']*/)?.[1];
   const commands = [
@@ -190,7 +202,7 @@ test("main 동치: 4176552의 모델 읽기가 값을 내는 입력은 새 함�
     `'codex' '--model=gpt-x'`, `'codex' '--model' 'gpt-x' '-c' 'k=v'`,
   ];
   for (const cmd of commands) {
-    const expected = mainModel(cmd.trim());
+    const expected = MISREAD_FIXED[cmd]?.[1] ?? mainModel(cmd.trim());
     if (expected !== undefined) assert.equal(describeStartCmd(cmd).model, expected, cmd);
   }
   // 원래 못 읽던 따옴표 친 낱말만 새로 읽는다.
@@ -250,7 +262,7 @@ const BEYOND_MAIN = {
   [`'codex' 'say' '--model' 'x' extra`]: ["codex", "x"],
   [`LC_ALL=C 'codex' '--model' 'gpt-x' plain`]: ["codex", "gpt-x"],
 };
-test("main 동치 불변식: main(4176552)이 읽던 모델·실행기는 그대로다 — 지난 세 검수 반례 전부", () => {
+test("main 동치 불변식: main(4176552)이 읽던 모델·실행기는 바로잡은 오독 말고는 그대로다 — 지난 세 검수 반례 전부", () => {
   const inputs = [
     "codex", "claude", 'codex -p lite --model gpt-6-astra -c model_reasoning_effort="medium"', "codex --model=gpt-6-sol",
     "LC_ALL=C /opt/homebrew/bin/claude --model claude-fable-5-1", "omo --model openai-codex/gpt-6-astra --thinking high",
@@ -272,13 +284,38 @@ test("main 동치 불변식: main(4176552)이 읽던 모델·실행기는 그대
       assert.deepEqual([described.harness, described.model], BEYOND_MAIN[cmd], cmd);
       continue;
     }
-    assert.equal(described.model, MAIN_MODEL(cmd.trim()), `model: ${cmd}`);
+    assert.equal(described.model, MISREAD_FIXED[cmd]?.[1] ?? MAIN_MODEL(cmd.trim()), `model: ${cmd}`);
     assert.equal(described.harness, MAIN_HARNESS(cmd), `harness: ${cmd}`);
   }
 });
 
+test("옵션 자리의 모델을 프롬프트 안 --model 문구보다 먼저 읽는다 — KDN-TODO-1164", () => {
+  for (const [cmd, [misread, model]] of Object.entries(MISREAD_FIXED)) {
+    assert.equal(MAIN_MODEL(cmd), misread, `옛 읽기의 오독: ${cmd}`);
+    const described = describeStartCmd(cmd);
+    assert.deepEqual([described.harness, described.model, described.cmd], ["codex", model, cmd], cmd);
+  }
+});
+
+test("옛 읽기가 이미 옵션 자리의 값을 잡던 명령은 뒤에 다른 --model이 있어도 그대로다", () => {
+  for (const [cmd, model] of [
+    [`codex --model gpt-real "explain --model demo"`, "gpt-real"],
+    [`codex --model=gpt-real "explain --model demo"`, "gpt-real"],
+    ["codex --model real --cd '--model' inspect", "real"],
+    ["claude --model a --model b", "a"],
+    ["codex --model b -m a", "b"],
+    // 옵션 자리에서 모델을 읽지 못하는 명령은 옛 읽기 그대로다.
+    ["mytool --model m1", "m1"],
+    ["codex --model gpt-x; rm x", "gpt-x;"],
+    [`codex -- "explain --model demo"`, "demo"],
+  ]) {
+    assert.equal(MAIN_MODEL(cmd), model, cmd);
+    assert.equal(describeStartCmd(cmd).model, model, cmd);
+  }
+});
+
 // -m(짧은 옵션)으로 띄운 역할도 원장 model 칸을 채운다. main이 `--model`에서 값을 읽던 명령은 위 main 동치 규칙 그대로다.
-test("-m으로 띄운 명령은 모델 칸을 채우고, --model이 섞인 명령의 읽기는 그대로다", () => {
+test("-m으로 띄운 명령은 모델 칸을 채우고, 프롬프트 안의 --model보다 먼저 읽는다", () => {
   const table = [
     ["codex -m gpt-6-sol", "gpt-6-sol", "codex"],
     ["codex -p lite -m gpt-6-sol -c model_reasoning_effort=\"high\"", "gpt-6-sol", "codex"],
@@ -289,7 +326,7 @@ test("-m으로 띄운 명령은 모델 칸을 채우고, --model이 섞인 명�
     ["codex \"use -m x\"", undefined, "codex"],
     ["python3 -m http.server", undefined, "python3"], // 등록 실행기가 아니면 -m은 모델이 아니다
     ["codex -m gpt-6-sol; rm x", undefined, "codex"],
-    [`codex -m a "--model b"`, "b", "codex"],
+    [`codex -m a "--model b"`, "a", "codex"],
     [`codex '--model' 'gpt-x'`, "gpt-x", "codex"],
     [`codex "please say '--model' aloud" '--model' 'fixture-old'`, "fixture-old", "codex"],
     [`codex "please say '--model' aloud" -m gpt-6-sol`, "gpt-6-sol", "codex"],
