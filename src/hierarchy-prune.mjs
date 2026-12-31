@@ -48,7 +48,8 @@ export function heldRoles({ displayed, works, entries, identity }) {
   const closedWorkCards = new Set(works.filter(w => ['done', 'cancelled'].includes(w.status))
     .flatMap(w => (w.executions ?? []).map(e => e.key)));
   // 저장 상태와 화면 상태가 모두 끝난 카드. 그 카드의 발령은 done이 없어도 역할을 붙잡지 않는다(KDN-TODO-491): 완료 뒤 다시 보낸
-  // 발령은 첫 완료만 인정돼 짝이 영영 없다. 카드를 닫은 뒤의 새 발령은 화면 상태가 미완료라 여기 들지 않는다.
+  // 발령은 첫 완료만 인정돼 짝이 영영 없다. 카드를 닫은 뒤의 새 발령으로 화면 상태가 미완료가 되면 여기 들지 않는다.
+  // 대체(superseded) 카드는 새 발령이 와도 화면 상태가 대체로 남아(card-center.mjs) 계속 여기 든다.
   const closedCards = new Set();
   for (const card of displayed) {
     if (closedWorkCards.has(card.key)) continue;
