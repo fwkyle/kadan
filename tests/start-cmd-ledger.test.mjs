@@ -17,6 +17,10 @@ const MISREAD_FIXED = {
   [`codex -p 'a --model b' --model=gpt-z`]: ["b", "gpt-z"],
   [`codex --config 'p="--model z"' --model fixture-old`]: ["z", "fixture-old"],
   [`codex -m a "--model b"`]: ["b", "a"],
+  // 옵션 종료 기호(--) 뒤는 모두 프롬프트다.
+  [`codex -m real -- '--model=demo'`]: ["demo", "real"],
+  [`codex '--model' real -- '--model=demo'`]: ["demo", "real"],
+  ["codex -m real -- --model demo"]: ["demo", "real"],
 };
 
 test("codex 명령이면 실행기와 모델을 원장에 남기고 명령 원문도 보존한다 — 2026-09-06", () => {
@@ -304,6 +308,8 @@ test("옛 읽기가 이미 옵션 자리의 값을 잡던 명령은 뒤에 다�
     ["codex --model real --cd '--model' inspect", "real"],
     ["claude --model a --model b", "a"],
     ["codex --model b -m a", "b"],
+    ["codex -m real --model=demo", "demo"], // `--`가 없으면 뒤의 --model도 실제 옵션이다
+    ["codex --model real -- '--model=demo'", "real"],
     // 옵션 자리에서 모델을 읽지 못하는 명령은 옛 읽기 그대로다.
     ["mytool --model m1", "m1"],
     ["codex --model gpt-x; rm x", "gpt-x;"],
@@ -330,6 +336,7 @@ test("-m으로 띄운 명령은 모델 칸을 채우고, 프롬프트 안의 --m
     [`codex '--model' 'gpt-x'`, "gpt-x", "codex"],
     [`codex "please say '--model' aloud" '--model' 'fixture-old'`, "fixture-old", "codex"],
     [`codex "please say '--model' aloud" -m gpt-6-sol`, "gpt-6-sol", "codex"],
+    [`codex -m real -- '--model' 'demo'`, "real", "codex"],
   ];
   for (const [cmd, model, harness] of table) {
     const described = describeStartCmd(cmd);

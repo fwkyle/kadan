@@ -35,8 +35,11 @@ export function describeStartCmd(cmd) {
   const optionModel = modelFromCommand(rest);
   // 원래 읽기는 따옴표를 가리지 않아 프롬프트 글 안의 `--model demo`도 잡는다. 옵션 자리의 모델이 따로 있고 잡은 값이
   // 어느 `--model` 옵션의 값도 아니면 오독이므로 옵션 자리 값을 쓴다(TODO-1164). 옵션 값을 잡았으면 그대로 둔다.
-  const misread = optionModel && matched && !commandWords(rest).some((word, i, all) =>
-    word === `--model=${matched}` || (word === "--model" && all[i + 1] === matched));
+  // 옵션 종료 기호(`--`) 뒤는 프롬프트라 옵션으로 보지 않는다(modelFromCommand와 같은 경계).
+  const all = optionModel ? commandWords(rest) : [];
+  const options = all.includes("--") ? all.slice(0, all.indexOf("--")) : all;
+  const misread = optionModel && matched && !options.some((word, i) =>
+    word === `--model=${matched}` || (word === "--model" && options[i + 1] === matched));
   const model = (misread ? optionModel : matched)
     ?? (cameFromKadan && at >= 0 ? plain[at + 1] : undefined)
     ?? optionModel;
