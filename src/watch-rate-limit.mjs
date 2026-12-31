@@ -50,7 +50,7 @@ const recovered429 = screen => {
   return index >= 0 && repliedAfter(lines, index);
 };
 
-// 오류 열쇠(`<오류 머리줄 수>:<본문 해시>`)로 같은 오류인지 본다. 재예약을 막는 데만 쓴다(KDN-TODO-1171).
+// 오류 열쇠(`<429 오류 머리줄 수>:<본문 해시>`)로 같은 오류인지 본다. 재예약을 막는 데만 쓴다(KDN-TODO-1171).
 // 본문이 같고 머리줄이 늘지 않았으면 같은 오류다(위쪽 옛 오류가 화면 밖으로 밀려 줄어든 것 포함). 머리줄이 늘었으면 새 429다.
 const sameError = (saved, now) => {
   const [count, body] = String(saved ?? '').split(':'), [nowCount, nowBody] = now.split(':');
@@ -87,7 +87,7 @@ export function terminal429(screen, now) {
   // 지문은 줄이 접히면 바뀐다. 열쇠는 위에서 읽은 오류 본문에서 공백만 빼므로 접혀도 같고, 본문 값이 바뀌면 달라진다.
   const body = createHash('sha256').update(error.replace(/\s+/gu, '')).digest('hex').slice(0, 16);
   return {blocked: hardLimit.test(error), afterMs: Math.max(0, afterMs), fingerprint,
-    errorKey: `${heads.length}:${body}`};
+    errorKey: `${heads.filter(line => FINAL_429.test(line)).length}:${body}`};
 }
 
 // 재개 기록의 카드는 실행 키다. taskId는 표시용이라 다른 저장소에 같은 짧은 ID가 생기면 표기가 바뀐다.

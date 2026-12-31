@@ -350,6 +350,7 @@ const NARROW=`${OLD_429}■ exceeded retry limit,\n  last status: 429 Too\n  Man
 const AGAIN=FOLD.replace(/›$/u,`${failure}\n\n›`);
 const CROP=FOLD.slice(OLD_429.length);
 const ID=gap=>`${failure}${gap}• request id abc\n\n›`;
+const TIMES=gap=>`• 화면 크기는 1440${gap}× 900입니다.\n\n${CROP}`;
 const AFTER=sec=>`${failure}\n\nRetry-After: ${sec}\n\n›`;
 const BUSY='• Working (3s • esc to interrupt)\n›';
 // frames: [초, 화면]. 10초마다 순회한다. sendAt: 새 지시가 들어온 초.
@@ -373,6 +374,7 @@ test('1171 예약 중 오류 줄이 접힌 뒤 새 지시가 오면 지난 429�
   ['접힘 → 지시 → 위쪽 옛 오류만 화면 밖으로 밀림',[[0,'›'],[10,FLAT],[20,FOLD],[40,CROP]],25],
   ['접힘 → 지시 → 새 429 → 회복 → 지난 429만 남음',
    [[0,'›'],[10,FLAT],[20,FOLD],[40,AGAIN],[50,AGAIN.replace(/›$/u,`${REPLY}\n\n›`)],[60,FOLD]],25],
+  ['위쪽 설명문의 × 가 접혀 줄 첫 글자가 됨 → 지시',[[0,'›'],[10,TIMES(' ')],[20,FOLD],[40,TIMES('\n  ')]],25],
   ['오류 본문의 • 앞에서 접힘 → 지시',[[0,'›'],[10,ID(' ')],[20,ID('\n  ')]],25],
  ]) assert.equal(play1171(frames,sendAt),0,name);
 });
