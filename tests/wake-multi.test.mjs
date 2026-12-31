@@ -256,6 +256,7 @@ test('[W18][W19][W20][W21][W22] 보류 풀기 결과: unheld·unheldSkipped, 저
 });
 
 // (나) 거절·실패 코드: 던지는 곳마다 한 줄. 문장은 예전 그대로이고(reopen.test.mjs가 고정) 여기서는 분류 칸만 본다.
+const denied = file => Object.assign(new Error(`EACCES: permission denied, open '${file}'`), {code: 'EACCES'});
 const CASES = [
   ['R1', 'non-tmux', {}, w => { w.floor.name = 'herdr'; }],
   ['R4', 'pid-mismatch', {reason: 'role-collision'}, w => { w.entries[0].role = 's!'; }],
@@ -278,8 +279,11 @@ const CASES = [
   ['R15', 'runner-unregistered', {runner: 'claude'}, () => {}, {settings: settingsWith({codex: TABLE.codex})}],
   ['R16', 'runner-no-resume', {runner: 'claude'}, () => {},
     {settings: settingsWith({claude: (({resume, ...rest}) => rest)(TABLE.claude)})}],
-  ['R17', 'wake-check-failed', {check: 'runner', error: '목록 오류'},
+  // details.error는 오류 코드나 정해진 낱말 하나다. 운영체제 문장과 경로는 싣지 않는다(KDN-TODO-045).
+  ['R17', 'wake-check-failed', {check: 'runner', error: 'error'},
     w => { w.deps.modelChoices = () => { throw new Error('목록 오류'); }; }],
+  ['R17-2', 'wake-check-failed', {check: 'runner', error: 'EACCES'},
+    w => { w.deps.modelChoices = () => { throw denied('/private/models.json'); }; }],
   ['R18', 'model-unregistered', {runner: 'claude', model: MODEL, reason: 'model-missing'},
     w => { w.deps.modelChoices = () => new Map([['other', []]]); }],
   ['R19', 'runner-no-resume', {runner: 'claude', reason: 'as-not-allowed'}, w => {
@@ -289,8 +293,10 @@ const CASES = [
   }, {settings: {...settingsWith(), blocked: [{model: MODEL, reason: '띄운 뒤 막음'}]}}],
   ['R20', 'cwd-missing', 'cwd', w => { fs.rmdirSync(w.cwd); }],
   ['R22', 'conversation-file-missing', {reason: 'file-missing'}, w => { w.deps.exists = () => false; }],
-  ['R22-2', 'wake-check-failed', {check: 'stored', error: '권한 없음'},
+  ['R22-2', 'wake-check-failed', {check: 'stored', error: 'error'},
     w => { w.deps.exists = () => { throw new Error('권한 없음'); }; }],
+  ['R22-3', 'wake-check-failed', {check: 'stored', error: 'EACCES'},
+    w => { w.deps.exists = () => { throw denied('/private/talk.jsonl'); }; }],
   ['R23', 'runner-no-resume', {runner: 'claude', reason: 'resume-unbuildable'}, w => {
     w.entries[0].cmd = `${CLAUDE} --continue`;
     w.entries[1].conversationStart = startDigest(w.entries[0]);
@@ -571,7 +577,7 @@ test('[F2] 깨우기: 대화 저장 폴더에 권한이 없으면 conversation-f
   try { denied = w.one('s'); } finally { fs.chmodSync(project, 0o700); }
   assert.deepEqual([denied.result, denied.code, denied.forceable, denied.details.check],
     ['refused', 'wake-check-failed', false, 'stored']);
-  assert.match(denied.details.error, /^EACCES/);
+  assert.equal(denied.details.error, 'EACCES', '오류 코드만 싣는다');
   assert.equal(w.entries.length, before, '거절이면 원장 줄 없음');
   // 없음이 확정(파일을 옮김)이면 지금처럼 conversation-file-missing이다.
   fs.renameSync(file, path.join(w.home, 'moved.jsonl'));

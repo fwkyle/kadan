@@ -71,7 +71,7 @@ curl 'http://127.0.0.1:8790/api/dashboard/sleeping'
   조회는 약 0.7초까지 다시 해 보고 503이다. 그동안 원장 파일이 바뀌거나 되돌려졌거나, 손상된 줄이 붙었거나, 직전 조회
   뒤 한 번에 5,000행 넘게(카드·업무 기록 포함) 붙었으면 앞 목록으로 덮지 않고 503이다.
 - 세션 목록(tmux)은 약 1.5초까지만 기다린다(첫 조회의 재시도와 시간을 같이 쓴다). 넘으면 200이고 `children.live`가
-  `null`이다(관계표가 있을 때). 잠든 역할이 없으면 세션 목록을 부르지 않는다.
+  `null`이다(하위가 있는 역할만). 잠든 역할이 없으면 세션 목록을 부르지 않는다.
 - 400은 없다. 쿼리 값을 검사하지 않는다.
 - 원장 말고 다른 것(실행 모델 설정·관계표·세션 목록·우편 상태·파일)을 못 읽으면 503이 아니라 **200이고 그 칸만 `null`** 이다
   (아래 "모를 때").
@@ -174,11 +174,11 @@ curl 'http://127.0.0.1:8790/api/dashboard/sleeping'
 | 원장 | 503 |
 | 실행 모델 설정·모델 목록, 대화 파일, 작업 폴더 | 200. 그 항목의 `wakeable: null`(확정 거절이 있으면 `false`) |
 | 관계표 | 200. `parent: null`, `children`의 세 수 모두 `null`(`children` 객체는 있다) |
-| 세션 목록(약 1.5초 안에 안 온 경우 포함) | 200. `children.live`만 `null` |
+| 세션 목록(약 1.5초 안에 안 온 경우 포함) | 200. 하위가 있는 역할의 `children.live`만 `null` |
 | 우편 상태 | 200. `unreadMail`·`waitingQuestions`가 `null` |
 
-- 관계표가 **등록된 적이 없으면** 하위 없음이 확정이라 `children`의 세 수가 모두 `0`이다. 세션 목록을 읽지 못해도 같다
-  (셀 하위가 없으니 `live`도 `0`이 맞다). 위 표의 `null`은 등록된 관계표가 있을 때의 것이다.
+- 관계표가 **등록된 적이 없거나**, 읽은 관계표에서 이 역할 아래에 **아무도 없으면** 하위 없음이 확정이라 `children`의 세 수가
+  모두 `0`이다. 세션 목록을 읽지 못해도 같다(셀 하위가 없으니 `live`도 `0`이 맞다).
 
 ### 정렬
 
@@ -421,7 +421,7 @@ U+FFFF를 넘는 글자(이모지 등)가 전각 글자(`Ａ` U+FF21)보다 앞�
 | `no-conversation` | 재·깨·목 | false | 재(살아 있는 역할): `reason`에 대화 번호를 못 찾은 이유 — `no-start`·`not-ai-runner`·`unsupported`·`non-tmux`·`pane-changed`·`lookup-failed`·`timeout`·`no-executor`·`undetermined`·`error`, 그리고 `file-missing`(번호는 찾았는데 저장 파일이 없음). `timeout`·`lookup-failed`면 `retryable: true`. 재(세션 없는 역할): `no-stop`·`handover-ended`·`not-recorded`·`other-generation`, 또는 앞 `stop`에 적힌 못 찾은 이유(`session-gone` 등 위 낱말). 깨: `stop-missing` + `missing`(끌 때의 낱말) · `legacy` · `start-missing` · `generation-mismatch`. 목: `not-recorded`·`start-missing` | 다시 열 대화 번호를 정하지 못함 |
 | `conversation-file-missing` | 깨·목 | — | `reason: "file-missing"` | 대화 저장 파일이 없음(확정). 재우기의 짝은 `no-conversation` + `file-missing` |
 | `cwd-missing` | 재·깨·목 | false | `cwd`. 깨: `reason: "inside-home"`(작업 폴더가 카단 홈 안) | 작업 폴더가 없음 |
-| `wake-check-failed` | 재·깨 | **true** | `check`: `runner`(설정·모델 목록 확인 오류) · `cwd`(재우기만) · `stored`(대화 파일 확인 오류), `error` | 깨울 수 있는지 확인하다 오류 — "확인 필요". 목록의 짝은 `unknown` |
+| `wake-check-failed` | 재·깨 | **true** | `check`: `runner`(설정·모델 목록 확인 오류) · `cwd`(재우기만) · `stored`(대화 파일 확인 오류), `error`(깨: 대화 파일·모델 목록 확인 오류면 `EACCES` 같은 오류 코드, 코드가 없으면 `error`) | 깨울 수 있는지 확인하다 오류 — "확인 필요". 목록의 짝은 `unknown` |
 | `unknown` | 목 | — | `check`: `runner`·`cwd`·`stored`, `error` | 목록에서 `wakeable: null`일 때의 코드 |
 | `window-refused` | 깨 | — | `reason: "window-setting"`(기계 창 설정 오류 — 적은 이름마다 같은 항목) | 창 규칙 거절(로티에 연결되지 않음, 프로필 역할의 `--hidden` 등). 세션을 만들기 전이다 |
 | `busy` | 재 | **true** | — | 화면이 응답 생성 중(자기 세션은 보지 않는다) |

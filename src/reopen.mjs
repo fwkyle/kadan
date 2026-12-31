@@ -38,6 +38,9 @@ const tagged = (error, code, details = {}, result = 'refused') =>
 const fail = (message, code = 'internal', details = {}, result = 'refused') => {
   throw tagged(new Error(message), code, details, result);
 };
+// 확인 오류의 details.error: 오류 코드(EACCES 등)만 싣고, 코드가 없으면 'error' 한 낱말이다.
+// 운영체제 문장에는 경로가 섞이고 길어서 --json 칸에 넣지 않는다(KDN-TODO-045).
+const checkError = error => (/^[A-Z][A-Z0-9_]*$/.test(error?.code) ? error.code : 'error');
 // 역할별 잠금을 못 잡은 것(다른 깨우기·재우기·복원이 도는 중)만 in-progress로 가른다.
 const locked = (home, session, run) => {
   try { return withRecoveryLock(home, session, run); }
@@ -140,7 +143,7 @@ export function reopenRole({home, role, session, floor, settings, deps, hidden =
     try { models = deps.modelChoices(settings, harness); }
     catch (error) {
       fail(`${harness}의 모델 목록을 읽지 못해 다시 열지 않는다: ${error.message}`,
-        'wake-check-failed', {check: 'runner', error: String(error?.message ?? error)});
+        'wake-check-failed', {check: 'runner', error: checkError(error)});
     }
     if (!models.has(model)) {
       fail(`이 모델(${model})은 지금 설정의 ${harness} 모델 목록에 없다 — 같은 모델로 다시 열 수 없다`,
@@ -167,7 +170,7 @@ export function reopenRole({home, role, session, floor, settings, deps, hidden =
       stored = conversationStored(settings.runners[harness].conversation, conversation,
         {...(deps.homeDir ? {homeDir: deps.homeDir} : {}), ...(deps.exists ? {exists: deps.exists} : {})});
     } catch (error) {
-      throw tagged(error, 'wake-check-failed', {check: 'stored', error: String(error?.message ?? error)});
+      throw tagged(error, 'wake-check-failed', {check: 'stored', error: checkError(error)});
     }
     if (stored === false) {
       fail(`대화 ${conversation}의 저장 파일이 없다 — 실행기의 보존 기간이 지났을 수 있다. 다시 열 수 없다`,
