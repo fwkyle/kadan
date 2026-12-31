@@ -1,8 +1,13 @@
+import os from 'node:os';
 import path from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
 import {spawnSync} from 'node:child_process';
 import {notifyUser} from './user-notify.mjs';
 import {readMachineMemory, unknownMachineMemory as unknown} from './machine-memory.mjs';
 import {MACHINE_MEMORY_LIMITS, judgeMemory} from './memory-verdict.mjs';
+import {SYSTEM_ROWS, storagePath} from './storage.mjs';
+import {ledgerStreams} from './ledger-domains.mjs';
+import {CYCLE_STALE_MS} from './watch-cycle.mjs';
 
 // 읽기 부분은 machine-memory.mjs로 옮겼다(무거운 명령의 메모리 보호가 알림·원장 모듈 없이 쓰게). 이름은 여기서 그대로 다시 내보낸다.
 export {MACHINE_MEMORY_KEYS, MACHINE_MEMORY_MAX_PCT, parseMachineMemory, readMachineMemory} from './machine-memory.mjs';
@@ -18,7 +23,7 @@ export function assessMachineMemory(state, sample, now) {
   const verdict = judgeMemory(sample);
   const usage = verdict.readMaxPct ?? -Infinity, stage = verdict.alarmStage;
   if (stage) {
-    // 이어받은 사고(stage 0)에서 다시 위급이면 이 감시기의 첫 위급이다: 새 사고로 울린다.
+    // 앞 알림을 확인하지 못한 채 이어받은 사고(stage 0)에서 다시 위급이면 이 감시기의 첫 위급이다: 새 사고로 울린다.
     const next = {...state, since: state.stage ? state.since : now,
       stage: Math.max(state.stage ?? 0, stage), normalCycles: 0, lastRecoveryAt: null};
     return {state: next, ...(stage > (state.stage ?? 0) ? {alert: {...next, sample}} : {})};
@@ -67,12 +72,46 @@ export function machineMemoryBody({stage, sample}, processes = []) {
     + `스왑 ${swap}, 압박 단계 ${pressure}.${biggest}`;
 }
 
-// 이 경보의 사고 기억은 프로세스 안에만 둔다. 재시작·재부팅 뒤 첫 위급은 다시 울린다.
-// 예외 하나: 원장에 열린 채 남은 앞 감시기의 기록은 첫 관측 뒤 adopt로 이어받아, 정상으로 돌아오면 닫힘을 남긴다.
-// 원장 복원을 기다리지 않아 첫 관측·울림도 원장 읽기보다 앞선다.
+// 앞 감시기가 이미 알린 위급이 지금도 이어지는 사고면 {since, stage}, 아니면 null(다시 울린다).
+// 조용히 넘어가는 쪽이므로 다음을 모두 확인한 때만 값을 준다: 닫히지 않은 마지막 기록이 실제로 전달됐고(delivered) 단계가 있으며,
+// 그 뒤 재부팅하지 않았고, 그 알림부터 지금까지 감시가 한 번도 '멈춤' 기준(15분) 넘게 끊기지 않았다(끊긴 사이의 회복은 아무도 못 봤다).
+// 마지막 순회만 보지 않는다: 끊긴 뒤 다시 켠 감시기가 남긴 순회 한 줄이 옛 사고를 되살리면 새 위급이 묻힌다.
+// 첫 울림을 늦추지 않게 전체 원장 대신 종류 색인으로 읽고, 잠겨 있으면 timeoutMs만 기다렸다 던진다(부르는 쪽이 울린다).
+// 원장이 10배면? 그 알림 뒤에 쌓인 다른 경보와 순회 기록(5분에 한 줄, 하루 288줄) 수만큼만 지나가고, 끊긴 곳을 만나면 바로 멈춘다.
+export function readOngoingMachineAlert(home, {now = Date.now(), bootedAt = now - os.uptime() * 1000,
+  timeoutMs = 1000} = {}) {
+  let db;
+  try { db = new DatabaseSync(storagePath(home), {readOnly: true, timeout: timeoutMs}); } catch { return null; }
+  try {
+    const rows = `FROM events WHERE ${SYSTEM_ROWS} AND stream=? AND json_extract(payload,'$.kind')=?`;
+    const found = db.prepare(`SELECT seq, payload ${rows} AND instr(payload,?)>0 AND json_extract(payload,'$.id')=?
+      ORDER BY seq DESC LIMIT 1`).get(ledgerStreams.system, 'alert', ID, ID);
+    const alert = found ? JSON.parse(found.payload) : null;
+    if (!alert || alert.resolved === true || alert.delivered !== true || ![1, 2].includes(alert.stage)) return null;
+    const alertedAt = Date.parse(alert.t);
+    if (!Number.isFinite(alert.since) || !(alertedAt >= bootedAt)) return null;
+    let later = now;
+    // 못 읽은 시각(NaN)과 거꾸로 간 시각은 이어졌다는 증거가 아니다.
+    const joins = at => { const near = later >= at && later - at <= CYCLE_STALE_MS; later = at; return near; };
+    for (const cycle of db.prepare(`SELECT json_extract(payload,'$.t') AS t ${rows} AND seq>? ORDER BY seq DESC`)
+      .iterate(ledgerStreams.system, 'watch-cycle', found.seq)) if (!joins(Date.parse(cycle.t))) return null;
+    return joins(alertedAt) ? {since: alert.since, stage: alert.stage} : null;
+  } finally { db.close(); }
+}
+
+// 이 경보의 사고 기억은 프로세스 안에만 둔다. 재시작 뒤 첫 관측에서 previousAlert(now)가 이어지는 사고를 주면 그 단계까지는 울린 것으로 본다.
+// 주지 않거나 확인에 실패하면 첫 위급을 다시 울린다.
+// 그때도 원장에 열린 채 남은 앞 감시기의 기록은 첫 관측 뒤 adopt로 이어받아, 정상으로 돌아오면 닫힘을 남긴다.
+// 원장 복원을 기다리지 않아 첫 관측·울림도 원장 전체 읽기보다 앞선다.
 export function createMachineMemoryWatch({spawn = spawnSync, read = () => readMachineMemory(spawn),
-  notify = notifyUser, home} = {}) {
-  let state = {};
+  notify = notifyUser, home, previousAlert = () => null} = {}) {
+  let state = {}, started = false;
+  const resume = now => {
+    try {
+      const found = previousAlert(now);
+      if (found) state = {since: found.since, stage: found.stage, normalCycles: 0, lastRecoveryAt: null};
+    } catch { /* 앞 기록을 못 읽으면 이어받지 않는다: 첫 위급이 다시 울린다. */ }
+  };
   return {
     // row: 원장에 열린 채 남은 마지막 기록. 이 감시기가 이미 자기 사고를 열었으면 그 사고가 같은 id를 닫으므로 이어받지 않는다.
     adopt(row) {
@@ -82,6 +121,7 @@ export function createMachineMemoryWatch({spawn = spawnSync, read = () => readMa
     tick({now, record}) {
       let sample;
       try { sample = read(); } catch { sample = unknown('read'); }
+      if (!started) { started = true; resume(now); }
       const assessed = assessMachineMemory(state, sample, now);
       state = assessed.state;
       if (assessed.alert || assessed.resolved) {
