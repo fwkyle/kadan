@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {
   addPreset, initSettings, readSettings, readSettingsFile, removeRunnerModel, setExtraReviewers, setFallback, setFavorites,
@@ -54,6 +55,37 @@ test('실행기 등록과 모델의 강도 목록: `-`로 시작하는 이름을
   setRunner(home, {runner: 'new-runner', spawn, ...meta(home)});
   setRunnerModel(home, {runner: 'new-runner', model: 'good', efforts: 'high,x-high', ...meta(home)});
   assert.deepEqual(readSettings(home).runners['new-runner'].models, [{model: 'good', efforts: ['high', 'x-high']}]);
+});
+
+// 명령 해석기는 `--`로 시작하는 값을 다른 옵션으로 읽는다. 그래서 `--efforts --yes`는 값 없는 --efforts가 된다.
+test('명령줄 강도 목록: 옵션으로 읽히는 값은 목록을 덮거나 모델을 지우지 않고 거절한다', () => {
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
+  const run = (home, ...args) => spawnSync(process.execPath, [cli, 'runners', 'model', 'demo', 'other', ...args,
+    '--revision', '1', '--reason', '시험'], {encoding: 'utf8', env: {...process.env, KADAN_HOME: home}});
+  const cases = [
+    [['--efforts', '--yes'], /강도 목록 필요/], [['--efforts'], /강도 목록 필요/],
+    [['--efforts', 'high', '--efforts', 'low'], /강도 목록 필요/],
+    [['--efforts', '--remove'], /함께 쓸 수 없다/], [['--remove', '--efforts', 'high'], /함께 쓸 수 없다/],
+    [['--remove', 'other'], /값 없이 쓴다/],
+    [['--efforts', '-x'], SHAPE.effort], [['--efforts', 'high,--yes'], SHAPE.effort],
+  ];
+  assert.deepEqual(cases.map(([args, why]) => {
+    const home = makeHome(), before = fs.readFileSync(settingsPath(home), 'utf8'), result = run(home, ...args);
+    const kept = fs.readFileSync(settingsPath(home), 'utf8') === before;
+    return [args.join(' '), result.status !== 0 && why.test(result.stderr) ? '거절' : `종료 ${result.status}`, kept ? '그대로' : '바뀜'];
+  }), cases.map(([args]) => [args.join(' '), '거절', '그대로']));
+  for (const [args, efforts] of [[['--efforts', ''], []], [['--efforts', 'x-high'], ['x-high']], [[], []], [['--remove'], undefined]]) {
+    const home = makeHome(), result = run(home, ...args);
+    assert.equal(result.status, 0, `${args.join(' ')}: ${result.stderr}`);
+    const saved = readSettings(home);
+    assert.equal(saved.revision, 2);
+    assert.deepEqual(saved.runners.demo.models.find(item => item.model === 'other')?.efforts, efforts, args.join(' '));
+  }
+  // 명령을 거치지 않은 직접 호출도 글자가 아닌 값을 "true" 같은 강도로 바꿔 저장하지 않는다.
+  const home = makeHome(), before = fs.readFileSync(settingsPath(home), 'utf8');
+  for (const efforts of [true, false, 3, ['high']])
+    assert.throws(() => setRunnerModel(home, {runner: 'demo', model: 'other', efforts, ...meta(home)}), /강도 목록은 .*글이어야 한다/);
+  assert.equal(fs.readFileSync(settingsPath(home), 'utf8'), before);
 });
 
 test('처음 만들기: 실행기 틀 파일의 `-`로 시작하는 이름을 거절하고 설정 파일을 만들지 않는다', () => {
@@ -169,11 +201,15 @@ test('목록에 옛 이름이 둘 이상 남아도 하나씩 뺄 수 있고, 다
 });
 
 // 새 검사가 쓰던 이름을 막지 않는지: 저장소의 예시 설정·문서·시험 자료에서 실행기와 강도 이름을 모두 뽑아 본다.
+// docs/daily는 따로 관리하는 비공개 기록이라 읽지 않는다(있는 곳과 없는 곳의 결과가 달라진다).
 // 거절을 보려고 일부러 나쁜 이름을 쓴 이 파일만 뺀다.
 test('예시 설정·문서·시험 자료에 있는 실행기와 강도 이름은 하나도 새로 거절되지 않는다', t => {
   const root = fileURLToPath(new URL('..', import.meta.url)), found = {runner: new Set(), effort: new Set()};
-  const under = (dir, pattern) => fs.readdirSync(path.join(root, dir), {recursive: true})
-    .filter(name => pattern.test(name)).map(name => path.join(root, dir, name));
+  const under = (dir, pattern) => fs.readdirSync(path.join(root, dir), {withFileTypes: true}).flatMap(entry => {
+    const inner = `${dir}/${entry.name}`;
+    if (entry.isDirectory()) return inner === 'docs/daily' ? [] : under(inner, pattern);
+    return entry.isFile() && pattern.test(entry.name) ? [path.join(root, inner)] : [];
+  });
   const example = path.join(root, 'skills/kadan-conductor/references/agent-runners.example.json');
   const files = [example, ...under('docs', /\.(md|json)$/), ...under('tests', /\.(mjs|json)$/)]
     .filter(file => file !== fileURLToPath(import.meta.url));

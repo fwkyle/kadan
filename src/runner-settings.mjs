@@ -694,7 +694,8 @@ function emptyEffortWarning(settings, runner) {
 export function setRunnerModel(home, {runner, model, efforts, newOnly = false, ...meta}) {
   if (typeof model !== 'string' || !VALUE.test(model)) throw new Error('모델 이름 필요');
   assertModelName(model);
-  const list = String(efforts ?? '').split(',').map(v => v.trim()).filter(Boolean);
+  if (efforts != null && typeof efforts !== 'string') throw new Error('강도 목록은 쉼표로 구분한 글이어야 한다');
+  const list = (efforts ?? '').split(',').map(v => v.trim()).filter(Boolean);
   if (list.some(v => !VALUE.test(v))) throw new Error('강도 목록은 쉼표로 구분한 영문');
   list.forEach(assertEffortName);
   return change(home, {...meta, action: 'model'}, next => {
