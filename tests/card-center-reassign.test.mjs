@@ -2,6 +2,7 @@ import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {buildCardCenter} from '../src/card-center.mjs';
+import {currentRuns} from '../src/card-list-facts.mjs';
 import {statusContext} from '../src/card-status-context.mjs';
 import {closeNoteHead, rallyCard} from '../src/work-close-note.mjs';
 import {closableExecution} from '../src/work-store.mjs';
@@ -88,6 +89,39 @@ test('업무 마감 관문은 느슨해지지 않는다: 옛 담당의 미완료
 test('지금 담당이 정해진 뒤 다른 역할에게 나간 발령은 옛 담당의 것이 아니라 앞 결과에 가려지지 않는다', () => {
   const entries = [...FAILED, send('새담당', 4), done('새담당', 'ok', 5), send('다른역할', 6)];
   assert.equal(view(card('새담당'), entries, ['다른역할']).displayState, 'unconfirmed');
+});
+
+// rows: [담당, 시각, 담당을 실제로 바꿨다는 표시(roleRevision)를 남긴 줄인가]
+function roles(...rows) {
+  const history = rows.map(([role, minute, explicit], i) => ({key: 'repo/card-a', repo: 'repo', id: 'card-a',
+    title: '카드', workType: 'execution', role, status: 'assigned', revision: i + 1, at: at(minute),
+    ...(explicit ? {roleRevision: i + 1} : {})}));
+  return {...history.at(-1), history};
+}
+
+test('담당이 돌아와도 다시 발령하기 전이면 그 역할의 옛 실행은 지금 상태가 아니다', () => {
+  // 표시가 생기기 전의 옛 카드(explicit 없음)도 같다.
+  for (const explicit of [true, false]) for (const result of ['ok', 'failed', null]) {
+    const old = [send('가', 1), ...(result ? [done('가', result, 2)] : [])];
+    const back = roles(['가', 0], ['나', 3, explicit], ['가', 5, explicit]);
+    const c = view(back, old, ['가']);
+    assert.equal(c.displayState, 'assigned', `${explicit} ${result}`);
+    assert.equal(c.runs.length, 1, '옛 실행은 이력에 남는다');
+    assert.equal(view(back, [...old, send('가', 6)], ['가']).displayState, 'unconfirmed', '다시 발령하면 지금 실행이다');
+  }
+  const released = roles(['가', 0], [null, 3, true], ['가', 5, true]);
+  assert.equal(view(released, FAILED.map(e => ({...e, role: '가'}))).displayState, 'failed', '비웠다가 같은 담당이면 바뀐 것이 아니다');
+});
+
+test('확정 인계 뒤 첫 메모로 담당 이름이 바뀐 줄은 재배정이 아니다', () => {
+  const moved = [send('가', 1), handover('가', '나', 3)];
+  const noted = roles(['가', 0], ['나', 5]);
+  assert.equal(view(noted, [...moved, done('나', 'ok', 4)]).displayState, 'done', '인계받은 실행');
+  assert.equal(view(noted, [handover('가', '나', 3), send('나', 4)], ['나']).displayState, 'unconfirmed', '발령 전 인계 뒤 새 발령');
+  const unknown = {role: '나', sentAt: at(1), ownedAt: null, state: 'done'};
+  assert.deepEqual(currentRuns({...roles(['가', 0], ['나', 5, true]), runs: [unknown]}), [unknown], '인계 시각을 모르면 센다');
+  // 인계 뒤 선임으로 되돌리면 앞 줄과 이름이 같다. 선임의 늦은 완료는 지금 실행이 아니다.
+  assert.equal(view(roles(['가', 0], ['가', 6, true]), [...moved, done('가', 'ok', 5)]).displayState, 'assigned');
 });
 
 test('취소한 카드는 전처럼 모든 실행으로 본다: 늦게 온 판정이 머지 명단에서 사라지지 않는다', () => {

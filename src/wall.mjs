@@ -477,7 +477,9 @@ const NO_SNAPSHOT_GETS=new Set(['/runners/compare','/runners/compare-report','/a
 // 여기까지 온 요청이 처리하는 곳이 없는 주소인가. /api/ 밖의 주소는 화면 빌드를 서빙하는 서버(gui)에서만 가른다:
 // 옛 화면 서버는 어느 주소에나 화면을 그린다. POST로만 쓰는 주소를 GET으로 연 것도 처리하는 곳이 없다.
 function unknownAddress(method,pathname,gui){
-  if(NO_SNAPSHOT_GETS.has(pathname)||method==='POST'&&CENTER_POSTS.has(pathname))return false;
+  if(method==='POST'&&CENTER_POSTS.has(pathname))return false;
+  // 운영 흐름 창구는 GET이 아니면 스스로 405로 답한다. 나머지 조회 주소는 GET만 처리하는 곳이 있다.
+  if(NO_SNAPSHOT_GETS.has(pathname))return method!=='GET'&&!pathname.startsWith('/api/operations-flow');
   if(pathname.startsWith('/api/dashboard/'))return !isDashboardRoute(pathname.slice('/api/dashboard/'.length));
   if(pathname.startsWith('/api/'))return pathname!=='/api/cards';
   return gui&&pathname!=='/';

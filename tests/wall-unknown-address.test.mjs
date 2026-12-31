@@ -85,6 +85,22 @@ test('없는 주소에 fresh를 붙여도 기억해 둔 수집을 비우지 않�
   } finally { f.server.close(); }
 });
 
+test('조회 주소에 받지 않는 방법으로 온 요청도 수집 없이 끝난다', async () => {
+  const f = await serve({warmAfterMs: 3_600_000});
+  try {
+    for (const [method, url] of [['PUT', '/api/autopilot/repos'], ['DELETE', '/api/autopilot/repos'],
+      ['HEAD', '/api/autopilot/repos'], ['HEAD', '/runners/compare'], ['POST', '/runners/compare-report'], ['HEAD', '/runners/compare-report']]) {
+      const r = await f.call(method, url), api = url.startsWith('/api/');
+      assert.deepEqual([r.status, r.headers['content-type']],
+        [404, api ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8'], `${method} ${url}`);
+    }
+    for (const url of ['/api/operations-flow', '/api/operations-flow/mail']) {
+      assert.equal((await f.call('PUT', url)).status, 405, url);
+    }
+    assert.equal(f.loads.n, 0);
+  } finally { f.server.close(); }
+});
+
 test('쓰던 주소는 하나도 막지 않는다', async () => {
   const f = await serve();
   const ours = r => r.status === 404 && r.text.includes('없는 주소');

@@ -383,7 +383,8 @@ for (const [outcome, expected] of REASSIGNED) test(`12-25 F14 등록 전에 끝�
   const {r, key} = reviewed(t, null);
   r.handover('01:10', key, A, B);r.done('01:15', key, B);r.role('01:20', key, A);r.send('01:30', key, A);
   r.report('02:00', key, A, outcome);r.done('02:20', key, A);r.role('02:30', key, B);
-  check(t, '옛 A→B 인계 뒤 A 등록 → B로 재배정', r.observe('02:35', key), expected);
+  // B가 끝낸 것은 재배정 전에 맡았던 실행이라, 다시 발령하기 전에는 카드 표시 상태를 정하지 않는다(KDN-TODO-516).
+  check(t, '옛 A→B 인계 뒤 A 등록 → B로 재배정', r.observe('02:35', key), {...expected, display: 'assigned'});
 });
 
 test('12-25 F14 낡음 (h) 인계 뒤 카드를 다시 열거나 다시 발령', t => {
