@@ -43,7 +43,6 @@ function look(cards) {
 }
 const FINISHED = {done: true, closed: true, state: 'done', rallyWarnings: [], verdict: 'pass', label: '최종 검수 통과',
   flowWarnings: [], phase: '구현·검수 완료 기록'};
-const DUPLICATE = '1라운드에 같은 단계가 여러 장입니다. 연결을 확인하세요.';
 
 for (const state of ['superseded', 'cancelled']) {
   test(`재현: 옛 검수를 ${state}로 닫고 새 검수가 pass면 완료로 센다(옛 changes가 새 pass를 가리지 않는다)`, () => {
@@ -105,14 +104,15 @@ test('재현: 닫은 옛 카드도 라운드 표·타임라인·카드 목록에
   assert.match(list, /완료 1\/1묶음/);
 });
 
-test('유지: 살아 있는 카드가 두 장이면 닫은 카드가 섞여도 중복 경고가 난다', () => {
+// 검수 흐름(review-flow)은 검수자·작업 카드가 여럿인 라운드를 정상으로 읽는다(KDN-TODO-056). 묶음·카드 흐름의 중복 경고는 그대로다.
+test('유지: 살아 있는 카드가 두 장이면 닫은 카드가 섞여도 묶음·카드 흐름의 중복 경고가 난다', () => {
   for (const extra of [[], [closed('old', 'review')]]) {
     const seen = look([impl(), ...extra, card('a', 1, 'review', 'done', 'pass'), card('b', 1, 'review', 'done', 'pass')]);
-    assert.deepEqual([seen.done, seen.state, seen.verdict, seen.phase], [false, 'check', 'unconfirmed', '흐름 확인 필요']);
-    assert.deepEqual([seen.rallyWarnings, seen.flowWarnings], [['동일 라운드 카드 중복 확인'], [DUPLICATE]]);
+    assert.deepEqual([seen.done, seen.state, seen.verdict, seen.phase], [false, 'check', 'pass', '흐름 확인 필요']);
+    assert.deepEqual([seen.rallyWarnings, seen.flowWarnings], [['동일 라운드 카드 중복 확인'], []]);
   }
   const works = look([impl('a'), impl('b'), card('review', 1, 'review', 'done', 'pass')]);
-  assert.deepEqual([works.done, works.verdict], [false, 'unconfirmed']);
+  assert.deepEqual([works.done, works.verdict], [false, 'pass']);
 });
 
 test('유지: 살아 있는 카드가 없는 단계는 예전 그대로다(묶음 종료·취소된 검수는 통과가 아님)', () => {
@@ -121,8 +121,10 @@ test('유지: 살아 있는 카드가 없는 단계는 예전 그대로다(묶�
   assert.notEqual(retired.verdict, 'pass');
   const noReview = look([impl(), closed('r', 'review', 'superseded', 'pass')]);
   assert.deepEqual([noReview.done, noReview.closed, noReview.label], [false, false, '검수 대기']);
-  // 닫은 카드만 두 장이면 지금처럼 중복 경고가 남는다(살아 있는 카드가 있을 때만 뺀다).
-  assert.deepEqual(look([impl(), closed('a', 'review'), closed('b', 'review')]).flowWarnings, [DUPLICATE]);
+  // 닫은 검수만 두 장이면 묶음 경고는 남고, 검수 흐름은 아직 검수가 없는 것으로 본다.
+  const closedOnly = look([impl(), closed('a', 'review'), closed('b', 'review')]);
+  assert.deepEqual([closedOnly.rallyWarnings, closedOnly.flowWarnings, closedOnly.label],
+    [['동일 라운드 카드 중복 확인'], [], '검수 대기']);
 });
 
 // 세 집계의 경고만 본다: 묶음(rallies), 검수 흐름(review-flow), 대시보드 카드 흐름(dashboard-flow).
@@ -153,7 +155,7 @@ for (const state of ['superseded', 'cancelled']) {
   });
 }
 
-test('유지: 보류 2장, 보류와 살아 있는 카드, 닫은 카드만 2장은 계속 중복 경고가 난다', () => {
+test('유지: 보류 2장, 보류와 살아 있는 카드, 닫은 카드만 2장은 묶음·카드 흐름에 계속 중복 경고가 난다', () => {
   const stages = {
     '보류 2장': [kept('a', 'review'), kept('b', 'review')],
     '보류 2장과 닫은 카드': [kept('a', 'review'), kept('b', 'review'), closed('old', 'review')],
@@ -163,7 +165,7 @@ test('유지: 보류 2장, 보류와 살아 있는 카드, 닫은 카드만 2장
     '닫은 카드만 2장': [closed('a', 'review'), closed('b', 'review', 'cancelled')],
   };
   for (const [name, cards] of Object.entries(stages))
-    assert.deepEqual(warningsOf([impl(), ...cards]), [[RALLY_DUPLICATE], [DUPLICATE], [RALLY_DUPLICATE]], name);
+    assert.deepEqual(warningsOf([impl(), ...cards]), [[RALLY_DUPLICATE], [], [RALLY_DUPLICATE]], name);
 });
 
 test('유지: 전부 닫거나 보류한 묶음은 종료로 보고, 완료로 세지 않는다', () => {

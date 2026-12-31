@@ -33,7 +33,11 @@ test('라운드 번호와 단계 문구는 상세 라운드 표의 flow 값 그�
  const [flow]=buildReviewFlows(cards),value=workRoundNow(work(['x','y']),byCard(cards));
  assert.equal(value.round,flow.rounds.at(-1).number);
  assert.equal(value.label,flow.label);
- assert.equal(value.label,'연결 확인 필요');
+ assert.equal(value.label,'수정 진행 중','구현과 수정이 한 라운드에 있어도 단계를 보인다');
+ // 실제로 연결이 깨진 묶음의 문구도 그대로 온다.
+ for(const broken of [[card('x','gap',1,'implementation'),card('y','gap',3,'fix')],
+  [card('x','mix',1,'implementation'),card('y','mix',1,'fix',{rallyTitle:'다른 제목'})]])
+  assert.equal(workRoundNow(work(['x','y']),byCard(broken)).label,'연결 확인 필요');
 });
 
 test('실행 없음·flow 없음·조사만 있는 묶음·끝난 업무는 줄이 없다',()=>{

@@ -36,7 +36,7 @@ export function emptyListFacts() {
   return {
     n: 0, last: null, firstKey: null, keyConsistent: true, contiguous: true,
     center: {transition: null, question: null, answer: null, changedAt: null, roleChange: null, holder: null},
-    firstAssigned: null, firstRunning: null,
+    firstAt: null, firstAssigned: null, firstRunning: null,
     registered: null, reopenMax: null,
     lastHoldEntry: null, boundary: null, dialogue: null, explicit: [], explicitDropped: false,
     notes: [], rallyDecisions: [], futureTimes: [],
@@ -59,7 +59,7 @@ export function advanceListFacts(previous, previousRow, row, now = Date.now(), {
   const first = !previousRow, index = facts.n;
   facts.n = index + 1;
   facts.last = row; // 가장 최근 원래 행(목록 행이 이미 같은 객체를 든다). 실행 모델이 원래 행을 읽는다.
-  if (first) facts.firstKey = row.key;
+  if (first) {facts.firstKey = row.key;facts.firstAt = row.at;}
   if (row.key !== facts.firstKey) facts.keyConsistent = false;
   if (row.revision !== index + 1) facts.contiguous = false;
   facts.center = advanceCardHistoryFacts(facts.center, previousRow, row);

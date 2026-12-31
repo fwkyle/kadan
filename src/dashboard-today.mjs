@@ -46,6 +46,7 @@ import {splitQuestion} from './decision-wall.mjs';
 // GitHub PR 주소를 알아보는 규칙은 대시보드 칸반과 같은 정규식을 쓴다.
 import {prNumbersIn} from './dashboard-kanban.mjs';
 import {createProjectScope} from './today-project-scope.mjs';
+import {readReviewResult} from './review-flow.mjs';
 import {compareText, executionEndedAt, executionFacts, stageOf} from './today-stage.mjs';
 import {
   advanceSystemScan,
@@ -264,8 +265,8 @@ function doneSection(time, today, previous) {
 
 // 범위(본 저장소 뿌리의 집합 또는 전체) 하나의 집계. 요청 순서·중복과 무관한 값만 든다.
 // sleeping: 잠든 역할 앞 답 대기 질문 [{role, count, oldestAt, basis}]. 우편 상태를 읽지 못했으면 null(모름).
-function aggregate({works, center, alerts, decisions, answerFor, entries, runtimeKnown, roots, allScope, scope, time,
-  sleeping}) {
+function aggregate({home, works, center, alerts, decisions, answerFor, entries, runtimeKnown, roots, allScope, scope,
+  time, sleeping}) {
   const inScope = text => allScope || (typeof text === 'string' && roots.has(scope.record(text)));
   const cardByKey = new Map(center.cards.map(card => [card.key, card]));
   const ownerOf = work => effectiveWorkOwnership(work, entries).owner;
@@ -309,8 +310,10 @@ function aggregate({works, center, alerts, decisions, answerFor, entries, runtim
   // 결정: project 모드에서는 결정이 막고 있는 업무→카드 순으로 경로를 맞춘다.
   // scope=all에서는 업무·카드 없는 채팅 결정도 포함한다.
   let mineDecisions = {count: null, items: []}, mineMerges = {count: null}, allDecisionRows = null;
+  const dismissedReviews = []; // 기각으로 통과한 검수 카드. 이 집계를 다시 쓰기 전에 결과 파일을 확인한다.
   if (decisions) {
-    const mergeInfoOf = createMergeInfoBuilder(center, workByKey);
+    const mergeInfoOf = createMergeInfoBuilder(center, workByKey, {home, generationRows: () => entries,
+      onDismissed: card => dismissedReviews.push(card)});
     const items = [];
     for (const decision of decisions) {
       if (decision.status !== 'open') continue;
@@ -396,7 +399,7 @@ function aggregate({works, center, alerts, decisions, answerFor, entries, runtim
   // 막힘이 오래됨으로 바뀌는 다음 시각. 화면에 싣는 30건이 아니라 범위 안 전부에서 구한다. 세션 상태를 모르면 묶음을 세지 않는다.
   const staleAt = (states ? staleBoundary(states.map(({health}) => health), time) : null) ?? Infinity;
 
-  return {matchedRoots, staleAt,
+  return {matchedRoots, staleAt, dismissedReviews,
     sections: {
       repos,
       mine: {decisions: mineDecisions,
@@ -432,7 +435,8 @@ export function createDashboardTodayReader(home, {
   // base: 저장소에서 읽은 재료와 그것을 읽은 사건 번호. 읽기에 실패하면 버린다.
   let base = null, center = null, alertState = null, sleepState = null;
   let systemScan = createSystemScan();
-  const versions = {works: 0, center: 0, alerts: 0, decisions: 0, sleeping: 0};
+  // dismissals: 검수 기각 기록(works/<업무>/dismissals.jsonl)이 붙은 조회마다 올린다. 머지 요청 줄이 그 기록을 읽는다.
+  const versions = {works: 0, center: 0, alerts: 0, decisions: 0, sleeping: 0, dismissals: 0};
   const scopes = new Map(), refs = {works: undefined, decisions: undefined};
   // histories: 업무 키 → 그 업무의 감독 기록(최근 본 업무 몇 개). index: 업무·카드를 키로 찾는 표(재료가 바뀔 때만 다시 만든다).
   const histories = new Map(), index = {works: null, byKey: null, center: null, cards: null};
@@ -476,6 +480,12 @@ export function createDashboardTodayReader(home, {
     if (!base || base.identity !== identity || rowid < base.rowid || age < 0 || age >= DERIVED_MAX_AGE_MS) {
       const part = ledgerOf(db);
       if (!part) return null;
+      // 같은 저장소를 이어 읽은 때는 그 사이 기각 기록이 붙었는지만 보고, 이어 읽은 것이 아니면 붙은 것으로 본다.
+      const continued = base?.identity === identity && rowid >= base.rowid;
+      if (!continued || db.prepare(
+        "SELECT 1 FROM events WHERE rowid>? AND stream LIKE 'works/%/dismissals.jsonl' LIMIT 1").get(base.rowid)) {
+        versions.dismissals++;
+      }
       next = readAll(identity, rowid, part);
     } else if (rowid === base.rowid) {
       next = base;
@@ -509,6 +519,9 @@ export function createDashboardTodayReader(home, {
       if (touched('works')) { stats.works++;next.works = readWorks(); }
       if (touched('cards')) { stats.cards++;next.cards = readCards(); }
       if (part) { stats.ledger++;Object.assign(next, part); }
+      if ([...names].some(name => name.startsWith('works/') && name.endsWith('/dismissals.jsonl'))) {
+        versions.dismissals++;
+      }
       if (names.has(DECISION_STREAM) || base.decisions === null) Object.assign(next, tryDecisions());
     }
     if (databaseIdentity(home) !== identity) throw new Error('조회 중 저장소 파일 교체: 다시 읽어야 합니다');
@@ -819,12 +832,15 @@ export function createDashboardTodayReader(home, {
     // 범위 집계는 사건 번호가 아니라 파생 버전 조합이 같으면 다시 계산하지 않는다(감시 주기 사건 한 줄로는 바뀌지 않는다).
     const setKey = allScope ? '__all__' : JSON.stringify([...roots].sort(compareText));
     const key = [versions.works, versions.center, versions.alerts, versions.decisions, versions.sleeping,
-      kstDayStart(time), allScope ? 0 : scope.epoch(), setKey].join('|');
+      versions.dismissals, kstDayStart(time), allScope ? 0 : scope.epoch(), setKey].join('|');
     let hit = scopes.get(setKey);
     // 시계가 이 집계를 계산한 시각보다 뒤로 갔을 때도, 막힘이 오래됨으로 바뀌는 시각이 됐을 때도 다시 계산한다.
-    if (hit?.key !== key || time < hit.at || time >= hit.staleAt || rewound(time)) {
+    // 기각으로 통과한 머지 요청은 검수 결과 파일에 기댄다. 파일만 바뀌면 사건이 없으므로, 그런 카드가 있을 때만 지문을 다시 본다.
+    // 데이터가 10배면? 기각으로 통과한 열린 머지 요청 수만큼 1MB 이하 파일을 읽는다. 없으면 0회다.
+    if (hit?.key !== key || time < hit.at || time >= hit.staleAt || rewound(time)
+        || hit.dismissedReviews.some(card => readReviewResult(card).error)) {
       stats.aggregates++;
-      hit = {key, at: time, ...aggregate({works: data.works, center: live.value, alerts: alertState.latest,
+      hit = {key, at: time, ...aggregate({home, works: data.works, center: live.value, alerts: alertState.latest,
         decisions: data.decisions, answerFor: answerForDecisions(data.decisions), entries: inputs.entries,
         runtimeKnown: live.runtimeKnown, roots, allScope, scope, time, sleeping: sleepState.value})};
     }

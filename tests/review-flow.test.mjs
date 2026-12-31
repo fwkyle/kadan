@@ -46,9 +46,10 @@ test('이전 PASS 뒤 새 수정·발령·보관이 있으면 이전 결과를 �
  assert.equal(buildReviewFlows(changedWork)[0].label,'구현 변경 뒤 재검수 필요');
  const archived=three();archived[5].displayState='archived';assert.equal(buildReviewFlows(archived)[0].verdict,'pass');
 });
-test('중간 라운드 누락·같은 단계 중복·다른 저장소/판을 구분한다',()=>{
+test('중간 라운드 누락·다른 저장소/판을 구분하고, 같은 단계가 여러 장인 것은 정상이다',()=>{
  const missing=buildReviewFlows(three().slice(2))[0];assert.equal(missing.verdict,'unconfirmed');
- const duplicate=buildReviewFlows([...three(),card('review-extra',3,'review','pass')])[0];assert.equal(duplicate.verdict,'unconfirmed');
+ const second=buildReviewFlows([...three(),card('review-extra',3,'review','pass')])[0];
+ assert.deepEqual([second.verdict,second.label,second.warnings],['pass','최종 검수 통과',[]]);
  assert.equal(buildReviewFlows([...three(),card('other',1,'review','pass',{board:'other'})]).length,2);
  assert.equal(buildReviewFlows([...three(),card('other',1,'review','pass',{repo:'other'})]).length,2);
 });

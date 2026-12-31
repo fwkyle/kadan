@@ -515,8 +515,8 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
 
     | 값 | 뜻 |
     | --- | --- |
-    | `same` | PR head와 같은 커밋을 본 검수자들의 최신 판정이 모두 통과다 |
-    | `changes` | PR head와 같은 커밋을 본 검수자 중 최신 판정이 `changes`인 사람이 있다. 다른 검수자의 통과가 있어도 이 값이다. 이 창구는 기각 기록을 읽지 않으므로 `kadan review-dismiss`로 기각한 `changes`도 이 값이다(기각까지 본 판정은 `kadan merge-check`) |
+    | `same` | PR head와 같은 커밋을 본 검수자들의 최신 판정이 모두 통과다. `kadan review-dismiss`로 유효하게 기각한 `changes`만 남은 경우도 이 값이다(`kadan merge-check`의 `같음(기각 있음)`) |
+    | `changes` | PR head와 같은 커밋을 본 검수자 중 최신 판정이 `changes`인 사람이 있다. 다른 검수자의 통과가 있어도 이 값이다. 기각 기록이 없거나 유효하지 않거나 읽지 못했을 때도 이 값이다 |
     | `different` | 통과한 검수가 PR head와 다른 커밋을 봤다 |
     | `ambiguous` | 결정 글의 짧은 head가 서로 다른 검수 커밋 둘 이상과 맞아 하나로 정할 수 없다 |
     | `changes-no-sha` | PR head를 통과한 검수가 있지만, 커밋을 적지 않은 `changes`가 남아 머지를 막고 있다. `matchLabel`에 화면 문구가 온다 |

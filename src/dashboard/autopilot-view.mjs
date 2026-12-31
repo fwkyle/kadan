@@ -1,8 +1,9 @@
 // PR3: Autopilot 상태 띠와 머지 요청 줄 정보. 읽기 전용이다.
 // 원장 전체를 다시 읽지 않는다: 대시보드가 이미 증분으로 읽은 snapshot.entries·snapshot.center만 쓴다.
 // GitHub를 부르지 않고 카드·온톨로지 파일을 직접 읽지 않는다.
+// 예외 하나: 머지 요청이 '같은 커밋 검수 changes'일 때만 그 업무의 기각 기록과 그 검수 결과 파일을 읽는다(judgeWithDismissal).
 import { autopilotState, storedDecideAfterMs } from "../autopilot.mjs";
-import { indexCardsByKey, judgeReviews, reviewsFromCenter } from "../merge-check.mjs";
+import { indexCardsByKey, judgeReviews, judgeWork, reviewsFromCenter } from "../merge-check.mjs";
 import { normalizeSha } from "../review-sha.mjs";
 import { registeredCenterWorks } from "../center-wall.mjs";
 import { prNumbers } from "../dashboard-kanban.mjs";
@@ -67,6 +68,24 @@ function matchText({ result, review }) {
   return result === "검수 SHA 없음" && review?.outcome === "changes" ? "SHA 없는 changes가 막는 중" : result;
 }
 
+// 기각 길까지 본 판정. 규칙은 merge-check의 judgeWork 그대로이고, 화면은 재료만 넘긴다(오늘 패널도 이 함수를 쓴다).
+// 기각 기록·세대(start·stop)는 '같은 커밋 검수 changes'일 때만 읽는다. 하나라도 읽지 못하면 changes 그대로다(통과로 보이지 않는다).
+// 카드는 그 업무에 연결된 것만 넘겨 judgeWork가 전체 카드를 다시 색인하지 않게 한다. home·generationRows는 부를 때만 값을 내는 함수다.
+// 데이터가 10배면? 그 머지 요청마다 업무 하나의 기각 기록 줄 + 결과 파일 1개 + 이미 메모리에 있는 세대 줄 한 번 훑기다.
+export function judgeWithDismissal({ reviews, head, work, cardsByKey, home, generationRows }) {
+  const base = judgeReviews(reviews, head);
+  if (base.result !== "같은 커밋 검수 changes") return base;
+  try {
+    const dir = home();
+    // 홈을 모르면 읽지 않는다: 기본 홈의 다른 기록을 읽으면 안 된다.
+    if (!dir) return base;
+    const cards = work.executions.map((link) => cardsByKey.get(link.key)).filter(Boolean);
+    return judgeWork({ home: dir, workKey: work.key, headSha: head, work, center: { cards }, generationRows });
+  } catch {
+    return base;
+  }
+}
+
 // 머지 요청 결정 하나의 줄 정보. work: 결정의 work, 없으면 결정이 걸린 카드를 연결한 업무.
 // 연결 업무를 못 찾으면 검수 기록을 모른다고 한다(추측으로 통과를 붙이지 않는다).
 export function mergeLineInfo(snapshot, decision, ctx = mergeContext(snapshot)) {
@@ -79,23 +98,33 @@ export function mergeLineInfo(snapshot, decision, ctx = mergeContext(snapshot)) 
   const pass = reviews.find((r) => r.outcome === "pass") ?? null;
   const reviewSha = pass?.sha ?? null;
   const review = !pass ? "검수 pass 없음" : reviewSha ? "pass" : "검수 SHA 없음";
-  return { ...base, work: work.key, reviewSha, review, match: head ? matchText(judgeReviews(reviews, head)) : null };
+  const judge = () => judgeWithDismissal({ reviews, head, work, cardsByKey: ctx.cardsByKey,
+    home: () => snapshot.home, generationRows: ctx.generationRows });
+  return { ...base, work: work.key, reviewSha, review, match: head ? matchText(judge()) : null };
 }
 
 // 한 응답 안에서 업무·카드 찾기를 한 번만 만든다.
 // cardsByKey는 머지 요청 줄이 실제 연결 업무를 판정할 때만 1회 지연 색인한다(머지 요청 0건 응답 비용 0).
+// generationRows는 기각 길을 볼 때만 1회 거른 세대 줄(start·stop)이다. 원장을 모르면 던져 기각을 인정하지 않게 한다.
 export function mergeContext(snapshot) {
   const works = (() => { try { return registeredCenterWorks(snapshot).works ?? []; } catch { return []; } })();
   const byKey = new Map(works.map((w) => [w.key, w]));
   const byCard = new Map();
   for (const w of works) for (const link of w.executions ?? []) if (!byCard.has(link.key)) byCard.set(link.key, w.key);
-  let cachedCardsByKey = null;
+  let cachedCardsByKey = null, cachedGenerations = null;
   return {
     byKey,
     byCard,
     get cardsByKey() {
       if (!cachedCardsByKey) cachedCardsByKey = indexCardsByKey(snapshot?.center?.cards);
       return cachedCardsByKey;
+    },
+    generationRows() {
+      if (cachedGenerations) return cachedGenerations;
+      const entries = snapshot.ledgerLines === null ? null : snapshot.ledger?.slimEntries ?? snapshot.entries;
+      if (!entries) throw new Error("원장을 읽지 못해 세대를 모름");
+      cachedGenerations = entries.filter((entry) => entry?.kind === "start" || entry?.kind === "stop");
+      return cachedGenerations;
     },
   };
 }
