@@ -321,6 +321,19 @@ test('KDN-TODO-089 감독·슈퍼감독: 실행기 모델 목록에 없는 후�
   assert.match(conductorLine([start('boss', OPUS, {roleProfile: 'super'})], machine) ?? '(없음)', /^대체 후보 2번 있음 /u, '기계 공통 목록');
 });
 
+test('감독·슈퍼감독: 조립한 명령의 모델이 설정과 다른 후보와 틀이 글이 아닌(손편집) 후보는 건너뛰고 정상 2번을 안내한다', () => {
+  const changed = ['claude --model old-{model} --effort {effort}', 'claude --model claude-opus-5-5 --effort {effort}'];
+  for (const profile of ['conductor', 'super']) {
+    const at = (spawn, list) => conductorLine([start('boss', GPT, {roleProfile: profile})],
+      withRunners({claude: {...RUNNERS.claude, spawn}}, {fallback: {[profile]: list}}));
+    for (const spawn of [...changed, 42]) {
+      assert.equal(at(spawn, [SONNET, GPT2]), swapLine('boss', 'codex --model gpt-6-astra -c model_reasoning_effort="high"', 2), `${profile} ${spawn}`);
+      assert.equal(at(spawn, [SONNET]), null, `${profile} ${spawn}: 남은 후보 없음`);
+    }
+    assert.match(at(RUNNERS.claude.spawn, [SONNET, GPT2]), /^대체 후보 1번 있음 /u, `${profile}: 정상 틀은 1번 그대로`);
+  }
+});
+
 test('KDN-TODO-094 비활성 고정 프리셋 감독 안내: 슬래시 이름도 그대로 나오고, 토큰·개인 경로 꼴 이름은 가린다', () => {
   const fresh = {spawn: 'API_KEY=hidden-value-1 claude --model {model} --effort {effort}', models: RUNNERS.claude.models};
   const list = [item('fresh', 'claude-sonnet-5-5')], base = withRunners({fresh}, {});

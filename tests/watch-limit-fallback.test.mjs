@@ -592,6 +592,25 @@ test('KDN-TODO-089 작업자·어려운 일·검수자: 실행기 모델 목록�
   for (const broken of [null, undefined, {}, 'x']) assert.match(codex(broken), /--fallback 2 /, `못 읽음 ${JSON.stringify(broken)}`);
 });
 
+// 다섯 자리 중 작업자·어려운 일·검수자. 감독·슈퍼감독은 watch-supervisor-swap-line.test.mjs에 같은 시험이 있다.
+for (const [title, spawns] of [
+  // 앞의 틀은 목록 밖 모델(old-…)이 되고, 뒤의 틀은 목록에 있지만 설정과 다른 모델이 된다.
+  ['조립한 명령의 모델이 설정과 다른 후보는', ['claude --model old-{model} --effort {effort}', 'claude --model claude-sonnet-5-5 --effort {effort}']],
+  ['틀이 글이 아닌(손편집) 후보는 예외 없이', [42]],
+]) test(`${title} 건너뛰고 정상 2번을 안내한다(작업자·어려운 일·검수자)`, () => {
+  const at = (extra, spawn, list) => limitFallbackLine({alert: alertOf('w'), ocx: STILL, entries: [start('w', GPT, extra)],
+    settings: {...settings({roles: {'worker-hard': GPT}, fallback: {worker: list, 'worker-hard': list, reviewer: list}}),
+      runners: {...RUNNERS, claude: {...RUNNERS.claude, spawn}}}});
+  for (const [name, extra] of [['작업자', {roleProfile: 'worker'}], ['어려운 일', {roleProfile: 'worker', difficulty: 'hard'}],
+    ['검수자', {roleProfile: 'reviewer'}]]) {
+    for (const spawn of spawns) {
+      assert.match(at(extra, spawn, [OPUS, DEEP]) ?? '(없음)', /^대체 후보 2번 있음 .*--fallback 2 /, `${name} ${spawn}`);
+      assert.equal(at(extra, spawn, [OPUS]), null, `${name} ${spawn}: 남은 후보 없음`);
+    }
+    assert.match(at(extra, RUNNERS.claude.spawn, [OPUS, DEEP]), /--fallback 1 /, `${name}: 정상 틀은 1번 그대로`);
+  }
+});
+
 test('KDN-TODO-089 runWatch: codex 모델 목록은 한도 경보가 난 순회에 한 번만 읽고, 경보가 없으면 읽지 않는다', async t => {
   const cache = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-limit-models-')), 'models_cache.json');
   const before = process.env.KADAN_CODEX_MODELS_CACHE, readFile = fs.readFileSync;

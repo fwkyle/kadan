@@ -35,9 +35,11 @@ const presetArg = (name) => (PRESET_NAME.test(name) && !name.startsWith("-") && 
 // 안내 글에 보일 이름. 개인 경로·토큰 꼴이면 null(가린다), 저장 규칙 밖 이름은 따옴표·셸 기호를 지워 보인다.
 const presetLabel = (name) => (findPrivate(name).length ? null : PRESET_NAME.test(name) ? name : safeReason(name) || null);
 
-// 후보의 모델이 그 실행기의 모델 목록에 있는가. `kadan start --for`·`--as`와 같은 runnerChoices로 보고, 목록을 못 읽으면
-// 그쪽처럼 쓰지 않는다. codex 목록(파일)은 여기서 읽지 않고 감시기가 읽어 넘긴 값(codexModels)만 본다.
-const inModelList = (settings, value, codexModels) => {
+// 조립한 명령에서 읽은 모델(actual)이 후보 설정과 같고, 그 모델이 실행기의 모델 목록에 있는가. `kadan start --for`·`--as`와
+// 같은 기준(runnerChoices)이고, 목록을 못 읽으면 그쪽처럼 쓰지 않는다. codex 목록(파일)은 여기서 읽지 않고 감시기가 읽어 넘긴
+// 값(codexModels)만 본다.
+const inModelList = (settings, value, actual, codexModels) => {
+  if (actual !== value.model) return false;
   try { return runnerChoices(settings, value.runner, { readCodexModels: () => codexModels }).has(value.model); }
   catch { return false; }
 };
@@ -105,8 +107,10 @@ export function limitFallbackLine({ alert, entries, settings, ocx, codexModels =
   };
   const same = (got) => got.harness === mine.harness && got.model === mine.model;
   // 틀이 강도를 받는데 강도가 빈 후보는 kadan start --fallback N이 거절하므로 권하지 않는다.
-  // 실행기 모델 목록에 없는 모델도 권하지 않는다(KDN-TODO-089).
-  const unusable = (n) => lacksEffort(settings, slot, list[n - 1] ?? {}) || !inModelList(settings, list[n - 1], codexModels);
+  // 명령에 실린 모델이 설정과 다르거나 실행기 모델 목록에 없는 후보도 권하지 않는다(KDN-TODO-089).
+  // pick(n)이 명령을 만든 후보에만 부른다: 틀이 잘못된(손편집) 후보는 pick이 먼저 거른다.
+  const unusable = ({ n, got }) => lacksEffort(settings, slot, list[n - 1])
+    || !inModelList(settings, list[n - 1], got.model, codexModels);
   let found = null;
   if (profile === "reviewer") {
     // 같은 판의 다른 활성 검수자가 쓰는 모델, 검수자 자리에서 막은 모델, 지금 세션과 같은 모델은 건너뛰고 다음 후보를 본다.
@@ -116,16 +120,15 @@ export function limitFallbackLine({ alert, entries, settings, ocx, codexModels =
       workerRole: reviewFor?.role, identityOf: ledgerIdentityOf });
     for (let n = first; n <= count && !found; n++) {
       const item = pick(n);
-      if (item && !same(item.got) && !usedModels.has(item.got.model) && !findBlocked(settings, "reviewer", item.got.model) && !unusable(n)
+      if (item && !same(item.got) && !usedModels.has(item.got.model) && !findBlocked(settings, "reviewer", item.got.model) && !unusable(item)
         && (!reviewFor || (item.family && item.family !== reviewFor.family))) found = item;
     }
   } else {
-    // 이 자리에서 막은 모델, 강도가 빈 후보, 모델 목록에 없는 후보, 명령을 못 읽는 후보, 지금 세션과 같은 실행기·모델은 건너뛰고
-    // 다음 후보를 본다. 차단·빈 강도·모델 목록은 이미 받은 값만 보고 먼저 거른다.
+    // 명령을 못 읽는 후보, 지금 세션과 같은 실행기·모델, 이 자리에서 막은 모델, 강도가 빈 후보, 모델 목록에 없는 후보는 건너뛰고
+    // 다음 후보를 본다.
     for (let n = first; n <= count && !found; n++) {
-      if (findBlocked(settings, slot, list[n - 1]?.model) || unusable(n)) continue;
       const item = pick(n);
-      if (item && !same(item.got)) found = item;
+      if (item && !same(item.got) && !findBlocked(settings, slot, item.got.model) && !unusable(item)) found = item;
     }
   }
   if (!found) return null;
@@ -158,8 +161,8 @@ export function limitFallbackLine({ alert, entries, settings, ocx, codexModels =
 // - 시작 번호: 폴백 번호로 띄운 세션(fallbackIndex)이면 그다음 번호. 아니면 지금 세션의 (실행기, 모델, 강도)와 정확히 같은 마지막 후보
 //   다음 번호, 그런 후보가 없으면 같은 (실행기, 모델)의 마지막 후보 다음 번호(이미 swap --cmd로 후보로 바뀐 감독이 다시 걸려도 되돌아가지
 //   않는다), 둘 다 없으면 1번부터다.
-// - 지금 세션과 같은 실행기·모델, 이 자리에서 차단한 모델, 실행기 모델 목록에 없는 모델, 틀이 강도를 받는데 강도가 빈 후보,
-//   명령을 못 읽는 후보(값이 빠진 손편집 항목 포함)는 건너뛰고 다음을 본다.
+// - 지금 세션과 같은 실행기·모델, 이 자리에서 차단한 모델, 명령에 실린 모델이 설정과 다르거나 실행기 모델 목록에 없는 후보,
+//   틀이 강도를 받는데 강도가 빈 후보, 명령을 못 읽는 후보(값이 빠진 손편집 항목 포함)는 건너뛰고 다음을 본다.
 //   쓸 후보가 없으면 null(문구만).
 // - 지금 세션의 시작 명령에서 실행기·모델을 못 읽으면 같은 후보인지 가릴 수 없어 줄을 붙이지 않는다(실패 닫힘).
 // - --cmd는 설정의 spawn 틀을 채운 원본이다. stop 훅·인라인 화면 옵션은 `kadan swap`→`kadan start --cmd`가 직접 붙이므로 넣지 않는다
@@ -228,7 +231,7 @@ function supervisorSwapLine({ alert, entries, settings, ocx, codexModels, start,
   for (let n = first; n <= list.length; n++) {
     const sum = sums[n - 1];
     if (!known(sum) || sameModel(sum) || findBlocked(settings, slot, sum.model)
-      || lacksEffort(settings, slot, list[n - 1]) || !inModelList(settings, list[n - 1], codexModels)) continue;
+      || lacksEffort(settings, slot, list[n - 1]) || !inModelList(settings, list[n - 1], sum.model, codexModels)) continue;
     const raw = raws[n - 1];
     const plain = sum.others.length === 0 && findPrivate(raw).length === 0;
     // 비활성 고정 프리셋(활성 프리셋과 다른 감독 고정값)은 `kadan runners show`(활성 프리셋만 보여 줌)로 못 찾으므로 그 프리셋을 가리킨다.
