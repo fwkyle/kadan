@@ -1,7 +1,7 @@
-// 폴더 잠금(mkdir). 지금은 runner-settings·secretary-resume·watch-report가 쓴다(저장소 잠금은 SQLite 트랜잭션). 남이 쓰는 중이면 잠깐 기다렸다가 다시 얻는다(2026-10-08 [kyle]:
+// 폴더 잠금(mkdir). 지금은 runner-settings·senior-session·extra-reviewer-picks·autopilot-repo-policy가 쓴다(저장소 잠금은 SQLite 트랜잭션). 남이 쓰는 중이면 잠깐 기다렸다가 다시 얻는다(2026-10-08 [kyle]:
 // 감독이 작업자 5명을 동시에 띄우자 즉시 포기한 쪽이 세션만 남고 시작 기록이 빠졌다). 예산 안에 못 얻으면
 // 기존처럼 실패한다. 멈춘 잠금은 지우지 않는다 — 원인을 모르는 잠금은 사람이 확인한다.
-// 주인을 적는 잠금은 아래 acquireOwnedDirLock이 따로 맡는다(복원 잠금만 쓴다). acquireDirLock의 동작은 그대로다.
+// 주인을 적는 잠금은 아래 acquireOwnedDirLock이 따로 맡는다(secretary-resume의 복원 잠금만 쓴다). acquireDirLock의 동작은 그대로다.
 import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';

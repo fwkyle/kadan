@@ -8,7 +8,8 @@ import {legacyTrace, storageMode, storageSnapshot} from './storage.mjs';
 import {readSystemLedger} from './ledger.mjs';
 import {activeHierarchyPath} from './hierarchy-register.mjs';
 import {dashboardBuild, DASHBOARD_BUILD_COMMAND} from './dashboard-static.mjs';
-import {readReviveState, TARGETS, REVIVE_LABELS} from './revive.mjs';
+import {readReviveState, TARGETS, REVIVE_LABELS, REVIVE_LOCK_NAME} from './revive.mjs';
+import {shellArg} from './adopt-permissions.mjs';
 import {describeTrash, resolveTrash, TRASH_RECOVERY_HINT} from './trash-dir.mjs';
 import {inspectSecretaryCheckpoint, recoveryLockState} from './secretary-resume.mjs';
 import {autostartCommand, describeStale} from './autostart.mjs';
@@ -108,9 +109,9 @@ function checkBase({home, probes}) {
   return result(state4, reason, bad.length ? 'kadan up' : '');
 }
 
-function checkSecretaryCheckpoint({home, floorName, probes}) {
+function checkSecretaryCheckpoint({home, floorName, probes, systemLedger}) {
   if (floorName !== 'tmux') return result('na', 'tmux 바닥이 아니라 체크포인트를 쓰지 않는다');
-  const found = inspectSecretaryCheckpoint({home, entries: readSystemLedger(home)});
+  const found = inspectSecretaryCheckpoint({home, entries: systemLedger()});
   const alive = probes.alive('비서');
   switch (found.kind) {
     case 'none': return result('na', '아직 비서 시작 기록이 없다');
@@ -123,7 +124,8 @@ function checkSecretaryCheckpoint({home, floorName, probes}) {
         ? 'secretary-resume.json이 없다' : `secretary-resume.json이 맞지 않는다(${found.message})`;
       if (alive) {
         return result('warn', `${what} — 비서가 살아 있는 동안은 괜찮지만 재부팅 뒤 복원이 막힌다`,
-          'kadan up  (살아 있는 비서의 대화 정보를 다시 저장한다)');
+          'kadan up  (살아 있는 비서의 대화 정보를 다시 저장한다). '
+          + '대화 파일을 찾지 못한다고 나오면 실행기 표의 conversation 값을 확인한다: docs/recovery.md');
       }
       return result('blocked', `${what} — 새 비서를 중복 생성하지 않고 복원을 멈춘다`, '사람 확인 필요: docs/recovery.md의 "로그인 때 비서 대화 복원"');
     }
@@ -212,11 +214,18 @@ function checkSkills({repoRoot, userHome}) {
     parts.push(`저장소 스킬로 풀리지 않는 링크 ${wrong.length}개(자동으로 바꾸지 않는다): `
       + wrong.map(r => path.join(r.dir, r.name)).join(', '));
   }
-  return result('warn', parts.join(' / '), missing.length ? 'kadan init' : `ls -l '${path.join(wrong[0].dir, wrong[0].name)}'`);
+  return result('warn', parts.join(' / '), missing.length ? 'kadan init' : `ls -l ${shellArg(path.join(wrong[0].dir, wrong[0].name))}`);
 }
 
 const LOCK_STATES = {alive: '주인 살아 있음', ended: '주인이 끝남', 'past-boot': '지난 부팅의 것', unknown: '주인 모름'};
 const LOCK_USERS_IDLE = '이 잠금을 쓰는 명령(kadan up·restart·wake·sleep·stop·recovery restore)이 하나도 돌고 있지 않은지 확인한 뒤';
+// 휴지통으로 옮기는 안내. 휴지통 설정이 깨졌으면 설정 복구부터 알린다.
+function moveToTrashFix(home, before, paths) {
+  let trash;
+  try { trash = resolveTrash(home).dir; }
+  catch (error) { return `휴지통 설정부터 고친다(${error.message}): ${TRASH_RECOVERY_HINT}`; }
+  return `${before} 직접 치운다: mkdir -p ${shellArg(trash)} && mv -n ${paths.map(shellArg).join(' ')} ${shellArg(`${trash}/`)}`;
+}
 function checkRecoveryLocks({home}) {
   const dir = path.join(home, 'recovery');
   const locks = fs.existsSync(dir) ? fs.readdirSync(dir).filter(name => /^role-.*\.lock$/.test(name)) : [];
@@ -226,24 +235,38 @@ function checkRecoveryLocks({home}) {
     + `${found.map(item => `${item.lock}(${LOCK_STATES[item.state]})`).join(', ')} (doctor는 지우지 않는다)`;
   // 치우는 명령은 주인이 끝난 것이 확실한 잠금에만 보인다. 산 주인의 잠금을 옮기면 두 작업이 같은 역할을 동시에 다룬다.
   const ended = found.find(item => item.state === 'ended' || item.state === 'past-boot');
-  if (ended) {
-    let trash;
-    try { trash = resolveTrash(home).dir; }
-    catch (error) { return result('warn', reason, `휴지통 설정부터 고친다(${error.message}): ${TRASH_RECOVERY_HINT}`); }
-    return result('warn', reason, `${LOCK_USERS_IDLE} 직접 치운다: mkdir -p '${trash}' && mv -n '${ended.lock}' '${trash}/'`);
-  }
+  if (ended) return result('warn', reason, moveToTrashFix(home, LOCK_USERS_IDLE, [ended.lock]));
   const unknown = found.find(item => item.state === 'unknown');
   if (unknown) return result('warn', reason, `주인을 확인할 수 없다. ${LOCK_USERS_IDLE} 그 폴더를 직접 치운다: ${unknown.lock}`);
   return result('warn', reason, `PID ${found[0].pid}이 아직 살아 있다. 그 작업이 끝나면 저절로 풀리니 손대지 않는다`);
 }
 
+// 되살리기 잠금을 되찾다 새 주인의 링크를 옮겼고 돌려놓지도 못하면 옮긴 링크가 남는다(src/revive.mjs acquireReviveLock).
+// 이 이름은 아무도 잠금으로 읽지 않는다. doctor는 보여 주기만 한다.
+function checkReviveLinks({home}) {
+  if (!fs.existsSync(home)) return result('na', '데이터 폴더가 없다');
+  const links = fs.readdirSync(home, {withFileTypes: true})
+    .filter(item => item.isSymbolicLink() && item.name.startsWith(`${REVIVE_LOCK_NAME}.stale-`))
+    .map(item => path.join(home, item.name));
+  if (!links.length) return result('ok', '되살리기 잠금을 되찾다 남은 링크가 없다');
+  return result('warn', `되살리기 잠금을 되찾다 남은 링크 ${links.length}개: ${links.join(', ')} — `
+    + '잠금으로 쓰이지 않아 되살리기를 막지 않는다 (doctor는 지우지 않는다)',
+  moveToTrashFix(home, 'kadan up·stop·restart가 돌고 있지 않은지 확인한 뒤', links));
+}
+
 // 관계표 등록 잠금은 감시기가 읽는 관계표 옆에 fs.openSync(lock, 'wx')로 만드는 파일이다(src/hierarchy-lock.mjs).
 // 남아 있으면 새 역할 등록·정리·인계가 약 2초 기다린 뒤 건너뛰거나 실패한다. doctor는 지우지 않는다.
-function checkHierarchyLock({home}) {
+function checkHierarchyLock({home, systemLedger}) {
   if (!fs.existsSync(home)) return result('na', '데이터 폴더가 없다');
-  const hierarchyPath = activeHierarchyPath(readSystemLedger(home));
+  const hierarchyPath = activeHierarchyPath(systemLedger());
   if (!hierarchyPath) return result('na', '감시기가 읽는 관계표가 아직 없다');
-  const lock = path.join(path.dirname(hierarchyPath), 'hierarchy-register.lock');
+  // 등록·정리·인계와 같은 실제 경로에서 본다. 깨진 링크·없는 파일만 원래 경로로 둔다.
+  // 권한 등 다른 오류는 던져 '확인 불가'로 알린다: 실제 폴더를 못 봤는데 정상이라 하거나 다른 파일을 지우라고 하지 않는다.
+  let file = hierarchyPath;
+  try { file = fs.realpathSync(hierarchyPath); } catch (error) {
+    if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw error;
+  }
+  const lock = path.join(path.dirname(file), 'hierarchy-register.lock');
   let stat;
   try { stat = fs.lstatSync(lock); } catch (error) {
     if (error.code === 'ENOENT') return result('ok', '남은 관계표 등록 잠금이 없다');
@@ -252,7 +275,7 @@ function checkHierarchyLock({home}) {
   const age = Math.max(0, Math.round((Date.now() - stat.mtimeMs) / 1000));
   return result('warn', `관계표 등록 잠금 파일이 ${age}초째 남아 있다: ${lock} — 그동안 새 역할의 관계표 등록·정리·인계가 `
     + '건너뛰거나 실패한다 (doctor는 지우지 않는다)',
-    `진행 중인 kadan start·reopen·hierarchy·인계가 없는지 확인한 뒤 잠금 파일을 직접 지운다: rm '${lock}'`);
+    `진행 중인 kadan start·reopen·hierarchy·인계가 없는지 확인한 뒤 잠금 파일을 직접 지운다: rm ${shellArg(lock)}`);
 }
 
 const CHECKS = [
@@ -267,20 +290,34 @@ const CHECKS = [
   ['live-floor', '운영 바닥 거절 장치', checkLiveFloor],
   ['skills', '스킬 링크', checkSkills],
   ['recovery-locks', '복원 잠금', checkRecoveryLocks],
+  ['revive-links', '되살리기 잠금 잔여', checkReviveLinks],
   ['hierarchy-lock', '관계표 등록 잠금', checkHierarchyLock],
 ];
 
+// 시스템 원장은 쓰는 점검이 처음 부를 때 한 번만 읽는다. 실패도 기억해 다시 읽지 않고, 부른 점검마다 같은 오류로 '확인 불가'가 된다.
+function lazyOnce(read) {
+  let done = null;
+  return () => {
+    if (!done) { try { done = {value: read()}; } catch (error) { done = {error}; } }
+    if (done.error) throw done.error;
+    return done.value;
+  };
+}
+
+// 종료 코드: 막힘이 있으면 1, 막힘은 없고 확인 불가가 있으면 2, 둘 다 없으면 0.
 // deps: home · env · repoRoot · cli · userHome · platform · nodeVersion · floorName · run(spawnSync 꼴)
 //       probes{alive(target) · watchProfile() · bridgeStatus()} · dashboardRoot(시험용)
 export function runDoctor(deps) {
   const checks = [];
+  const shared = {...deps, systemLedger: lazyOnce(() => readSystemLedger(deps.home))};
   for (const [id, name, check] of CHECKS) {
     let outcome;
-    try { outcome = check(deps); } catch (error) { outcome = result('unknown', `조회 실패: ${error.message}`); }
+    try { outcome = check(shared); } catch (error) { outcome = result('unknown', `조회 실패: ${error.message}`); }
     if (outcome) checks.push({id, name, ...outcome});
   }
-  const blocked = checks.filter(c => c.state === 'blocked').length;
-  return {exitCode: blocked ? 1 : 0, blocked, checks};
+  const count = state => checks.filter(c => c.state === state).length;
+  const blocked = count('blocked'), unknown = count('unknown');
+  return {exitCode: blocked ? 1 : unknown ? 2 : 0, blocked, unknown, checks};
 }
 
 const clean = text => String(text).replace(/\s*\n\s*/g, ' ');
@@ -288,8 +325,8 @@ export function renderDoctor({checks}) {
   const line = c => [c.name, STATES[c.state], clean(c.reason), c.fix ? `풀려면: ${c.fix}` : '-'].join(' | ');
   return checks.map(line).join('\n');
 }
-export const doctorJson = ({exitCode, blocked, checks}) => ({
-  ok: exitCode === 0, blocked,
+export const doctorJson = ({exitCode, blocked, unknown, checks}) => ({
+  ok: exitCode === 0, blocked, unknown,
   checks: checks.map(c => ({id: c.id, name: c.name, state: c.state, stateLabel: STATES[c.state],
     reason: clean(c.reason), fix: c.fix || null})),
 });
