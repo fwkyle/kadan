@@ -45,16 +45,16 @@ const saveFailedFile = home => path.join(home, 'server-sessions-save-failed');
 const SAVE_KEY = 'server-sessions-save';
 
 function reportSaveFailure({home, now}, ops, warn) {
-  try { fs.writeFileSync(saveFailedFile(home), new Date(now).toISOString() + '\n', {flag: 'wx', mode: 0o600}); }
-  catch (error) {
-    if (error.code === 'EEXIST') return;
-    warn('서버 세션 목록 저장 실패 표시 저장 실패');
-  }
+  if (fs.existsSync(saveFailedFile(home))) return;
   const previous = readServerSessions(home, now).snapshot;
   tell(ops, warn, now, {result: 'save-failed', detail: '서버 세션 목록 저장 실패',
     observedAt: previous?.observedAt ?? null, observedSessions: previous?.sessions ?? [], supervisorSessions: null},
   '서버 세션 목록 저장 실패: 지금 떠 있는 세션은 그대로입니다. 이어지면 tmux 서버가 꺼졌을 때 감독을 자동으로 되살리지 못합니다. ' +
     '디스크 여유와 카단 홈 폴더 권한을 확인하세요', `${SAVE_KEY}-failed`);
+  // 표시는 남긴 뒤에 쓴다. 먼저 쓰면 그 사이 프로세스가 죽었을 때 아무 기록 없이 뒤의 실패까지 묻힌다.
+  // 주기는 revive.lock2 안에서 하나씩만 돌아 확인과 쓰기 사이에 다른 주기가 끼어들지 않는다.
+  try { fs.writeFileSync(saveFailedFile(home), new Date(now).toISOString() + '\n', {flag: 'wx', mode: 0o600}); }
+  catch (error) { if (error.code !== 'EEXIST') warn('서버 세션 목록 저장 실패 표시 저장 실패'); }
 }
 
 function reportSaveRecovery({home, now}, ops, warn) {

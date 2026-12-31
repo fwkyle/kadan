@@ -1,6 +1,9 @@
 import './helpers/isolated-home.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {checkAlternateScreen} from '../src/alternate-screen.mjs';
 import {tmuxFloor} from '../src/floor-tmux.mjs';
 
@@ -39,5 +42,37 @@ test('창을 실제로 열었을 때만 한 번 더 읽어, 탭이 붙은 뒤 �
     const values = ['0'], c = check({values});
     values[0] = '1';
     assert.deepEqual(c.finish(method), {alternateOn: expected}, String(method));
+  }
+});
+
+test('조회마다 제한 시간을 넘긴다: 창 열기 전은 남은 시간(마지막 조회도 답할 틈은 둔다), 연 뒤는 기다림 한도 이하', () => {
+  const prior = process.env.KADAN_ALT_CHECK_MS, timeouts = [];
+  process.env.KADAN_ALT_CHECK_MS = '250';
+  try {
+    const finish = checkAlternateScreen({floor: tmuxFloor, session: 'kadan-x', warn: () => {},
+      read: (_session, timeout) => { timeouts.push(timeout); return '0'; }});
+    const before = timeouts.splice(0);
+    assert.ok(before.length >= 2 && before.every(ms => ms > 0 && ms <= 500), JSON.stringify(before));
+    assert.ok(before.at(-1) >= 100, '기다림이 끝날 때의 조회가 1ms로 잘려 0을 놓치지 않는다');
+    assert.deepEqual(finish('rottie'), {alternateOn: 0});
+    assert.ok(timeouts.length === 1 && timeouts[0] > 0 && timeouts[0] <= 250, JSON.stringify(timeouts));
+  } finally {
+    if (prior === undefined) delete process.env.KADAN_ALT_CHECK_MS; else process.env.KADAN_ALT_CHECK_MS = prior;
+  }
+});
+
+test('tmux가 답하지 않아도 제한 시간 안에 끝나고 칸을 남기지 않는다(복원 잠금을 붙들지 않는다)', () => {
+  // 실제 tmux 대신 8초 자는 가짜 명령을 PATH 앞에 둔다. 제한이 없으면 조회 두 번에 16초가 걸린다.
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'alt-hung-')), keep = {};
+  fs.writeFileSync(path.join(bin, 'tmux'), '#!/bin/sh\nexec sleep 8\n', {mode: 0o700});
+  const env = {PATH: `${bin}${path.delimiter}${process.env.PATH}`, KADAN_ALT_CHECK_MS: '200', KADAN_SOCKET: 'alt-hung-test'};
+  for (const name of Object.keys(env)) { keep[name] = process.env[name]; process.env[name] = env[name]; }
+  try {
+    const from = Date.now(), warnings = [];
+    const finish = checkAlternateScreen({floor: tmuxFloor, session: 'kadan-x', warn: line => warnings.push(line)});
+    assert.deepEqual([finish('rottie'), warnings], [{}, []]);
+    assert.ok(Date.now() - from < 6000, `${Date.now() - from}ms`);
+  } finally {
+    for (const [name, value] of Object.entries(keep)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
   }
 });

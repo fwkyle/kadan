@@ -14,7 +14,7 @@ import {reopenSource, reopenRole} from '../src/reopen.mjs';
 import {startDigest} from '../src/secretary-resume.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {effectiveWorkOwner} from '../src/handover-state.mjs';
-import {ownedOpenWorksOf, holdWorksForSleep, unholdWorksAfterWake} from '../src/sleep-hold.mjs';
+import {ledgerMark, ownedOpenWorksOf, holdWorksForSleep, unholdWorksAfterWake} from '../src/sleep-hold.mjs';
 import {planHierarchyPrune} from '../src/hierarchy-prune.mjs';
 import {rebuildResumeCommand} from '../src/runner-table.mjs';
 import {conversationOf} from '../src/conversation-ref.mjs';
@@ -242,7 +242,7 @@ test('[d18167ed-6·dbf44dde-4] sleep --force → stop → sleep: 보류 목록�
   const source = reopenSource(readLedger(w.home), w.session, w.role);
   assert.deepEqual(source.stop.sleepHeldWorks, held);
   const unheld = unholdWorksAfterWake({home: w.home, role: w.role, held: source.stop.sleepHeldWorks,
-    entries: readLedger(w.home)});
+    since: ledgerMark(w.home), entries: readLedger(w.home)});
   assert.deepEqual(unheld, {unheld: [key], skipped: []});
   assert.equal(works.get(key).status, 'open');
 });
@@ -317,7 +317,7 @@ test('[dbf44dde-1] 인계받은 업무: 갱신된 뒤에도 후임의 업무로 
   // 보류 저장이 업무의 최근 수정 시각을 인계 뒤로 밀어도 깨울 때 owner 바뀜으로 오판하지 않는다.
   const {held, skipped} = holdWorksForSleep({home, role: 'supB', works: owned, entries});
   assert.deepEqual(skipped, []);
-  const result = unholdWorksAfterWake({home, role: 'supB', held, entries: readLedger(home)});
+  const result = unholdWorksAfterWake({home, role: 'supB', held, since: ledgerMark(home), entries: readLedger(home)});
   assert.deepEqual(result, {unheld: [updated, untouched], skipped: []});
   assert.equal(store.get(untouched).status, 'open');
 });

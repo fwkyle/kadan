@@ -10,7 +10,7 @@ import {sleepRoles, sleepDeps} from '../src/commands/sleep.mjs';
 import {reopenRole} from '../src/reopen.mjs';
 import {describeUnhold} from '../src/commands/reopen.mjs';
 import {stopRole} from '../src/role-stop.mjs';
-import {unholdWorksAfterWake, unholdNote, ownedOpenWorksOf, holdWorksForSleep, revertHolds} from '../src/sleep-hold.mjs';
+import {ledgerMark, unholdWorksAfterWake, unholdNote, ownedOpenWorksOf, holdWorksForSleep, revertHolds} from '../src/sleep-hold.mjs';
 import {startDigest} from '../src/secretary-resume.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {settingsWith} from './helpers/runner-table.mjs';
@@ -145,7 +145,7 @@ test('[52-2] 푸는 저장이 오류로 실패해도 깨우기는 성공이다 �
 
 test('[52-3] 찾지 못한 업무는 건드리지 않고 알린다 — "풀 것 없음 (찾지 못함)", 종료 코드 0', () => {
   const w = world();
-  const result = unholdWorksAfterWake({home: w.home, role: w.role, held: [{key: 'demo/없는-업무', revision: 2}], entries: readLedger(w.home)});
+  const result = unholdWorksAfterWake({home: w.home, role: w.role, held: [{key: 'demo/없는-업무', revision: 2}], since: ledgerMark(w.home), entries: readLedger(w.home)});
   assert.deepEqual(result, {unheld: [], skipped: [{key: 'demo/없는-업무', reason: 'missing'}]});
   assert.deepEqual(w.say(result), {out: ['풀 것 없음: demo/없는-업무 (찾지 못함)'], err: [], failed: false});
   // 목록이 깨졌거나 비었으면 아무것도 하지 않는다.
@@ -262,7 +262,7 @@ test('대기 칸: 지난 대기 시각·읽을 수 없는 값은 버리고 업�
       const w = world(), key = w.work();
       w.store.change(key, 'update', {status: 'hold'}, {revision: 1, by: w.role, note: '보류'});
       const input = {home: w.home, role: w.role, held: [{key, revision: 2, ...saved}], ...extra};
-      if (how === '깨우기') assert.deepEqual(unholdWorksAfterWake({...input, entries: readLedger(w.home)}), {unheld: [key], skipped: []}, name);
+      if (how === '깨우기') assert.deepEqual(unholdWorksAfterWake({...input, since: ledgerMark(w.home), entries: readLedger(w.home)}), {unheld: [key], skipped: []}, name);
       else assert.deepEqual(revertHolds(input), [], name);
       assert.equal(w.now(key).status, 'open', `${name} ${how}`);
       assert.equal(w.now(key).revision, 3, `${name} ${how}`);
@@ -278,7 +278,7 @@ test('대기 칸: kind나 label이 글자가 아닌 깨진 값은 글로 바꿔 
       const w = world(), key = w.work();
       w.store.change(key, 'update', {status: 'hold'}, {revision: 1, by: w.role, note: '보류'});
       const input = {home: w.home, role: w.role, held: [{key, revision: 2, waiting}]};
-      if (how === '깨우기') assert.deepEqual(unholdWorksAfterWake({...input, entries: readLedger(w.home)}), {unheld: [key], skipped: []});
+      if (how === '깨우기') assert.deepEqual(unholdWorksAfterWake({...input, since: ledgerMark(w.home), entries: readLedger(w.home)}), {unheld: [key], skipped: []});
       else assert.deepEqual(revertHolds(input), []);
       assert.equal(w.now(key).status, 'open');
       if (w.now(key).waiting) restored.push(`${how} ${JSON.stringify(waiting)} → ${cells(w.now(key)).waiting}`);
@@ -294,7 +294,7 @@ test('대기 칸: 형식 문제가 아닌 저장 오류는 다시 시도하지 �
   const store = new WorkStore(w.home);
   let tries = 0;
   store.change = () => { tries++; throw new Error('디스크 오류 주입'); };
-  const {skipped} = unholdWorksAfterWake({home: w.home, role: w.role, held: w.stops()[0].sleepHeldWorks, entries: readLedger(w.home), store});
+  const {skipped} = unholdWorksAfterWake({home: w.home, role: w.role, held: w.stops()[0].sleepHeldWorks, since: ledgerMark(w.home), entries: readLedger(w.home), store});
   assert.deepEqual([tries, skipped], [1, [{key, reason: 'error', revision: 3}]]);
 });
 
@@ -319,7 +319,7 @@ const storeWith = (w, afterList) => Object.assign(new WorkStore(w.home), {listWa
 test('[039] 원장을 읽은 뒤 저장 직전에 인계가 확정되면 남의 업무를 열지 않고 owner-changed로 알린다', () => {
   const w = world(), key = w.work(); w.sleep();
   const result = unholdWorksAfterWake({home: w.home, role: w.role, held: w.stops()[0].sleepHeldWorks,
-    entries: readLedger(w.home), store: storeWith(w, () => transferTo(w, 'gap-successor'))});
+    since: ledgerMark(w.home), entries: readLedger(w.home), store: storeWith(w, () => transferTo(w, 'gap-successor'))});
   assert.deepEqual(result, {unheld: [], skipped: [{key, reason: 'owner-changed', revision: 2}]});
   assert.equal(w.now(key).status, 'hold');
   assert.equal(w.now(key).revision, 2, '업무에 아무것도 쓰지 않았다');
@@ -338,7 +338,7 @@ test('[039] 깨우기 전체 흐름: 마지막 원장 읽기가 끝난 바로 �
 test('[039] 그 사이 붙은 무관한 기록·다른 역할의 인계는 풀기를 막지 않는다', () => {
   const w = world(), key = w.work(); w.sleep();
   const result = unholdWorksAfterWake({home: w.home, role: w.role, held: w.stops()[0].sleepHeldWorks,
-    entries: readLedger(w.home), store: storeWith(w, () => {
+    since: ledgerMark(w.home), entries: readLedger(w.home), store: storeWith(w, () => {
       appendLedger({kind: 'watch-cycle', by: 'watch'}, w.home);
       appendLedger({kind: 'handover', phase: 'transferred', handoverId: 'gap-other', from: 'gap-a', to: 'gap-b', taskIds: []}, w.home);
       appendLedger({kind: 'handover', phase: 'accepted', handoverId: 'gap-accepted', from: w.role, to: 'gap-c'}, w.home);
@@ -369,9 +369,53 @@ appendLedger({kind:'handover',phase:'transferred',handoverId:'gap-lock',from:${J
   store.change = (k, action, fields, opts) => change(k, action, fields,
     {...opts, check: work => { opts.check(work); during = other(); }});
   const result = unholdWorksAfterWake({home: w.home, role: w.role, held: w.stops()[0].sleepHeldWorks,
-    entries: readLedger(w.home), store});
+    since: ledgerMark(w.home), entries: readLedger(w.home), store});
   assert.deepEqual(result, {unheld: [key], skipped: []});
   assert.notEqual(during.status, 0);
   assert.match(during.stderr, /database is locked/);
   assert.equal(other().status, 0, '저장이 끝나면 인계가 이어서 확정된다');
+});
+
+test('[039] 읽기 전 위치(since)를 넘기지 않으면 열지 않는다: 읽은 뒤의 위치를 대신 잡아 틈을 다시 열지 않는다', () => {
+  const w = world(), key = w.work(); w.sleep();
+  const input = {home: w.home, role: w.role, held: w.stops()[0].sleepHeldWorks, entries: readLedger(w.home)};
+  transferTo(w, 'gap-successor'); // 읽은 뒤 부르기 전에 확정됐다
+  for (const since of [undefined, null, {}]) {
+    assert.deepEqual(unholdWorksAfterWake({...input, ...(since === undefined ? {} : {since})}),
+      {unheld: [], skipped: [{key, reason: 'error', revision: 2}]});
+  }
+  assert.equal(w.now(key).status, 'hold');
+});
+
+test('[039] 이어진 인계도 순서대로 따라간다: 되받은 뒤 다시 넘김·한 번에 여러 단계·넘겼다 되받음', () => {
+  const pass = (w, from, to) => appendLedger({kind: 'handover', phase: 'transferred', handoverId: `gap-${++seq}`, from, to, taskIds: []}, w.home);
+  const cases = [
+    ['되받은 업무를 다시 넘김', w => { pass(w, w.role, 'b'); pass(w, 'b', w.role); }, w => pass(w, w.role, 'c'), 'owner-changed'],
+    ['여러 단계', () => {}, w => { pass(w, w.role, 'b'); pass(w, 'b', 'c'); }, 'owner-changed'],
+    ['넘겼다 되받음', () => {}, w => { pass(w, w.role, 'b'); pass(w, 'b', w.role); }, null],
+  ];
+  for (const [name, before, after, reason] of cases) {
+    const w = world(), key = w.work(); w.sleep(); before(w);
+    const result = unholdWorksAfterWake({home: w.home, role: w.role, held: w.stops()[0].sleepHeldWorks,
+      since: ledgerMark(w.home), entries: readLedger(w.home), store: storeWith(w, () => after(w))});
+    assert.deepEqual(result, reason ? {unheld: [], skipped: [{key, reason, revision: 2}]} : {unheld: [key], skipped: []}, name);
+  }
+});
+
+test('[039] 저장 잠금 안에서는 지난 인계를 다시 훑지 않는다: 100건이든 1000건이든 읽는 횟수 0', () => {
+  for (const count of [100, 1000]) {
+    const w = world(), key = w.work(); w.sleep();
+    let locked = false, reads = 0;
+    const past = Array.from({length: count}, (_, i) => ({kind: 'handover', phase: 'transferred', to: `past-${i}`,
+      t: '2026-01-01T00:00:00.000Z', get from() { if (locked) reads++; return `old-${i}`; }}));
+    const store = storeWith(w, () => appendLedger({kind: 'handover', phase: 'transferred', handoverId: `gap-${++seq}`,
+      from: 'gap-a', to: 'gap-b', taskIds: []}, w.home));
+    const change = store.change.bind(store);
+    store.change = (k, action, fields, opts) => change(k, action, fields,
+      {...opts, check: work => { locked = true; try { opts.check(work); } finally { locked = false; } }});
+    const result = unholdWorksAfterWake({home: w.home, role: w.role, held: w.stops()[0].sleepHeldWorks,
+      since: ledgerMark(w.home), entries: [...readLedger(w.home), ...past], store});
+    assert.deepEqual(result, {unheld: [key], skipped: []});
+    assert.equal(reads, 0, `지난 인계 ${count}건`);
+  }
 });

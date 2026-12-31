@@ -464,6 +464,21 @@ test('present 스냅숏 쓰기 실패: 운영처럼 now를 넘기지 않아도 �
   assert.equal(f.calls.notices.length, 2);
 });
 
+test('present 스냅숏 쓰기 실패: 기록 도중 프로세스가 죽으면 표시가 남지 않아 다음 주기가 알린다', () => {
+  const f = fixture();
+  breakSnapshot(f);
+  const cycle = new URL('../src/server-restore-cycle.mjs', import.meta.url).href;
+  // 원장에 쓰기 직전에 죽은 것과 같다: 기록 함수가 아무것도 남기지 않고 프로세스를 끝낸다.
+  const code = `const {runServerRestoreCycle}=await import(${JSON.stringify(cycle)});
+runServerRestoreCycle({home:${JSON.stringify(f.home)},runBase(){},listSessions:()=>({status:0,stdout:'kadan-test-lead'})},
+  {record(){process.exit(9)},notify(){}});`;
+  const died = spawnSync(process.execPath, ['--input-type=module', '-e', code], {encoding: 'utf8', timeout: 20_000});
+  assert.equal(died.status, 9, died.stderr);
+  for (const minute of [1, 2]) presentCycle(f, NOW + minute * 60_000);
+  assert.deepEqual(f.calls.records.map(e => e.result), ['save-failed']);
+  assert.equal(f.calls.notices.length, 1);
+});
+
 test('present 스냅숏 쓰기 실패: 표시 파일도 못 쓰면 조용히 넘기지 않고 알린다', () => {
   const f = fixture(), warnings = [];
   breakSnapshot(f);

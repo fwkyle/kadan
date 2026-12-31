@@ -13,7 +13,7 @@
 import {WorkStore} from './work-store.mjs';
 import {CardStore} from './card-store.mjs';
 import {buildCardCenter} from './card-center.mjs';
-import {withEffectiveOwner, turnState} from './handover-state.mjs';
+import {effectiveWorkOwner, withEffectiveOwner, turnState} from './handover-state.mjs';
 import {isUserActor} from './actors.mjs';
 import {resolveLedgerBy} from './ledger.mjs';
 import {parseWaiting, writtenWaiting} from './work-waiting.mjs';
@@ -116,36 +116,38 @@ export function ledgerMark(home) {
 
 // 업무 저장 잠금 안에서 부를 확인(KDN-TODO-039). 인계 확정은 업무 revision을 올리지 않아 저장 대조로는 못 잡는다.
 // 인계 확정(원장 추가)과 업무 저장은 같은 SQLite 쓰기 잠금을 쓴다. 그래서 여기서 새 인계가 없으면 저장까지도 없다.
-// 잠금 안에서는 since 뒤에 붙은 줄만 읽는다: 원장이 10배여도 쥐는 시간은 그대로다. 다른 잠금(인계·관계표)은 잡지 않으므로
-// 서로 기다리는 길이 없다. 새 줄을 가릴 수 없으면(DB 교체·1000줄 넘게 붙음) 다시 읽지 않고 던진다 — 업무는 보류로 남는다.
+// 잠금 안에서는 since 뒤에 붙은 줄만 읽는다: 원장이나 지난 인계가 10배여도 쥐는 시간은 그대로다. 다른 잠금(인계·관계표)은
+// 잡지 않으므로 서로 기다리는 길이 없다. 새 줄을 가릴 수 없으면(since 없음·DB 교체·1000줄 넘게 붙음) 다시 읽지 않고
+// 던진다 — 업무는 보류로 남는다.
+// 부르기 전에 지난 인계까지 따라간 owner가 role임을 확인한 업무에만 쓴다. 그래서 여기서는 role부터 새 인계만 이어 따라간다.
 class OwnerChanged extends Error {}
-function ownerStill({home, role, entries, since}) {
+function ownerStill({home, role, since}) {
   const transferred = entry => entry?.kind === 'handover' && entry.phase === 'transferred';
-  const known = entries.filter(transferred);
   return work => {
-    const delta = eventsSince(home, since);
+    const delta = since ? eventsSince(home, since) : null;
     if (!delta) throw new Error('원장을 읽은 뒤 붙은 줄을 확인하지 못함');
     const later = delta.rows.filter(row => row.stream === ledgerStreams.system)
       .map(row => JSON.parse(row.payload)).filter(transferred);
-    if (later.length && withEffectiveOwner(work, [...known, ...later]).owner !== role) throw new OwnerChanged('owner 바뀜');
+    if (later.length && effectiveWorkOwner({...work, owner: role}, later) !== role) throw new OwnerChanged('owner 바뀜');
   };
 }
 
 // 깨울 때: 마지막 stop의 sleepHeldWorks에 적힌 업무만 본다. 던지지 않는다.
 // entries는 부르는 쪽이 풀기 직전에 다시 읽은 원장이어야 한다(그 사이 확정된 인계를 실효 owner에 반영한다).
 // since는 그 읽기 직전의 ledgerMark다. 읽은 뒤 저장 전까지 확정된 인계는 저장 잠금 안에서 가린다(ownerStill).
+// 기본값을 두지 않는다: 여기서 잡으면 읽은 뒤의 위치라 그 사이의 인계를 놓친다. 넘기지 않으면 열지 않고 error로 남긴다.
 // 반환: {unheld: [key], skipped: [{key, reason, revision?, status?(not-held만)}]}
 //   reason: not-held | owner-changed | changed | missing | error
 // 판정 순서는 "보류 아님 → owner 바뀜 → revision 달라짐"이다. owner를 바꾸면 revision도 오르므로 revision을 먼저 보면 owner-changed가 나올 수 없다.
-export function unholdWorksAfterWake({home, role, held, entries, since = ledgerMark(home), now = Date.now(),
-  by = resolveLedgerBy(), store = new WorkStore(home)}) {
+export function unholdWorksAfterWake({home, role, held, entries, since, now = Date.now(), by = resolveLedgerBy(),
+  store = new WorkStore(home)}) {
   const unheld = [], skipped = [];
   const list = Array.isArray(held) ? held.filter(item => typeof item?.key === 'string') : [];
   if (!list.length) return {unheld, skipped};
   let latest;
   try { latest = new Map(store.listWatch().map(work => [work.key, work])); }
   catch { return {unheld, skipped: list.map(item => ({key: item.key, reason: 'error'}))}; }
-  const check = ownerStill({home, role, entries, since});
+  const check = ownerStill({home, role, since});
   for (const item of list) {
     const work = latest.get(item.key);
     if (!work) { skipped.push({key: item.key, reason: 'missing'}); continue; }

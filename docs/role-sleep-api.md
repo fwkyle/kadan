@@ -153,7 +153,8 @@ curl 'http://127.0.0.1:8790/api/dashboard/sleeping'
 - **"없다"는 없음이 확정일 때만이다.** 대화 파일도 작업 폴더도 그 파일·폴더가 없을 때만 `false`
   (`conversation-file-missing`·`cwd-missing`)다. 권한이 없어 폴더를 볼 수 없는 것처럼 확인하지 못했으면
   `wakeable: null`·`unknown`이다. 대화 파일이면 `storedChecked: false`, `details`는 `check: "stored"`와
-  `error`(`EACCES` 같은 오류 코드)다. 권한이 돌아오면 다음 조회에 `true`로 바뀐다.
+  `error`(`EACCES` 같은 오류 코드)다. 권한이 돌아오면 다음 조회에 다시 판정한다: 대화 파일이 실제로 있으면 `true`,
+  없으면 `false`(`conversation-file-missing`)다.
 - 깨우기 명령이 내는 `runner-unregistered`·`wake-check-failed`는 목록에 나오지 않는다([7절](#7-거절실패-코드와-이유-낱말--전체-표)의 짝).
 
 ### 우편 두 수
