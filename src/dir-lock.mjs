@@ -1,7 +1,8 @@
-// 폴더 잠금(mkdir). 지금은 runner-settings·senior-session·extra-reviewer-picks·autopilot-repo-policy가 쓴다(저장소 잠금은 SQLite 트랜잭션). 남이 쓰는 중이면 잠깐 기다렸다가 다시 얻는다(2026-10-08 [kyle]:
+// 폴더 잠금(mkdir). 지금은 senior-session·extra-reviewer-picks·autopilot-repo-policy가 쓴다(저장소 잠금은 SQLite 트랜잭션).
+// 남이 쓰는 중이면 잠깐 기다렸다가 다시 얻는다(2026-10-08 [kyle]:
 // 감독이 작업자 5명을 동시에 띄우자 즉시 포기한 쪽이 세션만 남고 시작 기록이 빠졌다). 예산 안에 못 얻으면
 // 기존처럼 실패한다. 멈춘 잠금은 지우지 않는다 — 원인을 모르는 잠금은 사람이 확인한다.
-// 주인을 적는 잠금은 아래 acquireOwnedDirLock이 따로 맡는다(secretary-resume의 복원 잠금만 쓴다). acquireDirLock의 동작은 그대로다.
+// 주인을 적는 잠금은 아래 acquireOwnedDirLock이 따로 맡는다(secretary-resume의 복원 잠금, runner-settings의 설정 잠금). acquireDirLock의 동작은 그대로다.
 import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -41,7 +42,8 @@ export function waitDirUnlocked(lock, { waitMs = LOCK_WAIT_MS } = {}) {
 
 // ---- 주인을 적는 잠금(KDN-TODO-150) ----
 // 잠금 폴더 안에 owner-<고유 번호>.json({pid, startToken, bootTimeMs, bootId, startedAt}) 한 개를 둔다.
-// 재부팅으로 주인이 사라진 잠금만 되찾는다. 벽시계는 같은 부팅에서도 고쳐지므로(검수 exec-ac6de289 지적 1) 두 가지를 따로 본다.
+// 재부팅으로 주인이 사라진 잠금만 되찾는다(설정 잠금은 이번 부팅에서 끝난 주인의 것도 — 아래 reclaimEnded).
+// 벽시계는 같은 부팅에서도 고쳐지므로(검수 exec-ac6de289 지적 1) 두 가지를 따로 본다.
 // (1) 주인: PID가 살아 있으면 시작 표지(heavy-limit.mjs processStartToken)가 다를 때만 다른 프로세스로 본다. 모르면 산 주인이다.
 // (2) 부팅: Linux는 부팅 식별값(boot_id)이 다를 때만 지난 부팅이다. macOS는 부팅 시각이 아래 여유보다 더 앞설 때다. 그 밖의 OS는 모른다.
 export const BOOT_MARGIN_MS = 60_000;
@@ -51,6 +53,8 @@ const bootIdOf = value => (typeof value === 'string' && BOOT_ID.test(value) ? va
 const tokenBootId = token => (typeof token === 'string' ? bootIdOf(/^linux:([^:]+):\d+$/.exec(token)?.[1]) : null);
 const readBootId = () => fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
 const attempt = read => { try { return read(); } catch { return null; } };
+// reclaimEnded: 기다리는 동안 주인을 다시 보는 간격. 산 주인을 볼 때마다 ps를 부르므로 25ms마다 보지 않는다.
+const OWNER_RECHECK_MS = 500;
 const positive = value => Number.isFinite(value) && value > 0;
 
 // 잠금 폴더의 주인 상태(읽기만 한다). 되찾기와 doctor가 같은 판정을 쓴다. {state, pid, file}
@@ -96,19 +100,41 @@ export function ownedLockState(lock, {platform = process.platform, bootTime, boo
 // 새로 잡았으면 바꿀 파일이 없어 실패한다 — 새 주인의 잠금을 건드릴 길이 없다. 이긴 쪽만 옛 기록을 옮기고 비워진 폴더를 그대로 이어받는다.
 // 지우기(unlink)로 겨루지 않는다: macOS는 같은 파일을 동시에 지운 여럿에게 모두 성공을 준다(2026-12-31 실측, 300판 중 299판).
 // 옮기지 못하면 원래 이름으로 되돌린다. 이 사이에 죽으면 모르는 파일이 든 잠금으로 남아 사람이 확인한다.
+// reclaimEnded(기본 꺼짐): 이번 부팅에서 끝난 주인의 잠금도 되찾고, 기다리는 동안 주인이 죽는 것도 본다.
+// releaseByRename(기본 꺼짐): 풀 때 폴더 이름부터 바꾼다. 이름이 바뀌는 순간 풀리므로 도중에 죽어도 빈 잠금이 남지 않고,
+//   옮긴 폴더(.released-*)는 못 지워도 해제는 성공이다.
 export function acquireOwnedDirLock(lock, { waitMs = LOCK_WAIT_MS, discard, platform = process.platform, bootTime,
-  bootId = readBootId, startToken = processStartToken }) {
+  bootId = readBootId, startToken = processStartToken, reclaimEnded = false, releaseByRename = false }) {
   const takeOver = () => {
     const {state, file: stale} = ownedLockState(lock, { platform, bootTime, bootId, startToken });
-    if (state !== 'past-boot') return false;
+    if (state !== 'past-boot' && !(reclaimEnded && state === 'ended')) return false;
     const claimed = path.join(lock, `claimed-${randomUUID()}.json`);
     try { fs.renameSync(stale, claimed); } catch { return false; }
     try { discard(claimed, path.basename(stale)); return true; }
     catch { try { fs.renameSync(claimed, stale); } catch { /* 모르는 파일이 든 잠금으로 남는다 */ } return false; }
   };
-  if (!acquireDirLock(lock, { waitMs: 0 }) && !takeOver() && !acquireDirLock(lock, { waitMs })) return null;
+  const waitOrTakeOver = () => {
+    if (!reclaimEnded) return acquireDirLock(lock, { waitMs });
+    const deadline = Date.now() + waitMs;
+    for (;;) {
+      const left = Math.max(0, deadline - Date.now());
+      if (acquireDirLock(lock, { waitMs: Math.min(OWNER_RECHECK_MS, left) }) || takeOver()) return true;
+      if (!left) return false;
+    }
+  };
+  if (!acquireDirLock(lock, { waitMs: 0 }) && !takeOver() && !waitOrTakeOver()) return null;
   const owner = path.join(lock, `owner-${randomUUID()}.json`);
   const release = () => {
+    if (releaseByRename) {
+      if (!fs.existsSync(owner)) return;
+      const released = `${lock}.released-${randomUUID()}`;
+      fs.renameSync(lock, released);
+      try {
+        fs.unlinkSync(path.join(released, path.basename(owner)));
+        fs.rmdirSync(released);
+      } catch { /* 풀린 폴더가 남을 뿐이다 */ }
+      return;
+    }
     // 자기 주인 파일이 없으면 사람이 치웠거나 남의 잠금이다. 폴더를 건드리지 않는다.
     try { fs.unlinkSync(owner); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
     fs.rmdirSync(lock);

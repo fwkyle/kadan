@@ -9,7 +9,7 @@ import {assertComparePresetMutable} from './compare-policy.mjs';
 import {MACHINE_ROLES, hasMachine, presetSlotsOnly} from './runner-slots.mjs';
 import {
   EXPLAIN_MAX_ATTEMPTS, HARD_ROLE, SECRETARY_ROLE, SETTINGS_ROLES, assertHardFallbackHasSlot, assertSeniorShape, change, checkChoice, checkNewPresetName,
-  findBlocked, readSettings, runnerChoices, seniorList,
+  findBlocked, isArgvSafeModel, readSettings, runnerChoices, seniorList,
 } from './runner-settings.mjs';
 
 export const EXPORT_FORMAT = 'kadan-runner-export';
@@ -135,6 +135,8 @@ function cleanChoice(v, where) {
   // 값은 거절 때 안내하는 명령에 들어가므로 이름 규칙 밖이면 안내를 만들기 전에 전체 거절한다(값 원문은 출력하지 않는다).
   for (const key of ['runner', 'model', 'effort'])
     if (v[key] != null && !NAME_PATTERN.test(v[key])) throw new Error(`파일의 값이 이름 규칙 밖이다: ${where}.${key} — 실행기·모델·강도에는 영문·숫자·./-[]만 쓴다`);
+  if (!isArgvSafeModel(v.model))
+    throw new Error(`파일의 값이 이름 규칙 밖이다: ${where}.model — 모델 이름은 \`-\`로 시작할 수 없다(실행 명령에서 옵션으로 읽힌다)`);
   return pickChoice(v);
 }
 
