@@ -134,9 +134,6 @@ export function cmdRestart(argv, flags) {
   // 예외 하나: 옛 `kadan super`가 정규화하지 않은 이름으로 띄운 슈퍼감독은 원장에 적힌 그 이름으로 다룬다(legacySuperName).
   const canonical = sessionName(role).slice("kadan-".length);
   const legacy = legacySuperName(readRecoveryLedger(ledgerHome(), ["start"]), role);
-  // 세션 안의 KADAN_ROLE은 정규화한 이름이라 restart.mjs의 자기 자신 비교(적힌 이름)에 걸리지 않는다. 여기서 먼저 막는다.
-  if (legacy && process.env.KADAN_ROLE === canonical)
-    die("자기 자신은 restart할 수 없다 — 다른 역할이나 사람이 실행한다(끄는 순간 이 명령도 같이 끝난다)");
   if (legacy) role = legacy;
   else if (canonical !== role) die(`역할 이름이 정확하지 않다('${role}'는 정규화하면 '${canonical}') — 정확한 이름으로 다시 실행한다`);
   if (flags.reason !== undefined && (typeof flags.reason !== "string" || !flags.reason.trim())) die("--reason에는 이유 글자가 필요하다(화면에서는 필수)");

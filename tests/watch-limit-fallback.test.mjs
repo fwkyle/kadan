@@ -512,3 +512,27 @@ test('runWatch: 보류 사유가 바뀌어 보류 줄이 더 남아도 처음 �
   const closed = [refreshRow(-120, 98), {...row, t: stampOf(-119)}, {...row, held: undefined, resolved: true, t: stampOf(-118)}];
   assert.deepEqual(await restoredCase(t, 3, {seed: closed}), {calls: 1, held: 1, usage: '주간 3%', swap: false});
 });
+
+// ── KDN-TODO-497: 시작 기록에 지정 프리셋이 없으면 감시가 이미 읽은 업무·카드로 맡은 업무의 고정 프리셋을 본다.
+test('KDN-TODO-497 대체 후보 안내: 맡은 업무의 고정 프리셋, 서로 다르면 안내 없음, 못 읽은 주기·맡은 업무 없음은 기본', () => {
+  const s = settings({fallback: {worker: [OPUS]}});
+  s.presets.pinned = {roles: {worker: GPT, reviewer: OPUS}, fallback: {worker: [DEEP, SONNET]}};
+  const item = (id, preset, role = 'w') => ({work: {key: `r/${id}`, status: 'open', owner: 'boss', ...(preset ? {preset} : {}), executions: [{key: `r/c-${id}`}]},
+    card: {key: `r/c-${id}`, id: `c-${id}`, role, status: 'assigned'}});
+  const line = (items, extra = {}) => limitFallbackLine({alert: alertOf('w'), entries: [start('w', GPT, {roleProfile: 'worker', ...extra})], settings: s, ocx: STILL,
+    ...(items ? {works: items.map(i => i.work), cards: items.map(i => i.card)} : {works: [], cards: null})});
+  const pinned = line([item('one', 'pinned')]);
+  assert.match(pinned, /--profile worker --preset pinned --fallback 1 /);
+  assert.equal(line([item('one', 'pinned'), item('two', 'main')]), null, '서로 다르면 안내하지 않는다');
+  const base = line(null);
+  assert.match(base, /--profile worker --fallback 1 /); assert.doesNotMatch(base, /--preset/);
+  assert.equal(line([]), base); assert.equal(line([item('x', 'pinned', 'other')]), base);
+  assert.equal(limitFallbackLine({alert: alertOf('w'), entries: [start('w', GPT, {roleProfile: 'worker'})], settings: s, ocx: STILL}), base, '업무·카드를 넘기지 않는 호출');
+  assert.equal(line([item('one', 'main')], {presetSource: 'preset', settingsPreset: 'pinned'}), pinned, '시작 기록의 지정 프리셋이 먼저다');
+});
+test('KDN-TODO-497 감시기는 이미 읽은 업무·카드를 두 호출에 넘긴다(새로 읽지 않는다)', () => {
+  const source = fs.readFileSync(new URL('../src/watch-runner.mjs', import.meta.url), 'utf8');
+  const calls = source.split('\n').filter(line => line.includes('limitFallbackLine({'));
+  assert.equal(calls.length, 2);
+  for (const call of calls) assert.match(call, /,works,cards\}\)/);
+});

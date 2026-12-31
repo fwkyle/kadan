@@ -17,6 +17,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // deps: stop(target) · start(target) → 'started'|'restored'|'reused'|… · verify(target, sinceMs) → 표식|null · notify(message, opts) · record(entry) · lock(opts)
 //   verify가 돌려주는 값: 살아 있는 프로세스의 표식, 살아 있지 않으면 null. 아직 모르면(답이 늦음) 던진다.
 //   leftovers(target)(선택) → 띄우지 못하게 막은 같은 이름 프로세스의 PID 목록. 있으면 실패 글에 싣고, 알림에 "자동으로 살아난다"를 붙이지 않는다.
+//   running(target)(선택) → 지금 떠 있는 같은 이름 프로세스의 PID 목록. 둘 이상이면 끄기 전에 거절한다. 못 읽으면 던진다.
 // byRole: 부른 역할 이름(역할 세션이면) 또는 null(사람). now: 시각 함수.
 // 반환 {ok, code, result, message}. 던지지 않는다. 재시도하지 않는다.
 export async function restartInfra({ home, target, byRole = null, deps, now = Date.now, waitMs = RESTART_VERIFY_MS, pollMs = 500, stableMs = RESTART_STABLE_MS }) {
@@ -28,6 +29,11 @@ export async function restartInfra({ home, target, byRole = null, deps, now = Da
   if (!release) return { ok: false, code: 1, result: 'refused', message: `자동 되살리기(kadan up --auto)가 실행 중이라 재시작하지 않았습니다. 잠시 뒤 다시 kadan restart ${target}를 치세요` };
   try {
     const refuse = (message) => ({ ok: false, code: 1, result: 'refused', message });
+    // 같은 이름이 둘 이상이면 어느 쪽이 운영인지 모른다. 하나를 꺼도 다른 하나 때문에 새로 띄우지 못해 감시가 비므로 끄기 전에 멈춘다.
+    let running;
+    try { running = deps.running?.(target) ?? []; }
+    catch (error) { return refuse(`${label}가 몇 개 떠 있는지 확인하지 못해 아무것도 끄지 않았습니다(${error.message}). 잠시 뒤 다시 kadan restart ${target}를 치세요`); }
+    if (running.length > 1) return refuse(`${label} 프로세스가 ${running.length}개 떠 있어 아무것도 끄지 않았습니다: PID ${running.join(', ')} — 어느 것이 운영 ${label}인지 확인해 나머지를 끈 뒤 다시 kadan restart ${target}를 치세요(자동으로 끄지 않습니다)`);
     // 사람이 친 명령: 깨진 상태 파일은 휴지통으로 옮기고 새로 시작(up과 같다). 옮기지 못하면 원본 그대로 두고 거절한다(던지지 않는다).
     if (!byRole) {
       try { recoverCorruptState(home, now()); }

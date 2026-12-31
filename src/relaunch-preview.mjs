@@ -9,20 +9,26 @@
 // `start --work <업무>`로 띄운 것이다. 현재 담당은 발령 확인(CardStore.checkSend)과 같은 계산(effectiveCardRole)으로 구한다:
 // 확정 인계가 있으면 카드에 적힌 선임이 아니라 넘겨받은 후임이 그 업무에 붙는다.
 // 열린 업무가 하나도 없는 세션은 "업무 밖 카드" 기준으로 한 번 본다.
+// 시작 기록에 프로필(roleProfile)이 없는 옛 세션은 발령과 같은 추론(inferDispatchProfile)으로 정한다. 그래도 모르면 빼지 않고
+// "프로필을 알 수 없음"(unknownProfile)으로 보인다(KDN-TODO-498).
 //
 // 비용(명령 한 번에 한 번, 상주 주기 경로가 아니다): 원장의 start·stop·handover 사건 읽기 1번 + 업무마다 최신 판 한 줄
 // + 열린 업무의 실행 카드마다 최신 판 한 줄 + 바닥 세션 목록 1번 + 살아 있는 작업자·검수자마다 PID 확인.
+// 프로필 없는 옛 세션이 살아 있을 때만 발령처럼 원장·업무·카드 요약 전체를 한 번 더 읽는다(그런 세션이 여럿이어도 한 번).
 // 업무가 10배면 읽는 업무·카드 줄이 10배다(이력 길이와는 무관). 원장이 10배면 시작·종료·인계 사건 읽기가 10배다.
 // 확정 인계가 하나라도 있으면 인계가 적은 카드 주소를 발령과 같은 규칙으로 풀려고 카드 요약 전체를 한 번 읽는다(발령마다 읽는 것과 같은 조회).
 import {readSettings} from './runner-settings.mjs';
-import {readRecoveryLedger} from './ledger.mjs';
+import {readLedger, readRecoveryLedger} from './ledger.mjs';
 import {streamHeads} from './storage.mjs';
 import {readWorkHeads, isOpenWork} from './work-heads.mjs';
 import {inspectCardSendIdentity} from './ai-identity.mjs';
 import {CardStore} from './card-store.mjs';
 import {taskIdentity} from './task-identity.mjs';
 import {effectiveCardRole} from './handover-state.mjs';
-import {activePresetToPin} from './work-store.mjs';
+import {WorkStore, activePresetToPin} from './work-store.mjs';
+import {inferDispatchProfile} from './role-instructions.mjs';
+import {TARGETS} from './revive.mjs';
+import {SOLO_PROFILE} from './solo-guard.mjs';
 import {GUARDED_PROFILES, inspectDispatchRunnerGuard, resolveGuardPreset} from './dispatch-runner-guard.mjs';
 
 const WATCHED_ROLES = ['worker', 'reviewer', 'worker-hard'];
@@ -53,7 +59,7 @@ function aliveCheck(floor) {
   } catch { return session => floor.alive(session); }
 }
 
-// 끄지 않은 작업자·검수자 세션 가운데 바닥에 살아 있는 것. 세션마다 자기 start·stop 기록만 묶어 둔다.
+// 끄지 않은 작업자·검수자 세션과 프로필 기록이 없는 옛 세션(기반 프로세스 제외) 가운데 바닥에 살아 있는 것. 세션마다 자기 start·stop 기록만 묶어 둔다.
 function liveSessions(entries, floor) {
   const bySession = new Map();
   for (const entry of entries) {
@@ -64,7 +70,8 @@ function liveSessions(entries, floor) {
   const live = [], alive = aliveCheck(floor);
   for (const [session, own] of bySession) {
     const last = own.at(-1);
-    if (last.kind === 'stop' || !own.some(e => e.kind === 'start' && GUARDED_PROFILES.includes(e.roleProfile))) continue;
+    if (last.kind === 'stop' || TARGETS.includes(last.role)) continue;
+    if (!own.some(e => e.kind === 'start' && (e.roleProfile == null || GUARDED_PROFILES.includes(e.roleProfile)))) continue;
     if (!alive(session)) continue;
     live.push({session, entries: own, pid: floor.pid(session)});
   }
@@ -115,15 +122,32 @@ export function relaunchPreview({home, floor, workKey = null, readEntries = read
     const found = inspectCardSendIdentity({entries: worker.entries, session: worker.session, currentPid: worker.pid});
     return {alive: true, model: found.ok ? found.model : null};
   };
+  // 발령이 읽는 것과 같은 재료. 프로필 없는 옛 세션이 처음 나올 때 한 번만 읽는다.
+  let dispatchFacts = null;
+  const inferProfile = role => {
+    dispatchFacts ??= {entries: readLedger(home), snapshot: {works: new WorkStore(home).listLatest(), cards: new CardStore(home).listSummaries()}};
+    return inferDispatchProfile({home, role, ...dispatchFacts});
+  };
   for (const live of lives) {
     const identity = inspectCardSendIdentity({entries: live.entries, session: live.session, currentPid: live.pid});
-    const profile = identity.ok ? identity.launch.roleProfile : null;
-    if (!GUARDED_PROFILES.includes(profile)) continue;
+    // AI로 띄운 기록을 확인할 수 없는 세션은 프로필과 상관없이 발령을 받지 못한다(ai-identity.mjs).
+    if (!identity.ok) continue;
     const role = identity.launch.role;
+    let profile = identity.launch.roleProfile ?? null;
+    if (profile && !GUARDED_PROFILES.includes(profile)) continue;
     const mine = new Map(assigned.get(role) ?? []);
     const startedFor = byKey.get(identity.launch.presetWorkKey);
     if (startedFor) mine.set(startedFor.key, startedFor);
     if (workKey && !mine.size) continue;
+    if (!profile) {
+      let guess;
+      try { guess = inferProfile(role); } catch (error) { guess = {profile: null, source: error.message}; }
+      if (!guess.profile && guess.source !== SOLO_PROFILE) {
+        (out.unknownProfile ??= []).push({role, session: live.session, have: `${identity.harness} · ${identity.model}`, why: guess.source});
+      }
+      profile = guess.profile;
+      if (!GUARDED_PROFILES.includes(profile)) continue;
+    }
     for (const work of mine.size ? mine.values() : [null]) {
       const workPreset = work?.preset ?? null, hasWork = Boolean(work);
       const guard = inspectDispatchRunnerGuard({home, role, session: live.session, profile, identity, workPreset, hasWork, readSettingsFn, reviewWorker});
@@ -199,6 +223,11 @@ export function relaunchLines(preview) {
     lines.push(`직접 지정(--as) 세션 ${preview.asChoice.length}개(설정을 바꿔도 그대로 발령된다. `
       + 'kadan restart <역할> --model-from-settings를 쓰면 설정값으로 바뀌고 직접 지정이 풀린다):');
     for (const item of preview.asChoice) lines.push(head(item));
+  }
+  if (preview.unknownProfile?.length) {
+    lines.push(`프로필을 알 수 없음 ${preview.unknownProfile.length}개(시작 기록에 프로필이 없고 맡은 업무·관계표로도 정하지 못해, `
+      + '작업자·검수자라면 다시 띄워야 하는지 판단하지 못했다. 필요하면 kadan stop <역할> 뒤 kadan start <역할> --profile <프로필>로 새로 띄운다):');
+    for (const item of preview.unknownProfile) lines.push(`  ${item.role}(${item.have})`);
   }
   if (!preview.relaunch.length && !preview.fallbackOk.length) {
     lines.push(`다시 띄울 작업자·검수자 없음(살아 있는 세션·업무 짝 ${preview.checked}개 확인)`);

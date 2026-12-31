@@ -105,6 +105,7 @@ export function infraDeps(home, { port = null, env = process.env, fetchFn = fetc
       return "started";
     },
     insideTarget: (target) => insideSession(target),
+    running: (target) => target === "watch" ? watchProcesses().map((p) => p.pid) : [],
     leftovers: (target) => target === "watch" ? [...watchLeftPids] : [],
     // 살아 있으면 프로세스 표식(같은 표식이 안정 구간 뒤에도 보여야 성공), 아니면 null. 세션은 있는데 답이 아직 없으면 던진다.
     verify: async (target) => {

@@ -552,7 +552,8 @@ test('TODO-963 --activation-confirmed 거절: 다른 단계·후임 소실·다�
     assert.deepEqual([f.phase(), f.delivered.length], ['activation-pending', sent]);
   }
   const f = fixture().ready(); REACH['activation-pending'](f);
-  f.h.env = {...f.h.env, KADAN_ROLE: FROM};
+  f.live.set(session(FROM), 10); // 같은 이름 세션이 다시 떠 있고 그 안에서 부른 경우
+  f.h.readTable = () => new Map([[process.pid, {ppid: 10}], [10, {ppid: 1}]]);
   assert.throws(() => finishConfirmed(f), /선임 자기 종료 금지/);
   assert.equal(f.phase(), 'activation-pending');
 });

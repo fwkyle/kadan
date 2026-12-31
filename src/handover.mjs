@@ -20,6 +20,7 @@ import { withRecoveryLock } from './secretary-resume.mjs';
 import { isSupervisorActor } from './actors.mjs';
 import { legacySuperName, sessionOf } from './session-ownership.mjs';
 import { SOLO_PROFILE, soloSuccessorMessage } from './solo-guard.mjs';
+import { isInPaneTree, readProcessTable } from './pane-tree.mjs';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const validRole = role => typeof role === 'string' && /^[\p{L}\p{N}_-]+$/u.test(role);
@@ -129,9 +130,10 @@ export class Handover {
     store = (role, message) => new Mailbox(home, role)
       .send({ by: resolveLedgerBy({ env: this.env }), message, category: 'report' }),
     readWorks = () => new WorkStore(home).listMatching(w => ['open', 'hold'].includes(w.status)),
-    env = process.env, now = Date.now, sleep = pause, watchAlive = pid => { try { process.kill(Number(pid), 0); return true; } catch { return false; } } }) {
+    env = process.env, now = Date.now, sleep = pause, watchAlive = pid => { try { process.kill(Number(pid), 0); return true; } catch { return false; } },
+    readTable = readProcessTable }) {
     Object.assign(this, { home, floor, readEntries, record, start, send, closeWindow, stopFields, store, readWorks,
-      env, now, sleep, watchAlive });
+      env, now, sleep, watchAlive, readTable });
     this.dir = path.join(home, 'handovers');
   }
   entries() {
@@ -389,14 +391,22 @@ export class Handover {
       throw new Error(`원장에는 책임이 이미 ${s.to}에게 넘어갔는데 인계 상태는 ${s.phase}이다: 되돌리지 않는다. 원장과 상태 파일을 확인하라`);
     s.phase = 'transferred'; this.save(s);
   }
+  // 선임 세션 안에서 finish를 치면 선임을 끄는 순간 이 명령도 죽어 전환이 중간에 멈춘다. KADAN_ROLE이 아니라 실제 프로세스 조상으로 본다.
+  // 선임 세션이 이미 없으면 그 안에서 칠 수 없으므로 통과한다.
+  assertOutsideSource(s) {
+    const name = session(s.from);
+    if (!this.floor.alive(name)) return;
+    const table = this.readTable();
+    if (!table) throw new Error('프로세스 목록을 읽지 못해 선임 세션 안에서 부른 명령인지 확인할 수 없음: 잠시 뒤 finish 다시 실행');
+    if (isInPaneTree(this.floor.pid(name), { table })) throw new Error('선임 자기 종료 금지: 외부 지휘자가 finish 실행');
+  }
   // activationConfirmed: 전환 완료 편지가 갔는지 모르는 인계를, 사람이 후임 화면에서 도착을 확인하고 닫는다. 편지는 다시 보내지 않는다.
   finish(id, { timeout = 90, activationConfirmed = false } = {}) {
     if (!Number.isFinite(timeout) || timeout < 0 || timeout > 300) throw new Error('timeout은 0~300초');
     return this.locked(() => {
       const s = this.status(id);
       if (s.phase === 'complete' && !activationConfirmed) return s;
-      // 세션으로 비교한다: 옛 이름의 선임은 세션 안 KADAN_ROLE이 정규화한 이름이라 글자가 다르다.
-      if (this.env.KADAN_ROLE && session(this.env.KADAN_ROLE) === session(s.from)) throw new Error('선임 자기 종료 금지: 외부 지휘자가 finish 실행');
+      this.assertOutsideSource(s);
       if (activationConfirmed) {
         if (s.phase !== 'activation-pending')
           throw new Error(`--activation-confirmed는 activation-pending에서만 쓴다(지금 ${s.phase})`);

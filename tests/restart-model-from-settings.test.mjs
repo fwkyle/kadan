@@ -56,7 +56,7 @@ function fixture({cmd = OLD, role = 'w', profile = 'worker', extra = {}, openFil
   const floor = {name: 'tmux', alive: () => true, pid: () => pid,
     stop: s => log.push(['stop', s]), create: o => { log.push(['create', o]); pid = '200'; return {panePid: '200'}; }};
   let beforeStop = () => {};
-  const deps = {read: () => entries, record: e => { log.push(['record', e.kind]); entries.push({t: new Date().toISOString(), ...e}); },
+  const deps = {readTable: () => new Map([[process.pid, {ppid: 1}]]), read: () => entries, record: e => { log.push(['record', e.kind]); entries.push({t: new Date().toISOString(), ...e}); },
     pendingCards: () => [], closeWindow: () => ({}), openWindow: () => ({method: 'manual'}),
     paneInfo: () => ({panePid: '100', location: 'kadan-w:@3.%3'}),
     // 살아 있는 프로세스의 인자는 옛 명령 그대로다(설정을 바꿔도 프로세스는 옛 모델).
@@ -66,7 +66,7 @@ function fixture({cmd = OLD, role = 'w', profile = 'worker', extra = {}, openFil
     beforeStop: s => { log.push(['beforeStop', s]); beforeStop(s); }};
   const run = (flags = OPTION, settings = settingsOf()) => restartRole({home, role, session, flags, floor, settings, deps});
   const stops = () => log.filter(([kind]) => kind === 'stop' || kind === 'create').length;
-  return {home, homeDir, entries, log, run, session, role, stops, setBeforeStop: fn => { beforeStop = fn; }};
+  return {home, homeDir, entries, log, run, session, role, stops, deps, setBeforeStop: fn => { beforeStop = fn; }};
 }
 
 test('옵션 + 설정 모델이 다름: 새 명령의 모델·강도가 설정값이고 같은 대화 resume이며, start에 설정 근거와 이전 값이 남는다', () => {
@@ -737,4 +737,41 @@ test('C2 --as 세션: 설정값이 같은 막힌 모델이면 --model-from-setti
   const other = asSettingsOf(); other.blocked = [{model: 'claude-haiku-5-5', reason: '띄운 뒤 막음'}];
   const hinted = fixture({extra: asExtra()});
   assert.throws(() => hinted.run({}, other), /kadan restart w --model-from-settings로 설정값으로 다시 띄우세요/);
+});
+
+// ── KDN-TODO-497: 시작 기록에 지정 프리셋이 없으면 지금 맡은 열린 업무의 고정 프리셋을 본다.
+test('KDN-TODO-497 --model-from-settings: 맡은 열린 업무의 고정 프리셋, 서로 다르면 끄기 전 거절, 없으면 기본 프리셋', () => {
+  const value = model => ({runner: 'claude', model, effort: 'high'});
+  const settings = () => {
+    const s = settingsOf({worker: value('claude-sonnet-5-5'), conductor: value('claude-sonnet-5-5')});
+    s.presets.A = {roles: {worker: value('claude-opus-5-5'), conductor: value('claude-opus-5-5')}};
+    return registered(s, value('claude-opus-5-5'));
+  };
+  const work = (id, preset, {status = 'open', role = 'w', owner = 'boss'} = {}) => ({
+    work: {key: `r/${id}`, status, owner, ...(preset ? {preset} : {}), executions: [{key: `r/c-${id}`}]},
+    card: {key: `r/c-${id}`, id: `c-${id}`, role, status: 'assigned'}});
+  const go = (items, opts = {}) => {
+    const f = fixture(opts);
+    f.deps.assignments = () => { if (items === 'broken') throw new Error('업무 저장소 읽기 실패'); return {works: items.map(i => i.work), cards: items.map(i => i.card)}; };
+    let error = null; try { f.run(OPTION, settings()); } catch (e) { error = e.message; }
+    return {f, error, model: f.entries.at(-1).model, preset: f.entries.at(-1).settingsPreset};
+  };
+  const pick = r => [r.error, r.model, r.preset];
+  assert.deepEqual(pick(go([work('one', 'A')])), [null, 'claude-opus-5-5', 'A'], '업무 1개 + 고정 프리셋');
+  assert.deepEqual(pick(go([])), [null, 'claude-sonnet-5-5', 'B'], '맡은 업무 없음 → 기본');
+  assert.deepEqual(pick(go([work('one')])), [null, 'claude-sonnet-5-5', 'B'], '고정 프리셋이 없는 업무 → 기본');
+  assert.deepEqual(pick(go([work('x', 'A', {role: 'other'}), work('done', 'A', {status: 'done'}), work('hold', 'A', {status: 'hold'})])), [null, 'claude-sonnet-5-5', 'B'], '남의 업무·끝난 업무·보류 업무는 보지 않는다');
+  assert.deepEqual(pick(go([work('one'), work('two')])), [null, 'claude-sonnet-5-5', 'B'], '모두 고정 없음 → 기본');
+  assert.deepEqual(pick(go([work('one', 'A'), work('two', 'A')])), [null, 'claude-opus-5-5', 'A'], '여럿이어도 같은 프리셋');
+  for (const [items, second] of [[[work('one', 'A'), work('two', 'B')], 'B'], [[work('one', 'A'), work('two')], '고정 없음']]) {
+    const {f, error} = go(items);
+    assert.match(error ?? '(거절 없음)', new RegExp(`프리셋이 서로 달라.*r/one → A.*r/two → ${second}`));
+    assert.equal(f.stops(), 0, '끄기 전에 거절');
+  }
+  assert.match(go('broken').error ?? '(거절 없음)', /맡은 업무를 확인하지 못해/);
+  // 시작 기록에 지정 프리셋이 있으면 업무를 보지 않는다.
+  assert.deepEqual(pick(go('broken', {extra: {presetSource: 'preset', settingsPreset: 'A'}})), [null, 'claude-opus-5-5', 'A']);
+  // 감독은 지금 그대로 기본 프리셋이다(업무를 읽지도 않는다).
+  for (const items of [[work('own', 'A', {role: 'x', owner: 'w'})], 'broken'])
+    assert.deepEqual(pick(go(items, {profile: 'conductor'})), [null, 'claude-sonnet-5-5', 'B']);
 });

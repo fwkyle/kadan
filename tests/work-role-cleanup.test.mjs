@@ -497,3 +497,38 @@ test('모름: 띄운 start의 명령을 알 수 없거나 resume이면(새 대�
     assert.ok(!w.stopCalls.includes('작업A'), cmd);
   }
 });
+
+// ── KDN-TODO-462(1): 끄려는 세션 안에서 업무 마감을 치면(KADAN_ROLE만 다른 경우) 자기 종료 넘기기를 쓴다.
+test('KDN-TODO-462 함께 끄기: 끄려는 세션이 자기 세션이면 끄기 직전 확인을 한 뒤 분리된 프로세스로 넘기고, 닫힘으로 세지 않는다', async () => {
+  const {stopRole: realStop} = await import('../src/role-stop.mjs');
+  const w = world(); w.done();
+  w.pids['kadan-검수B'] = '100';
+  const inside = {isSelf: pane => String(pane) === '100'}, handed = [];
+  const out = run(w, {stopRole: realStop, selfStopFor: body => ({...inside, handoff: p => { handed.push({role: p.role, body}); return {logPath: '/log/x'}; }})});
+  assert.deepEqual(w.stopped, [], '이 프로세스는 자기 세션을 직접 끄지 않는다');
+  assert.deepEqual(out.closed, []);
+  assert.deepEqual(out.handedOff.map(h => h.role).sort(), ['검수B', '작업A']);
+  assert.deepEqual(handed.map(h => h.role).sort(), ['검수B', '작업A']);
+  assert.deepEqual(handed[0].body, {closeWork: {key: 'repo/w', callerRole: '감독', pid: '100'}}, '넘겨받은 쪽이 다시 확인할 값');
+  assert.match(out.lines.join('\n'), /자기 세션이라 분리된 프로세스가 이어서 끄는 역할 2개: .*\/log\/x/);
+  // 넘기기 직전에 상태가 바뀌었으면 넘기지 않는다.
+  const v = world(); v.done(); let isSelfCalls = 0;
+  const late = run(v, {stopRole: realStop, selfStopFor: () => ({isSelf: () => { if (++isSelfCalls === 1) v.screens['kadan-작업A'] = undefined; return true; },
+    handoff: () => ({logPath: '/log/y'})})});
+  assert.match(late.skipped.find(s => s.role === '작업A').reason, /화면을 읽지 못함/);
+});
+test('KDN-TODO-462 넘겨받은 쪽도 업무 마감 판정을 처음부터 다시 하고, 걸리면 끄지 않는다', async () => {
+  const {runSelfStopTail} = await import('../src/self-stop.mjs');
+  const tail = (w, closeWork) => runSelfStopTail({role: '작업A', parentPid: 2 ** 22 + 777, closeWork}, {role: '작업A', session: 'kadan-작업A', home: w.home},
+    {waitMs: 50, floor: w.floor, readTable: () => new Map([[process.pid, {ppid: 1, pgid: 7}], [1, {ppid: 0, pgid: 1}]])});
+  const good = {key: 'repo/w', callerRole: '감독', pid: '100'};
+  const a = world(); a.done();
+  assert.equal(tail(a, good).ok, true); assert.deepEqual(a.stopped, ['kadan-작업A']);
+  const busy = world(); busy.done(); busy.screens['kadan-작업A'] = '✢ Grooving… (32s · ↓ 1.7k tokens)\n❯ \n';
+  const refused = tail(busy, good);
+  assert.equal(refused.ok, false); assert.match(refused.message, /응답 생성 중/); assert.deepEqual(busy.stopped, []);
+  const open = world();
+  assert.equal(tail(open, good).ok, false, '마감되지 않은 업무'); assert.deepEqual(open.stopped, []);
+  const moved = world(); moved.done();
+  assert.equal(tail(moved, {...good, pid: '99'}).ok, false, '판정 때와 다른 프로세스'); assert.deepEqual(moved.stopped, []);
+});

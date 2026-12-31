@@ -21,6 +21,7 @@ import { pendingCardsFor } from "./cli-start-support.mjs";
 import { withEffectiveOwner, effectiveCardRole } from "./handover-state.mjs";
 import { TARGETS } from "./revive.mjs";
 import { stopRole as defaultStopRole } from "./role-stop.mjs";
+import { createSelfStop } from "./self-stop.mjs";
 import { confirmIdleBeforeStop } from "./commands/restart.mjs";
 import { floor as defaultFloor } from "./floor.mjs";
 import { startConversationCertainty } from "./conversation-ref.mjs";
@@ -155,9 +156,26 @@ function evaluate({ home, role, session, work, callerRole, floor }) {
   return { pid: String(pid) };
 }
 
+// 끄기 직전 확인: 같은 판정을 최신 원장·화면으로 다시 하고, 판정 때와 같은 프로세스인지 본다. 걸리면 던진다(끄지 않는다).
+function confirmClose(input, pid) {
+  const again = evaluate(input);
+  if (again.already) throw new Error("세션이 이미 없음");
+  if (again.skip) throw new Error(again.skip);
+  if (again.pid !== pid) throw new Error("판정 뒤 세션 프로세스가 바뀜");
+}
+// 자기 세션이라 끄기를 넘겨받은 프로세스(self-stop.mjs)가 끄기 직전에 부른다. closeWork는 앞쪽이 넘긴 {key, callerRole, pid}다.
+export function recheckWorkClose({ home, role, session, floor, closeWork }) {
+  const { key, callerRole, pid } = closeWork;
+  const work = new WorkStore(home).get(key);
+  if (work?.status !== "done") throw new Error(`마감된 업무가 아님: ${key}`);
+  confirmClose({ home, role, session, work, callerRole, floor }, pid);
+}
+
+// handedOff: [{role,session,logPath}] — 자기 세션이라 분리된 프로세스가 이어서 끄는 역할(있을 때만). 아직 꺼진 것이 아니라 closed에 넣지 않는다.
 // 반환: {kept, closed:[{role,session,conversation}], skipped:[{role,reason}], already:[role], wouldClose:[role], lines:[stderr 줄], idleOwner}.
 // 던지지 않는다 — 마감 결과를 바꾸지 않기 위해 모든 실패는 항목의 이유로 남긴다.
-export function closeWorkRoles({ home, work, keep = false, callerRole = "", floor = defaultFloor, stopRole = defaultStopRole, warn = () => {} }) {
+export function closeWorkRoles({ home, work, keep = false, callerRole = "", floor = defaultFloor, stopRole = defaultStopRole, warn = () => {},
+  selfStopFor = body => createSelfStop(home, {}, body) }) {
   const out = { kept: keep, closed: [], skipped: [], already: [], wouldClose: [], lines: [] };
   let roles = [];
   try {
@@ -175,15 +193,15 @@ export function closeWorkRoles({ home, work, keep = false, callerRole = "", floo
     if (keep) { out.wouldClose.push(role); continue; }
     // 끄기 직전 확인(F3): 대화 번호 조회가 끝난 뒤 floor.stop 앞에서 최신 원장·화면으로 같은 판정을 다시 하고,
     // 세션이 판정 때와 같은 프로세스인지 본다. 걸리거나 확인이 실패하면 던져서 끄지 않는다(stop 사건도 남기지 않는다).
-    const beforeStop = () => {
-      const again = evaluate(input);
-      if (again.already) throw new Error("세션이 이미 없음");
-      if (again.skip) throw new Error(again.skip);
-      if (again.pid !== verdict.pid) throw new Error("판정 뒤 세션 프로세스가 바뀜");
-    };
+    const beforeStop = () => confirmClose(input, verdict.pid);
+    // 끄려는 세션 안에서 이 명령을 쳤으면(KADAN_ROLE만 다른 이름인 경우) 끄는 순간 이 명령도 죽어 기록이 안 남는다.
+    // kadan stop과 같이 분리된 프로세스로 넘긴다. 넘기기 직전에도, 넘겨받은 쪽이 끄기 직전에도 같은 확인을 한다.
+    const own = selfStopFor({ closeWork: { key: work.key, callerRole, pid: verdict.pid } });
+    const selfStop = { isSelf: own.isSelf, handoff: payload => { beforeStop(); return own.handoff(payload); } };
     try {
-      const result = stopRole({ role, session, home, floor, log: warn, warn, beforeStop });
-      if (result.ok) out.closed.push({ role, session, conversation: result.entry?.conversation ?? null });
+      const result = stopRole({ role, session, home, floor, log: warn, warn, beforeStop, selfStop });
+      if (result.handedOff) (out.handedOff ??= []).push({ role, session, logPath: result.logPath });
+      else if (result.ok) out.closed.push({ role, session, conversation: result.entry?.conversation ?? null });
       else out.skipped.push({ role, reason: result.stopped ? `껐지만 기록·창 정리 실패: ${result.message}` : result.message });
     } catch (error) { out.skipped.push({ role, reason: `끄기 실패: ${error.message}` }); }
   }
@@ -202,6 +220,10 @@ export function formatLines(out) {
   const verb = out.kept ? "꺼졌을 역할" : "끈 역할";
   const list = out.kept ? out.wouldClose.map(r => `${r}`) : out.closed.map(c => `${c.role}(대화 ${c.conversation ?? "번호 없음"} — 다시 열기: kadan wake ${c.role})`);
   if (list.length) lines.push(`${verb} ${list.length}개${out.kept ? "(--keep-roles: 끄지 않음)" : ""}: ${list.join(", ")}`);
+  if (out.handedOff) {
+    lines.push(`자기 세션이라 분리된 프로세스가 이어서 끄는 역할 ${out.handedOff.length}개: `
+      + out.handedOff.map(h => `${h.role}(기록: ${h.logPath} — 문제없이 끝나면 지워집니다)`).join(", "));
+  }
   if (out.skipped.length) {
     lines.push(`끄지 않은 역할 ${out.skipped.length}개:`);
     for (const s of out.skipped) lines.push(`  ${s.role} — ${s.reason} · 끄려면 kadan stop ${s.role}`);
