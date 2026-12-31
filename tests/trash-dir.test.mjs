@@ -220,22 +220,24 @@ function pruneFixture() {
   return {home, file, now, options};
 }
 
-test('hierarchy-prune: 백업 사본은 정해진 휴지통에 쓰고(원본 유지), 자리가 잘못되면 적용하지 않는다', () => {
-  const f = pruneFixture(), dir = tmp('prunedir'), original = fs.readFileSync(f.file, 'utf8');
-  assert.throws(() => pruneHierarchy({...f.options, apply: true, env: {KADAN_TRASH_DIR: 'relative'}}), /TRASH_DIR_INVALID/);
-  assert.equal(fs.readFileSync(f.file, 'utf8'), original, '잘못된 자리면 관계표를 바꾸지 않는다');
-  // 휴지통 자리를 폴더로 만들 수 없을 때(파일 아래)도 적용하지 않는다
-  const blocker = path.join(f.home, 'blocker');
-  fs.writeFileSync(blocker, 'x');
-  assert.throws(() => pruneHierarchy({...f.options, apply: true, env: {KADAN_TRASH_DIR: path.join(blocker, 'sub')}}));
-  assert.equal(fs.readFileSync(f.file, 'utf8'), original);
-  const result = pruneHierarchy({...f.options, apply: true, env: {KADAN_TRASH_DIR: dir}});
-  assert.equal(result.applied, true);
-  assert.equal(path.dirname(result.backup), path.join(dir, localDate(f.now)));
-  assert.match(path.basename(result.backup), /^parents\.json\.before-prune-/);
-  assert.equal(fs.readFileSync(result.backup, 'utf8'), original, '백업은 사본이다');
-  assert.equal(fs.statSync(result.backup).mode & 0o777, 0o600);
-  assert.notEqual(fs.readFileSync(f.file, 'utf8'), original);
+// 정리 전 사본은 휴지통을 쓰지 않는다(KDN-TODO-018). 사본의 자리·권한·개수는 tests/hierarchy-prune.test.mjs가 본다.
+test('hierarchy-prune: 정해 둔 휴지통이 있거나 그 값이 잘못돼도 사본은 홈의 전용 폴더에 두고 정리한다', () => {
+  const saved = process.env.KADAN_TRASH_DIR, dir = tmp('prunedir');
+  try {
+    for (const value of [dir, 'relative']) {
+      const f = pruneFixture(), original = fs.readFileSync(f.file, 'utf8');
+      process.env.KADAN_TRASH_DIR = value;
+      const result = pruneHierarchy({...f.options, apply: true});
+      assert.equal(result.applied, true, value);
+      assert.equal(path.dirname(result.backup), path.join(f.home, 'backups', 'hierarchy-prune'));
+      assert.equal(fs.readFileSync(result.backup, 'utf8'), original, '백업은 사본이다');
+      assert.notEqual(fs.readFileSync(f.file, 'utf8'), original);
+      assert.equal(fs.existsSync(path.join(f.home, '.trash')), false);
+    }
+  } finally {
+    if (saved === undefined) delete process.env.KADAN_TRASH_DIR; else process.env.KADAN_TRASH_DIR = saved;
+  }
+  assert.deepEqual(fs.readdirSync(dir), []);
 });
 
 test('kadan trash: show·set·clear, --reason 필수, 절대경로만, 0600 파일 하나', () => {

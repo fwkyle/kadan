@@ -390,3 +390,142 @@ test('잠재운 뒤 늦게 확정된 완료(done)와 죽음 경보가 이어져�
   // 잠재움이 아닌 종료 뒤의 완료는 지금처럼 종료 근거를 지운다.
   assert.equal(reason(plan({entries:[start('boss'),start('leaf'),stop('leaf'),{kind:'done',role:'leaf',taskId:'late',t:old}]})), '종료 시각 모름');
 });
+
+// 정리 전 사본의 자리와 최근 30개 보관(KDN-TODO-018).
+const backupsOf = home => path.join(home, 'backups', 'hierarchy-prune');
+// 회차마다 시각을 하루씩 옮기고 끝난 잎을 되돌려 놓아 정리할 줄이 늘 하나 있게 한다.
+function pruneTimes(f, count, {from = 0} = {}) {
+  return Array.from({length: count}, (_, i) => {
+    fs.writeFileSync(f.file, JSON.stringify({...table, [`keep${from + i}`]: '@user'}));
+    const at = now + (from + i) * PRUNE_GRACE_MS;
+    const {backup} = pruneHierarchy({...f.options, apply: true, now: () => at});
+    assert.ok(backup, '정리할 줄이 있어 사본을 만들었다');
+    return backup;
+  });
+}
+
+test('정리 전 사본은 홈의 전용 폴더에 두고 휴지통은 건드리지 않는다', () => {
+  const f = fixture(), trash = path.join(f.home, '.trash'), chosen = path.join(f.home, 'chosen-trash');
+  const past = 'parents.json.before-prune-2026-09-01T00-00-00-000Z-00000000-0000-4000-8000-000000000000';
+  for (const dir of [trash, chosen]) { fs.mkdirSync(dir); fs.writeFileSync(path.join(dir, past), '옛 사본'); }
+  const saved = process.env.KADAN_TRASH_DIR;
+  process.env.KADAN_TRASH_DIR = chosen;
+  try {
+    const [backup] = pruneTimes(f, 1);
+    assert.equal(path.dirname(backup), backupsOf(f.home));
+    assert.match(path.basename(backup), /^parents\.json\.before-prune-/);
+    assert.equal(fs.statSync(backupsOf(f.home)).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(backup).mode & 0o777, 0o600);
+    pruneTimes(f, 31, {from: 1});
+  } finally {
+    if (saved === undefined) delete process.env.KADAN_TRASH_DIR; else process.env.KADAN_TRASH_DIR = saved;
+  }
+  for (const dir of [trash, chosen]) {
+    assert.deepEqual(fs.readdirSync(dir), [past]);
+    assert.equal(fs.readFileSync(path.join(dir, past), 'utf8'), '옛 사본');
+  }
+});
+
+test('같은 관계표의 사본은 최근 30개만 남기고 가장 오래된 것부터 지운다', () => {
+  const f = fixture(), made = pruneTimes(f, 30, {from: 100});
+  assert.equal(fs.readdirSync(backupsOf(f.home)).length, 30, '30개까지는 지우지 않는다');
+  // 파일 수정 시각이 뒤집혀 있어도 이름에 적힌 시각으로 순서를 본다.
+  fs.utimesSync(made[0], new Date(now + 1e12), new Date(now + 1e12));
+  const [latest] = pruneTimes(f, 1, {from: 130});
+  assert.deepEqual(fs.readdirSync(backupsOf(f.home)).sort(), [...made.slice(1), latest].map(p => path.basename(p)).sort());
+  // 시계가 뒤로 가도 방금 만든 사본은 남긴다.
+  const [back] = pruneTimes(f, 1, {from: 5});
+  assert.equal(fs.existsSync(back), true);
+  assert.equal(fs.readdirSync(backupsOf(f.home)).length, 30);
+});
+
+test('다른 관계표의 사본·이름이 다른 파일·링크·폴더는 지우지 않는다', () => {
+  const f = fixture(), dir = backupsOf(f.home);
+  // 이름은 같고 폴더가 다른 관계표, 이름이 앞부분만 같은 관계표.
+  const other = path.join(f.home, 'other');
+  fs.mkdirSync(other);
+  const twin = {...f, file: path.join(other, 'parents.json')}, similar = {...f, file: path.join(f.home, 'parentsXjson')};
+  for (const g of [twin, similar]) g.options = {...f.options, file: g.file};
+  const others = [...pruneTimes(twin, 2, {from: 1}), ...pruneTimes(similar, 2, {from: 11})];
+  const [first] = pruneTimes(f, 1, {from: 21});
+  const name = path.basename(first), target = path.join(f.home, 'outside.txt');
+  fs.writeFileSync(target, '밖의 파일');
+  // 첫 사본과 같은 꼴이되 고유값만 다른 이름으로 링크와 폴더를 둔다.
+  const shaped = n => path.join(dir, name.replace(/[0-9a-f]{12}$/, String(n).padStart(12, '0')));
+  assert.notEqual(shaped(1), first);
+  fs.symlinkSync(target, shaped(1));
+  fs.mkdirSync(shaped(2));
+  const odd = [`${name}.bak`, `x${name}`, name.toUpperCase().replace('PARENTS', 'other-'), 'parents.json.before-prune-note', 'memo.txt'];
+  for (const n of odd) fs.writeFileSync(path.join(dir, n), n);
+  const made = pruneTimes(f, 30, {from: 100});
+  assert.equal(fs.existsSync(first), false, '정식 사본 가운데 가장 오래된 것은 지운다');
+  for (const kept of [...others, ...made, ...odd.map(n => path.join(dir, n))]) assert.equal(fs.existsSync(kept), true, kept);
+  assert.equal(fs.lstatSync(shaped(1)).isSymbolicLink(), true);
+  assert.equal(fs.readFileSync(target, 'utf8'), '밖의 파일');
+  assert.equal(fs.lstatSync(shaped(2)).isDirectory(), true);
+});
+
+test('사본을 만들지 못하면 정리하지 않고, 오래된 사본을 지우지 못해도 정리는 끝난다', t => {
+  const f = fixture(), original = fs.readFileSync(f.file, 'utf8');
+  fs.writeFileSync(path.join(f.home, 'backups'), '폴더 자리를 막은 파일');
+  assert.throws(() => pruneHierarchy({...f.options, apply: true}));
+  assert.equal(fs.readFileSync(f.file, 'utf8'), original);
+  // 전용 폴더가 다른 곳을 가리키는 링크면 거기에 쓰거나 지우지 않는다.
+  const linked = fixture(), elsewhere = path.join(linked.home, 'elsewhere');
+  fs.mkdirSync(elsewhere);
+  fs.mkdirSync(path.join(linked.home, 'backups'));
+  fs.symlinkSync(elsewhere, backupsOf(linked.home));
+  assert.throws(() => pruneHierarchy({...linked.options, apply: true}), /폴더가 아니/);
+  assert.equal(fs.readFileSync(linked.file, 'utf8'), original);
+  assert.deepEqual(fs.readdirSync(elsewhere), []);
+
+  const g = fixture();
+  pruneTimes(g, 30);
+  const unlink = fs.unlinkSync;
+  t.mock.method(fs, 'unlinkSync', file => {
+    if (String(file).startsWith(backupsOf(g.home))) throw Object.assign(new Error('EACCES'), {code: 'EACCES'});
+    return unlink(file);
+  });
+  fs.writeFileSync(g.file, JSON.stringify(table));
+  const result = pruneHierarchy({...g.options, apply: true, now: () => now + 40 * PRUNE_GRACE_MS});
+  assert.equal(result.applied, true);
+  assert.equal(fs.existsSync(result.backup), true);
+  t.mock.restoreAll();
+});
+
+test('backups 폴더 자체가 밖을 가리키는 링크면 밖에 만들지도 지우지도 않고 정리를 멈춘다', () => {
+  const f = fixture(), original = fs.readFileSync(f.file, 'utf8');
+  pruneTimes(f, 30);
+  fs.writeFileSync(f.file, original);
+  // 이름 규칙에 맞는 사본 30개가 든 폴더를 홈 밖으로 옮기고 그 자리를 링크로 바꾼다.
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-prune-outside-')), backups = path.join(f.home, 'backups');
+  fs.renameSync(backups, path.join(outside, 'backups'));
+  fs.symlinkSync(path.join(outside, 'backups'), backups);
+  const kept = path.join(outside, 'backups', 'hierarchy-prune'), before = fs.readdirSync(kept).sort();
+  fs.chmodSync(kept, 0o755);
+  assert.equal(before.length, 30);
+  const later = {...f.options, apply: true, now: () => now + 50 * PRUNE_GRACE_MS};
+  assert.throws(() => pruneHierarchy(later), /폴더가 아니/);
+  assert.deepEqual(fs.readdirSync(kept).sort(), before);
+  assert.equal(fs.statSync(kept).mode & 0o777, 0o755, '밖의 폴더 권한도 그대로');
+  assert.equal(fs.readFileSync(f.file, 'utf8'), original);
+  // 링크가 가리키는 곳이 비어 있어도 그 안에 폴더를 만들지 않는다.
+  const empty = path.join(outside, 'empty');
+  fs.mkdirSync(empty);
+  fs.unlinkSync(backups);
+  fs.symlinkSync(empty, backups);
+  assert.throws(() => pruneHierarchy(later), /폴더가 아니/);
+  assert.deepEqual(fs.readdirSync(empty), []);
+});
+
+test('오래된 사본 하나를 지우지 못해도 나머지 넘친 사본은 지운다', t => {
+  const f = fixture(), made = pruneTimes(f, 30), unlink = fs.unlinkSync;
+  t.mock.method(fs, 'unlinkSync', file => {
+    if (file === made[0]) throw Object.assign(new Error('EACCES'), {code: 'EACCES'});
+    return unlink(file);
+  });
+  const added = pruneTimes(f, 2, {from: 100});
+  t.mock.restoreAll();
+  assert.deepEqual(fs.readdirSync(backupsOf(f.home)).sort(),
+    [made[0], ...made.slice(2), ...added].map(p => path.basename(p)).sort());
+});

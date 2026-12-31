@@ -133,7 +133,7 @@ test('실제 정리: 지운 줄이 있으면 백업이 남고 관계표가 줄�
   assert.equal(record.applied, true);
   assert.equal(record.removeCount, 1);
   assert.equal(record.error, null);
-  assert.equal(path.dirname(record.backup), path.join(home, '.trash'));
+  assert.equal(path.dirname(record.backup), path.join(home, 'backups', 'hierarchy-prune'));
   assert.match(path.basename(record.backup), /^parents\.json\.before-prune-/);
   assert.deepEqual(JSON.parse(fs.readFileSync(table, 'utf8')), {boss: '@user'});
   // 같은 주기 안에서 정리 뒤 읽으므로 감시기는 처음부터 줄어든 표를 쓴다.
