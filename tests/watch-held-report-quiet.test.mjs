@@ -248,8 +248,10 @@ test('herdr 기록 보기 중이면 강제 차례에도 넣지 않고 알림밀�
   assert.match(body, /그 창이 과거 기록을 보는 중이라 기록 보기가 끝날 때까지 넣지 않음\)$/u);
   assert.doesNotMatch(body, /입력 보호 없이 넣음/u);
   f.scroll = 0;
-  f.cycle();f.cycle();
-  assert.deepEqual(f.pasted.map(p => p.role), ['boss'], '풀린 뒤 한 번만');
+  f.cycle();
+  assert.deepEqual(f.pasted.map(p => p.role), ['boss'], '풀린 뒤 다음 차례에 전달');
+  f.cycle();
+  assert.equal(f.pasted.length, 1, '한 번만');
   assert.equal(f.delivery(report).delivery, 'sent');
 });
 
