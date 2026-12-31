@@ -11,7 +11,8 @@ import {claudeLimitLine} from '../src/claude-limit-line.mjs';
 import {classifyScreen} from '../src/watch-stopped-judge.mjs';
 import {autoContinueStop, AutoContinueResume} from '../src/watch-auto-continue-resume.mjs';
 import {buildPreview, claudeLimitMatch, previewRow} from '../src/claude-refresh.mjs';
-import {runNudge} from '../src/claude-nudge.mjs';
+import {inputReady, runNudge} from '../src/claude-nudge.mjs';
+import {nudgeWakes} from '../src/watch-status-line.mjs';
 
 // "기대 결과 표"를 한 줄씩 고정한다(발령 카드의 표 11행). 화면은 모두 합성이다: 문구와 줄 순서는 실측 화면에서 가져오고
 // 바닥글·경로·역할 이름은 가짜 값이다. 실측 화면: `⏺ Automatic continue stopped · your login changed or ended · send a prompt to continue`
@@ -458,6 +459,34 @@ test('--nudge 안내가 붙는 화면과 --nudge 미리보기 대상 화면이 �
       assert.equal(/--nudge --role qa-worker/u.test(formatAlertBody(alerts[0])), target, name);
     }
   }
+});
+
+test('--nudge가 보내기 직전에 거절하는 화면(메뉴 일부·빈 입력창 아님)에는 안내가 없고, 일반 화면은 안내와 전송이 각 1번이다', () => {
+  const under = text => INCIDENT.replace(FOOTER, text);
+  const cases = {'일반': [INCIDENT, 1], '로그인': [LOGIN, 1],
+    '메뉴 일부': [under('  1. Stop and wait for limit to reset'), 0], '입력창 아래 다른 입력 줄': [under('  > placeholder'), 0]};
+  for (const [name, [text, sent]] of Object.entries(cases)) {
+    for (const alerts of [alertsOf(text), waitingAlerts(text)]) {
+      assert.equal(alerts.length, 1, name);
+      assert.equal(/--nudge --role/u.test(formatAlertBody(alerts[0])), sent === 1, name);
+    }
+    assert.equal(previewOf(text).verdict, 'target', name);
+    assert.equal(run(text).sends.length, sent, name);
+  }
+});
+
+// 안내 조건(watch-status-line.mjs)은 전송 쪽 모듈을 불러오지 않고 같은 검사를 한다. 두 판정이 갈리면 여기서 걸린다.
+test('안내 조건은 실제 --nudge의 대상 판정과 보내기 직전 검사(inputReady)를 합친 것과 같다', () => {
+  const texts = [...Object.values(STOP_SCREENS), BANNER_ONLY, BANNER_CONTINUING_ONLY, foldedMail(STOP_AUTO),
+    foldedMail(STOP_LOGIN), screen(TOOL, '', composer()), INCIDENT.replace('❯ \n', '❯ 쓰는 중\n'),
+    `${INCIDENT}\n✻ Working… (3s · esc to interrupt)\n`, '', null];
+  for (const footer of ['', '  1. Stop and wait for limit to reset', '  > placeholder', '>', '❯ ']) {
+    texts.push(...Object.values(STOP_SCREENS).map(text => text.replace(FOOTER, footer)));
+  }
+  const both = text => typeof text === 'string' && previewOf(text).verdict === 'target' && inputReady(text);
+  const answers = texts.map(both);
+  assert.deepEqual(texts.map(nudgeWakes), answers);
+  assert.ok(answers.includes(true) && answers.includes(false));
 });
 
 test('화면을 못 읽은 순회에도 앞 순회의 안내 판정을 잇고, 원장 줄에는 새 칸이 없다', () => {

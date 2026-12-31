@@ -17,21 +17,22 @@ import {cycleReads} from '../src/watch-reads.mjs';
 // 점검 도구 실패가 사람에게 가는지를 감시 주기로 본다. 실제 WatchAI에 점검 프로세스만 가짜로 넣어 호출 기록이 원장에 남는 경로를 탄다.
 // 사용자 알림은 감시기가 부르는 시스템 알림 실행(osascript)을 가로채 센다. 가짜 시계·가짜 화면, 역할 이름은 운영 이름이 아닌 가짜다.
 // 원장 읽기는 감시 명령(src/commands/watch.mjs)과 같은 배선(우편 읽기 + 주기 읽기)이다.
-const REV = 't-rev', BOSS = 't-boss', TOP = 't-top', ROLES = [TOP, BOSS, REV];
-const parents = new Map([[REV, BOSS], [BOSS, TOP], [TOP, '@user']]);
+const REV = 't-rev', BOSS = 't-boss', TOP = 't-top';
 const IDLE = '────────\n❯\n────────\nworkspace\nmodel\npermissions';
 const letters = n => [...String(n)].map(d => 'ghijklmnop'[d]).join('');
 // 대상 셋: 작업 진행 점검(REV, 30분마다)과 감독 응답 점검(BOSS·TOP, 1시간마다).
 const PROGRESS = `progress:${REV}:a`, HEALTH_BOSS = `supervisor-health:${BOSS}:`, HEALTH_TOP = `supervisor-health:${TOP}:`;
 
-function setup() {
+// top: 최상위 감독 이름. `kadan-`으로 시작하면 슈퍼 먼저 길(슈퍼 → 15분 뒤 사용자)을 탄다.
+function setup(top = TOP) {
+  const roles = [top, BOSS, REV];
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-tool-fail-'));
   createDatabase(home); writeStorageMarker(home, 'sqlite');
   const epoch = Date.now() + 1_000, t = new Date(epoch).toISOString();
-  for (const [i, role] of ROLES.entries()) appendLedger({kind: 'start', role, session: `kadan-${role}`, panePid: i + 1, t}, home);
+  for (const [i, role] of roles.entries()) appendLedger({kind: 'start', role, session: `kadan-${role}`, panePid: i + 1, t}, home);
   appendLedger({kind: 'send', role: REV, session: `kadan-${REV}`, taskId: 'a', executionKey: 'r/a', by: BOSS, t}, home);
   const cards = [{id: 'a', key: 'r/a', role: REV, board: 't', status: 'assigned', workType: 'execution', activity: 'running', activityRole: REV, activityAt: t, at: t, by: REV}];
-  return {home, epoch, cards};
+  return {home, epoch, cards, roles, tree: new Map([[REV, BOSS], [BOSS, top], [top, '@user']])};
 }
 
 // outcome({key, n, minute}) → 'ok' | 'missing' | 'failed' | 'timeout'. key는 `종류:역할:실행`, n은 그 대상의 몇 번째 점검인지(1부터).
@@ -41,7 +42,7 @@ function setup() {
 // machineMemory: 감시기가 순회마다 한 번 재는 기기 메모리(가짜 표본).
 async function watch(env, {from = 0, until, outcome = () => 'ok', ai: fakeAI = null, settings = null,
   machineMemory = null}) {
-  const {home, epoch, cards} = env, controller = new AbortController();
+  const {home, epoch, cards, roles: names, tree} = env, controller = new AbortController();
   const userNotes = [], roleMessages = [], prints = [], spawns = [], counts = env.counts ??= new Map();
   let minute = from;
   const clock = () => epoch + minute * 60_000, iso = () => new Date(clock()).toISOString();
@@ -54,7 +55,7 @@ async function watch(env, {from = 0, until, outcome = () => 'ok', ai: fakeAI = n
   let mailRoles = [];
   const mailReader = createWatchMailReader(home, null, {readCards: () => cards, readWorks: () => [], readRoles: () => mailRoles});
   const reads = cycleReads({readEntries: mailReader.readEntries, readCards: () => cards, readWorks: () => [], version: () => storageVersion(home)});
-  const floor = {list: () => ROLES.map((role, i) => ({session: `kadan-${role}`, pid: i + 1})),
+  const floor = {list: () => names.map((role, i) => ({session: `kadan-${role}`, pid: i + 1})),
     // 작업자는 일하는 중(시계가 움직임), 감독은 빈 입력창. 감독 화면은 한 시간마다 글자 하나가 바뀌어 같은 화면 재사용으로 점검을 건너뛰지 않는다.
     read: session => session === `kadan-${REV}` ? `⏺ 작업 ${letters(minute)}\n\n✻ Working… (${minute}m 0s · esc to interrupt)\n\n${IDLE}`
       : `⏺ 기다리는 중 ${letters(Math.floor(minute / 60))}\n\n${IDLE}`};
@@ -96,7 +97,7 @@ async function watch(env, {from = 0, until, outcome = () => 'ok', ai: fakeAI = n
   const load = os.loadavg; os.loadavg = () => [0, 0, 0];
   try {
     await runWatch({
-      signal: controller.signal, intervalMs: 60_000, stallN: 5, stallAfterMs: 300_000, parents, routes: new Map(), superRole: TOP,
+      signal: controller.signal, intervalMs: 60_000, stallN: 5, stallAfterMs: 300_000, parents: tree, routes: new Map(), superRole: names[0],
       judgeCmd: 'fake', ai, now: clock, floor, machineMemory,
       readEntries: reads.readEntries, readMailLetters: mailReader.letters, projectEntries: mailReader.project, reads,
       rememberObservedRoles: roles => { mailRoles = roles; },
@@ -315,7 +316,7 @@ test('보고 누락 알림에 감시기가 이미 잰 압축 공간·스왑·압
   const plain = await missingNote(undefined), pressed = await missingNote(PRESSED);
   assert.match(plain.text, /점검 결과가 기록되지 않음/u);
   assert.doesNotMatch(plain.text, /맥 메모리/u);
-  assert.match(pressed.text, / · 할 일: 점검 기록 폴더와 점검 AI 설정 확인 · 알릴 때 맥 메모리: 압축 공간 61\.2% 사용, 스왑 3\.4G, 압박 단계 경고/u);
+  assert.match(pressed.text, / · 할 일: 점검 기록 폴더와 점검 AI 설정 확인 · 처음 경보가 뜬 순회의 맥 메모리: 압축 공간 61\.2% 사용, 스왑 3\.4G, 압박 단계 경고/u);
   const keys = out => out.alerts.map(row => Object.keys(row).sort());
   assert.deepEqual(keys(pressed.out), keys(plain.out));
 });
@@ -326,7 +327,22 @@ test('잰 값을 못 읽었으면 기존 문구 그대로이고, 일부만 읽�
   assert.equal(strip((await missingNote({known: false, reason: 'timeout'})).text), plain);
   const some = {known: false, segmentPct: null, pagePct: 12, pressure: null, swapUsedMb: null};
   const partial = (await missingNote(some)).text;
-  assert.match(partial, /알릴 때 맥 메모리: 압축 공간 12\.0% 사용(?!,)/u);
+  assert.match(partial, /처음 경보가 뜬 순회의 맥 메모리: 압축 공간 12\.0% 사용(?!,)/u);
+});
+
+test('슈퍼가 받고 15분 뒤 사용자에게 넘길 때도 처음 경보가 뜬 순회의 값과 그 시점을 같은 글로 적는다', async () => {
+  let tick = -1;
+  // 순회마다 값이 달라 어느 순회의 표본인지 드러난다.
+  const machineMemory = {tick: () => ({...PRESSED, segmentPct: ++tick % 100, pagePct: 0}), adopt() {}};
+  const out = await watch(setup('kadan-t-top'), {until: 145, outcome: failAt(HEALTH_BOSS, 1, 2), machineMemory});
+  const note = text => text.match(/처음 경보가 뜬 순회의 맥 메모리: [^\n"→]*?압박 단계 경고/u)?.[0];
+  const [first] = out.roleMessages.filter(row => row.message.includes('점검 도구 오류'));
+  const [handed] = out.userNotes;
+  assert.ok(first && handed, JSON.stringify([out.roleMessages, out.userNotes]).slice(0, 800));
+  assert.equal(handed.minute - first.minute, 15);
+  assert.match(note(first.message), new RegExp(`압축 공간 ${first.minute % 100}\\.0% 사용`, 'u'));
+  assert.equal(note(handed.text), note(first.message));
+  assert.equal(tick + 1, 145, '재는 횟수는 순회당 한 번 그대로다');
 });
 
 test('보고 누락이 아닌 점검 실패에는 기기 메모리를 싣지 않는다', async () => {

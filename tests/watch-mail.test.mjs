@@ -871,9 +871,43 @@ test('감시 로그의 오류 문장에는 우편 본문·환경 값·명령줄�
   const line=messageOf=>{const f=failingFixture(messageOf);f.tick();assert.equal(f.lines.length,1);return f.lines[0];};
   assert.doesNotMatch(line((n,message)=>`전송 오류 ${message}`),/비밀본문글|\n/);
   const secret=line(()=>`응답 없음 KADAN_HOME=/x/home TOKEN_X="a b" Bearer ${'k'.repeat(24)}\n둘째 줄 비밀본문글`);
-  assert.match(secret,/응답 없음/);assert.doesNotMatch(secret,/\/x\/home|a b|kkkk|둘째 줄/);
+  assert.doesNotMatch(secret,/\/x\/home|a b|kkkk|둘째 줄/);
   assert.doesNotMatch(line(()=>'Command failed: tmux -L sock send-keys 비밀본문글'),/sock|비밀본문글/);
   assert.ok(line(()=>'가'.repeat(5000)).length<300);
+});
+
+test('감시 로그는 알려진 전송 오류의 핵심만 적고 나머지 오류 문장은 고정 문구로 바꾼다',()=>{
+  const said=messageOf=>{const f=failingFixture(messageOf);f.tick();assert.equal(f.lines.length,1);
+    assert.doesNotMatch(JSON.stringify(f.results()),/비밀본문글/);return f.lines[0].replace(/^.*?, not-sent\): /u,'');};
+  const HIDDEN='알 수 없는 오류(내용은 적지 않음)';
+  const hidden={
+    multiline:message=>`전송 오류 ${message}`,
+    flattened:message=>`전송 오류 ${message.replaceAll('\n',' ')}`,
+    quoted:()=>'응답 없음 KEY="비밀본문글"',
+    token:()=>'transport error Authorization: Bearer 비밀본문글123456789012345',
+    command:()=>'Command failed: tmux load-buffer -b 비밀본문글 -',
+    lowerEnv:()=>'https_proxy=http://비밀본문글@proxy.invalid',
+    codeInBody:()=>'전송 오류 비밀본문글 ENOENT can\'t find pane',
+    empty:()=>'',
+  };
+  for(const [name,make] of Object.entries(hidden))assert.equal(said((n,message)=>make(message)),HIDDEN,name);
+  const tmux={
+    mixedEnv:'https_proxy=http://비밀본문글@proxy.invalid',
+    unquotedSpace:'PATH=/tmp/test 비밀본문글/bin',
+    flattenedAfterCommand:'[미확인 우편] 비밀본문글',
+  };
+  for(const [name,stderr] of Object.entries(tmux))
+    assert.equal(said(()=>`tmux load-buffer -b temp - 실패: ${stderr}`),'tmux load-buffer 실패: 사유 모름(내용은 적지 않음)',name);
+  const known=[
+    ["tmux paste-buffer -p -d -b kadan-send-1-z -t =kadan-w: 실패: can't find pane: =kadan-w:","tmux paste-buffer 실패: can't find pane"],
+    ['tmux load-buffer -b x - 실패: no server running on /private/tmp/tmux-501/x','tmux load-buffer 실패: no server running'],
+    ['tmux send-keys -t =kadan-w: Enter 실패: lost server — 본문 전송을 시도했으나 비밀본문글','tmux send-keys 실패: lost server'],
+    ['tmux 비밀본문글 -b x 실패: lost server',HIDDEN],
+    ['spawnSync tmux ENOBUFS','OS 오류 ENOBUFS'],
+    ["ENOENT: no such file or directory, open '/x/비밀본문글'",'OS 오류 ENOENT'],
+    ['미확인 우편 알림 수신 세대 변경','미확인 우편 알림 수신 세대 변경'],
+  ];
+  for(const [message,expected] of known)assert.equal(said(()=>message),expected,message);
 });
 
 test('코드가 있는 실패·입력 보호 보류·옛 규칙 우편은 감시 로그에 새로 찍지 않는다',()=>{
@@ -933,6 +967,6 @@ test('runWatch는 코드 없는 우편 알림 오류를 감시기의 출력(prin
   } finally { console.error = saved; }
   const line = text => text.includes('미확인 우편 알림 오류');
   assert.equal(prints.filter(line).length, 1, prints.join('\n'));
-  assert.match(prints.find(line), /받는 창 worker, not-sent\): transport failure/);
+  assert.match(prints.find(line), /받는 창 worker, not-sent\): /);
   assert.deepEqual(errors.filter(line), []);
 });

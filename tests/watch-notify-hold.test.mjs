@@ -288,7 +288,9 @@ test('알림밀림 문구는 강제 전달의 실제 동작(입력 보호·슈�
   const text = body('KADAN_HUMAN_ACTIVE');
   assert.match(text, /5번 밀린 다음 시도에 입력 보호 없이 넣음/);
   assert.match(text, /슈퍼감독 창은 마지막 입력 뒤 30초를 기다림/);
-  assert.match(text, /tmux 복사 모드는 풀림/);
+  // 모드를 못 읽거나 해제가 확인되지 않으면 강제 차례에도 넣지 않는다(아래 checkPaneMode 시험).
+  assert.match(text, /tmux 복사 모드는 해제를 시도해 풀린 것이 확인돼야 넣고, 확인되지 않으면 계속 보류함/);
+  for (const code of ['KADAN_PANE_IN_MODE', 'KADAN_PANE_MODE_UNKNOWN']) assert.match(body(code), /확인되지 않으면 계속 보류함\)$/);
   assert.doesNotMatch(text, /5번째부터/);
   // 문구가 말하는 값과 실제 규칙이 같은지 함께 고정한다.
   assert.equal(forcedIdleMsFor(humanIdleMsFor({roleProfile: 'super'})), 30_000);
@@ -305,6 +307,24 @@ test('알림밀림 문구는 강제 전달의 실제 동작(입력 보호·슈�
   }
   assert.equal(body('KADAN_QUESTION_DIALOG'), '알림이 w 창에 3번 연속 밀림 (사유 KADAN_QUESTION_DIALOG, T부터. '
     + '그 창이 질문 창에 멈춰 있어 답하거나 닫을 때까지 넣지 않음)');
+});
+
+test('알림밀림 문구대로 강제 차례는 복사 모드 해제가 확인될 때만 붙여넣는다', () => {
+  for (const [mode, cancels, pastes] of [['unknown', 0, 0], ['stays', 1, 0], ['releases', 1, 1]]) {
+    const seen = {cancel: 0, paste: 0};
+    let released = false;
+    const run = args => {
+      if (args[0] === 'capture-pane') return 'idle';
+      if (args.at(-1) === '#{pane_in_mode}') return mode === 'unknown' ? '?' : released ? '0' : '1';
+      if (args.at(-1) === 'cancel') { seen.cancel += 1; released = mode === 'releases'; }
+      if (args[0] === 'paste-buffer') seen.paste += 1;
+      return '';
+    };
+    const send = () => sendTmux('kadan-w', '본문', {run, spawn: () => ({status: 0}),
+      notificationGuard: {humanIdleMs: 30_000, force: true}});
+    if (pastes) send(); else assert.throws(send, error => error.delivery === 'not-sent', mode);
+    assert.deepEqual([seen.cancel, seen.paste], [cancels, pastes], mode);
+  }
 });
 
 // tmux 복사 모드(2026-10-14): 감시기 알림에서는 실패가 아니라 미룸이고, 5번째 강제 차례에만 해제하고 넣는다.

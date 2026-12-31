@@ -6,6 +6,7 @@
 import {waitingLetters} from './mailbox-queries.mjs';
 import {isAnswerWaiting} from './mailbox-state.mjs';
 import { anyStopWordInBottom, phraseOfLine } from "./watch-stop-phrases.mjs";
+import { claudeLimitMenu, hasLimitMenuText } from "./claude-limit-menu.mjs";
 import { CLAUDE_WORKING_WORDS, claudeLimitLine, clocklessProgressAbove, joinNoticeRows } from "./claude-limit-line.mjs";
 
 // (b) 멈춤 경보의 코드 기본값. 감시 주기 60초, 정체 기본 5분보다 짧게 둔다. 프로필 키는 더하지 않는다.
@@ -156,9 +157,16 @@ export function withoutWorkingResumeStops(screenText, found) {
 
 // 이 화면을 `kadan claude refresh --nudge`가 깨울 수 있는가. claude-refresh.mjs judgeScreen(limit)과 같은 두 판정이다:
 // 일하는 중이 아니고, 기본 한도·멈춤 줄 판독에 걸린다. 경보 판독은 접힌 우편 아래도 읽어 이보다 넓다(KDN-TODO-1157).
+// 대상이어도 보내기 직전에 거절하는 화면(마지막 입력 줄이 비지 않음·한도 메뉴 일부가 남음)은 뺀다. claude-nudge.mjs
+// inputReady와 같은 검사다. 그 모듈을 불러오면 순환이 생기고 바닥까지 딸려 와서 여기서 본다. 두 판정이 같은지는
+// tests/claude-resume-stop.test.mjs가 고정한다.
+// 온전한 한도 메뉴는 --nudge가 Escape로 닫고 보내므로 빼지 않는다.
 export function nudgeWakes(screenText) {
-  return typeof screenText === "string" && readStatusLine(screenText).kind !== "working"
-    && claudeLimitLine(screenText) !== null;
+  if (typeof screenText !== "string" || readStatusLine(screenText).kind === "working") return false;
+  if (!claudeLimitLine(screenText)) return false;
+  if (claudeLimitMenu(screenText)) return true;
+  const composer = screenText.split("\n").findLast((line) => /^\s*[❯>]/u.test(line));
+  return /^\s*[❯>]\s*$/u.test(composer ?? "") && !hasLimitMenuText(screenText);
 }
 
 // 일하는 줄의 시계 글자 원문(앞뒤 공백 뗌). 일하는 줄이 없거나 그 줄에 시계가 없으면 null.

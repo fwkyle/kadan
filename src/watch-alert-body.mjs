@@ -54,7 +54,8 @@ const AI_ERROR_REASONS = {
 };
 const UNKNOWN_REASON = ["점검 상태를 알 수 없음", "점검 기록 폴더 확인"];
 // 보고 누락은 기기가 바쁠 때도 난다(2026-11-20). 감시기가 그 순회에 이미 잰 기기 메모리(watch-machine-memory.mjs)에서
-// 읽힌 값만 덧붙인다. 여기서 새로 재지 않는다. 값이 없으면(복원한 경보·못 읽음) 빈 글이다.
+// 읽힌 값만 덧붙인다. 15분 뒤 사용자에게 넘기는 글에도 그 값이 그대로 가므로 언제 잰 값인지 함께 적는다.
+// 여기서 새로 재지 않는다. 값이 없으면(복원한 경보·못 읽음) 빈 글이다.
 function machineNote(machine) {
   const space = [machine?.segmentPct, machine?.pagePct].filter(Number.isFinite);
   const pressure = { 1: "정상", 2: "경고", 4: "위급" }[machine?.pressure];
@@ -63,7 +64,7 @@ function machineNote(machine) {
     ...(Number.isFinite(machine?.swapUsedMb) ? [`스왑 ${(machine.swapUsedMb / 1024).toFixed(1)}G`] : []),
     ...(pressure ? [`압박 단계 ${pressure}`] : []),
   ];
-  return parts.length ? ` · 알릴 때 맥 메모리: ${parts.join(", ")}` : "";
+  return parts.length ? ` · 처음 경보가 뜬 순회의 맥 메모리: ${parts.join(", ")}` : "";
 }
 const TARGET_UNKNOWN = "대상 상태는 모름(대상이 멈췄다는 뜻이 아님)";
 
@@ -272,7 +273,8 @@ export function formatAlertBody(alert, now = null) {
   if (alert.kind === "알림밀림") {
     // 경보에는 창의 보호 시간이 없어 두 경우를 함께 적는다. 규칙은 notification-guard의 forcedIdleMsFor, 복사 모드 해제는 floor-tmux의 sendTmux다.
     const after = HOLD_UNTIL[alert.holdCode]
-      ?? "5번 밀린 다음 시도에 입력 보호 없이 넣음. 단 슈퍼감독 창은 마지막 입력 뒤 30초를 기다림. 넣을 때 tmux 복사 모드는 풀림";
+      ?? "5번 밀린 다음 시도에 입력 보호 없이 넣음. 단 슈퍼감독 창은 마지막 입력 뒤 30초를 기다림. "
+        + "tmux 복사 모드는 해제를 시도해 풀린 것이 확인돼야 넣고, 확인되지 않으면 계속 보류함";
     return `알림이 ${alert.role} 창에 ${alert.holdCount}번 연속 밀림 (사유 ${alert.holdCode}, ${alert.heldSince}부터. ${after})`;
   }
   if (alert.kind === "선택창") {

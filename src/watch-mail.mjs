@@ -13,7 +13,6 @@ import {isSimplifiedMail,deliveredAt,firstReminderSent,reminderKey} from './mail
 import {createProcessCollections} from './process-collections.mjs';
 import {stripStoredHeader} from './mail-header.mjs';
 import {isSuperRole,superProfiles} from './super-role.mjs';
-import {scrubForAI} from './explain-input.mjs';
 
 const recipient = mail => mail.currentRecipient || mail.role;
 
@@ -49,17 +48,25 @@ function previewOf(mail, home) {
 // 같은 원인이 '사유 변경'으로 보여 압축이 새고 원장이 순회 수만큼 는다(2026-10-21 재검수 R2-F1). 코드가 없으면 'send-failed' 하나다.
 export const FAILURE_FALLBACK = 'send-failed';
 const failureCode = error => /^[A-Z][A-Z0-9_]*$/.test(String(error?.code ?? '')) ? error.code : FAILURE_FALLBACK;
-// 코드 없는 실패의 원래 오류를 감시 로그에 남길 한 줄(TODO:KDN-TODO-333). 우편 본문은 여러 줄 알림의 둘째 줄부터라 첫 줄만 쓰고,
-// 명령 인자·환경 값·비밀값 모양은 뺀다.
-const FAILURE_LINE_MAX = 200;
+// 코드 없는 실패의 원인을 감시 로그에 남길 한 줄(TODO:KDN-TODO-333). 오류 문장에는 우편 본문·환경 값·명령줄이 섞일 수 있어
+// 원문을 옮기지 않는다. 아는 모양이면 여기 적힌 낱말로만 다시 쓰고, 모르는 문장은 고정 문구로 바꾼다.
+const TMUX_FAILURE =
+  /^tmux (load-buffer|paste-buffer|send-keys|display-message|capture-pane|delete-buffer)\b(?:.*? 실패: (.*))?/u;
+const TMUX_REASONS = ["can't find pane", "can't find session", "can't find window", 'no server running',
+  'error connecting to', 'lost server', 'server exited', 'no space left on device', 'no current target', 'no buffer'];
+const OS_FAILURE = new RegExp('^(?:spawn(?:Sync)? \\S+ )?(E2BIG|EACCES|EAGAIN|EBUSY|ECONNREFUSED|ECONNRESET|EIO|EMFILE|'
+  + 'ENFILE|ENOBUFS|ENOENT|ENOMEM|ENOSPC|EPERM|EPIPE|ETIMEDOUT)\\b', 'u');
+const FIXED_FAILURES = new Set(['미확인 우편 알림 수신 세대 변경']);
 function failureLine(message) {
-  const first = String(message ?? '').split(/[\r\n]/).find(line => line.trim()) ?? '';
-  const plain = first
-    .replace(/\btmux (\S+) .*? 실패: /u, 'tmux $1 실패: ')
-    .replace(/\bCommand failed: .*/u, 'Command failed')
-    .replace(/\b[A-Z][A-Z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)/g, '[환경 값 가림]');
-  const text = scrubForAI(plain).replace(/\p{Cc}+/gu, ' ').trim();
-  return text.length > FAILURE_LINE_MAX ? `${text.slice(0, FAILURE_LINE_MAX)}…` : text || '오류 문장 없음';
+  const first = String(message ?? '').split(/[\r\n]/)[0].trim();
+  if (FIXED_FAILURES.has(first)) return first;
+  const tmux = TMUX_FAILURE.exec(first);
+  if (tmux) {
+    const reason = TMUX_REASONS.find(known => tmux[2]?.startsWith(known));
+    return `tmux ${tmux[1]} 실패: ${reason ?? '사유 모름(내용은 적지 않음)'}`;
+  }
+  const os = OS_FAILURE.exec(first);
+  return os ? `OS 오류 ${os[1]}` : '알 수 없는 오류(내용은 적지 않음)';
 }
 
 // 새 규칙 우편의 알림 기록: 우편·수신자별로 단계(initial=한 번도 못 넣음, followup=넣은 뒤 5분)의 마지막 사건을 본다.
