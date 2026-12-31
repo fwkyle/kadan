@@ -13,7 +13,7 @@ import {createCenterHandler} from '../src/center-wall.mjs';
 import {summarizeAutopilot} from '../src/autopilot-summary.mjs';
 import {
   readPolicy, setRepoPolicy, normalizeGithub, parseRemote, parseDeployBranch, loadOntology, evaluateGithub, decideNightMerge,
-  listRepos, policyPath, setupNeededLines,
+  listRepos, policyPath, setupNeededLines, autopilotRepoHttpMessage,
 } from '../src/autopilot-repo-policy.mjs';
 
 // 격리 홈·임시 문서 폴더만 쓴다. 운영 홈·실제 개인 폴더·포트·GitHub에 닿지 않는다. 역할 이름·저장소 이름도 시험용이다.
@@ -1200,4 +1200,88 @@ test('관문 기준 5. 대시보드 저장(POST)은 관문 기준을 보존하�
   assert.equal(diskOf(home)['acme/app'].mergeGate, 'strict');
   const get = JSON.parse((await call(handler, fakeReq('GET', '/api/autopilot/repos'))).body);
   assert.equal(get.repos.find(r => r.github === 'acme/app').settings.mergeGate, 'strict');
+});
+
+// 정책 파일로 바꾸는 rename만 실패시킨다. 잠금 해제도 renameSync를 쓰므로 나머지는 실제 함수로 넘긴다.
+function failPolicyRename(t, home) {
+  const real = fs.renameSync;
+  return t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to !== policyPath(home)) return real(from, to);
+    throw Object.assign(new Error(`EACCES: permission denied, rename '${from}' -> '${to}'`), {code: 'EACCES'});
+  });
+}
+const caught = fn => { try { fn(); } catch (error) { return error; } return assert.fail('오류가 나야 한다'); };
+
+test('파일 바꾸기만 실패: 옛 정책·판정 유지, 원장에 적용 안 됨 기록, CLI·HTTP 안내, 잠금·임시 파일 정리, 다음 저장은 된다', t => {
+  const home = home0();
+  const record = e => appendLedger(e, home);
+  set(home, 'acme/app', {nightMerge: '금지', record});
+  const before = fs.readFileSync(policyPath(home), 'utf8');
+  const verdict = verdictOf(home, 'acme/app', 'dev');
+  const files = () => fs.readdirSync(home).filter(name => /^\.?autopilot-repo-policy/.test(name));
+  const rename = failPolicyRename(t, home);
+  const error = caught(() => autopilotCommand(['repo', 'acme/app'], {'auto-merge': '허용', quote: '허용해'}, {home, by: 'a-작업자', deps: {}}));
+  rename.mock.restore();
+  assert.equal(fs.readFileSync(policyPath(home), 'utf8'), before);
+  assert.deepEqual(verdictOf(home, 'acme/app', 'dev'), verdict);
+  assert.deepEqual(files(), [path.basename(policyPath(home))]);
+  const [, tried, failed] = policyEvents(home);
+  assert.equal(policyEvents(home).length, 3);
+  assert.ok(!('applied' in tried));
+  assert.deepEqual([failed.applied, failed.failure], [false, 'EACCES']);
+  assert.deepEqual([failed.repo, failed.before, failed.after, failed.by, failed.quote, failed.viaChat],
+    [tried.repo, tried.before, tried.after, 'a-작업자', '허용해', true]);
+  assert.ok(!JSON.stringify(failed).includes(home));
+  for (const text of [error.message, autopilotRepoHttpMessage(error)]) {
+    assert.match(text, /적용되지 않았습니다/);
+    assert.match(text, /EACCES/);
+    assert.match(text, /원장에도 적용되지 않았다고 남겼습니다/);
+  }
+  assert.ok(error.message.includes(policyPath(home)));
+  assert.ok(!autopilotRepoHttpMessage(error).includes(home), autopilotRepoHttpMessage(error));
+  // 켜짐 요약은 이 사건을 세지 않는다: 실패 기록이 있든 없든 같다.
+  const T0 = Date.now() - 3600_000;
+  const start = {kind: 'autopilot', phase: 'on', by: '사람', text: '밤', viaChat: false, t: new Date(T0).toISOString(), to: [], delivered: []};
+  const summary = entries => summarizeAutopilot({start, phase: 'off', endedAt: Date.now() + 1000, entries, decisionEvents: [], readBody: () => null});
+  assert.deepEqual(summary(readLedger(home)), summary(readLedger(home).filter(e => e.applied !== false)));
+  assert.equal(set(home, 'acme/app', {nightMerge: '허용', record}).nightMerge, '허용');
+  assert.ok(!('applied' in policyEvents(home).at(-1)));
+});
+
+test('파일 바꾸기 실패 뒤 두 번째 기록도 실패하면 둘 다 알리고, 기록 함수가 없으면 원장 말은 하지 않는다. 잠금은 풀린다', t => {
+  const home = home0();
+  set(home, 'acme/app', {nightMerge: '금지'});
+  const before = fs.readFileSync(policyPath(home), 'utf8');
+  const rename = failPolicyRename(t, home);
+  const records = [];
+  const record = e => { if (records.length) throw Object.assign(new Error(`못 씀 ${home}/kadan.sqlite`), {code: 'ERR_SQLITE_ERROR'}); records.push(e); };
+  const both = caught(() => set(home, 'acme/app', {nightMerge: '허용', record}));
+  const silent = caught(() => set(home, 'acme/app', {nightMerge: '허용'}));
+  rename.mock.restore();
+  assert.equal(records.length, 1);
+  for (const text of [both.message, autopilotRepoHttpMessage(both)]) {
+    assert.match(text, /적용되지 않았습니다/);
+    assert.match(text, /EACCES/);
+    assert.match(text, /적용되지 않았다는 기록도 실패해\(ERR_SQLITE_ERROR\) 원장에는 바뀐 것으로만 남아 있습니다/);
+  }
+  assert.ok(!autopilotRepoHttpMessage(both).includes(home));
+  assert.match(silent.message, /적용되지 않았습니다/);
+  assert.doesNotMatch(silent.message, /원장/);
+  assert.equal(fs.readFileSync(policyPath(home), 'utf8'), before);
+  assert.deepEqual(fs.readdirSync(home), [path.basename(policyPath(home))]);
+  assert.equal(set(home, 'acme/app', {nightMerge: '허용'}).nightMerge, '허용');
+});
+
+test('파일 바꾸기 실패: 대시보드 저장(POST)도 409로 적용 안 됨을 알리고 절대 경로가 없다(실제 EISDIR)', async t => {
+  const home = tmp('kadan-repo-post-rename-');
+  const handler = createCenterHandler(home);
+  const real = fs.renameSync;
+  // 저장 직전에 같은 이름의 폴더가 생긴 상황: 실제 rename이 실패한다.
+  const rename = t.mock.method(fs, 'renameSync', (from, to) => { if (to === policyPath(home)) fs.mkdirSync(to); return real(from, to); });
+  const r = await call(handler, fakeReq('POST', '/api/autopilot/repos', {body: form(handler, {repo: 'acme/app', deployBranch: 'main'})}));
+  rename.mock.restore();
+  assert.equal(r.status, 409);
+  assert.match(r.body, /파일 바꾸기에 실패해\(EISDIR\) 변경이 적용되지 않았습니다/);
+  assert.ok(!r.body.includes(home), r.body);
+  assert.deepEqual(policyEvents(home).map(e => e.applied), [undefined, false]);
 });

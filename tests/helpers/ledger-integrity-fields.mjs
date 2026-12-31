@@ -74,6 +74,7 @@ export function fieldFixtureRows() {
   add({kind: 'autopilot', phase: 'on', by: 'a'});
   add({kind: 'autopilot-note', by: 'a', note: 'x'});
   add({kind: 'autopilot-repo-policy', by: 'a', repo: 'r'});
+  add({kind: 'autopilot-repo-policy', by: 'a', repo: 'r', applied: false, failure: 'EACCES'}); // 파일 바꾸기만 실패한 뒤의 적용 안 됨 기록
   add({kind: 'autopilot-delivery', by: 'a', role: 'a'});
   add({kind: 'autopilot-summary', by: 'a'});
   add({kind: 'decision-proceed', by: 'a', role: 'a'});

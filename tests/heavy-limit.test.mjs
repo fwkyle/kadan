@@ -466,18 +466,26 @@ async function untilEnded(pid, ms = 15000) {
 
 // 실행 중 보호 시험이 쓰는 작은 실제 프로세스: 자식 하나와 그 자식이 띄운 손자 하나. 둘 다 스스로 끝나는 상한이 있어 남지 않는다.
 // 손자는 (SIGTERM을 무시하게 했다면 처리기를 건 뒤에) 자기 PID를 파일에 적는다. 시험은 그 파일이 생긴 뒤에만 문턱을 넘긴다.
+// PID 파일은 임시 파일에 다 쓴 뒤 이름을 바꿔 한 번에 나타나게 한다. 바로 쓰면 파일만 생기고 내용이 빈 틈에 시험이 0을 읽는다(CI 53043956677).
+const writePidCode = file => `{ const fs = require('fs'), tmp = ${JSON.stringify(`${file}.tmp`)};
+  fs.writeFileSync(tmp, String(process.pid)); fs.renameSync(tmp, ${JSON.stringify(file)}); }`;
 const leftovers = new Set();
+// 1보다 큰 정수일 때만 신호를 보낸다: kill(0)은 시험 자신의 프로세스 그룹 전체를, 음수는 다른 그룹을 끝낸다.
+function killLeftover(file) {
+  try {
+    const pid = Number(fs.readFileSync(file, 'utf8'));
+    if (Number.isInteger(pid) && pid > 1) process.kill(pid, 'SIGKILL');
+  } catch { /* 이미 없으면 그만 */ }
+}
 afterEach(() => {
-  for (const file of leftovers) {
-    try { process.kill(Number(fs.readFileSync(file, 'utf8')), 'SIGKILL'); } catch { /* 이미 없으면 그만 */ }
-  }
+  for (const file of leftovers) killLeftover(file);
   leftovers.clear();
 });
 function tree(home, {ignoreTerm = false} = {}) {
   const pidFile = path.join(home, 'grandchild.pid');
   leftovers.add(pidFile);
   const grand = `${ignoreTerm ? "process.on('SIGTERM', () => {});" : ''}
-    require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+    ${writePidCode(pidFile)}
     setTimeout(() => process.exit(0), 60000);`;
   const command = node(`
     require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(grand)}], {stdio: 'ignore'});
@@ -485,6 +493,48 @@ function tree(home, {ignoreTerm = false} = {}) {
   `);
   return {pidFile, command, grandPid: () => Number(fs.readFileSync(pidFile, 'utf8'))};
 }
+
+test('PID 파일: 쓰기가 늦어도 빈 파일이 보이지 않는다. 바로 쓰는 옛 방식은 같은 지연에서 0으로 읽힌다', async () => {
+  // 자식의 writeFileSync를 "빈 파일을 만들고, 시험이 허락할 때까지 기다렸다가, 내용을 쓴다"로 바꾼다. 시간이 아니라 파일로 순서를 맞춘다.
+  const slowWrite = (opened, go) => `{ const fs = require('fs'), write = fs.writeFileSync;
+    fs.writeFileSync = (file, data) => { write(file, ''); write(${JSON.stringify(opened)}, 'x');
+      const end = Date.now() + 90000; // 시험이 갑자기 끝나도 자식이 남지 않게 하는 상한
+      while (!fs.existsSync(${JSON.stringify(go)})) {
+        if (Date.now() > end) process.exit(97);
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+      }
+      write(file, data); }; }`;
+  const direct = file => `require('fs').writeFileSync(${JSON.stringify(file)}, String(process.pid));`;
+  for (const [label, code, visible] of [['바로 쓰기(옛 방식)', direct, true], ['한 번에 나타나기', writePidCode, false]]) {
+    const home = freshHome(), file = path.join(home, 'child.pid'), opened = path.join(home, 'opened'), go = path.join(home, 'go');
+    const child = spawn(process.execPath, ['-e', slowWrite(opened, go) + code(file)], {stdio: 'ignore'});
+    children.add(child);
+    const ended = new Promise(resolve => child.once('exit', exit => { children.delete(child); resolve(exit); }));
+    try {
+      await until(() => fs.existsSync(opened), 60000);
+      assert.equal(fs.existsSync(file), visible, label);
+      if (visible) assert.equal(Number(fs.readFileSync(file, 'utf8')), 0, label);
+    } finally { fs.writeFileSync(go, 'x'); }
+    assert.equal(await ended, 0, label);
+    assert.equal(Number(fs.readFileSync(file, 'utf8')), child.pid, label);
+    assert.equal(fs.existsSync(`${file}.tmp`), false, label);
+  }
+});
+
+test('뒷정리는 1보다 큰 정수 PID에만 SIGKILL을 보낸다: 빈 파일·0·1·음수·숫자 아님·없는 파일에는 process.kill을 부르지 않는다', t => {
+  const file = path.join(freshHome(), 'left.pid'), calls = [];
+  const kill = t.mock.method(process, 'kill', (...args) => { calls.push(args); return true; });
+  killLeftover(file); // 없는 파일
+  for (const text of ['', ' ', '0', '1', '-1', '-4242', '1.5', 'NaN', 'Infinity', '글자']) {
+    fs.writeFileSync(file, text);
+    killLeftover(file);
+    assert.deepEqual(calls, [], JSON.stringify(text));
+  }
+  for (const text of ['2', '4242']) { fs.writeFileSync(file, text); killLeftover(file); }
+  kill.mock.restore();
+  assert.deepEqual(calls, [[2, 'SIGKILL'], [4242, 'SIGKILL']]);
+});
+
 // 끝난 뒤 남은 것: 이 프로세스의 타이머 수와 신호·exit 처리기 수. runLimited 앞뒤로 같아야 한다.
 const residue = () => JSON.stringify({
   timers: process.getActiveResourcesInfo().filter(name => name === 'Timeout').length,
@@ -981,7 +1031,7 @@ test('명령이 정상으로 끝나면 같은 그룹에 손자가 남아 있어�
     const home = freshHome(), pidFile = path.join(home, 'grandchild.pid');
     const stop = path.join(home, 'stop'), heard = path.join(home, 'heard');
     leftovers.add(pidFile);
-    const grand = `const fs = require('fs'); fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+    const grand = `const fs = require('fs'); ${writePidCode(pidFile)}
       setInterval(() => { if (fs.existsSync(${JSON.stringify(stop)})) { fs.writeFileSync(${JSON.stringify(heard)}, 'x'); process.exit(0); } }, 10);
       setTimeout(() => process.exit(0), 20000);`;
     const command = node(`
@@ -1079,7 +1129,7 @@ test('SIGKILL 뒤에도 선두가 살아 있으면 그 종료를 기다리지 �
   });
   const command = node(`
     const fs = require('fs');
-    fs.writeFileSync(${JSON.stringify(ready)}, String(process.pid));
+    ${writePidCode(ready)}
     setInterval(() => { if (fs.existsSync(${JSON.stringify(stop)})) process.exit(0); }, 5);
     setTimeout(() => process.exit(97), 20000);
   `);
@@ -1124,7 +1174,7 @@ test('끝내 남은 선두를 붙들지 않는다: limit run을 부른 프로세
       throw Object.assign(new Error('권한 오류(모의)'), {code: 'EPERM'});
     };
     const ready = ${JSON.stringify(ready)}, stop = ${JSON.stringify(stop)};
-    const leader = "const fs = require('fs'); fs.writeFileSync(" + JSON.stringify(ready) + ", String(process.pid));"
+    const leader = "const fs = require('fs');" + ${JSON.stringify(writePidCode(ready))}
       + "setInterval(() => { if (fs.existsSync(" + JSON.stringify(stop) + ")) process.exit(0); }, 5); setTimeout(() => process.exit(97), 6000);";
     const sample = pct => ({known: true, segmentPct: pct, pagePct: 10, pressure: 1, swapUsedMb: 0, recoveryAllowed: true});
     const outcome = await runLimitedResult(${JSON.stringify(home)}, 'build', [process.execPath, '-e', leader], {env: {}, log: () => {}, stdio: 'ignore',
