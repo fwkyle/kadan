@@ -163,3 +163,74 @@ test('[153] 격리 실제 tmux: 사람 화면은 전에 붙었든 만드는 사�
     tmux('kill-session', '-t', `=${session}`);
   }
 });
+
+// ---- 이미 끝난 탭 건너뛰기(exec-b8e3db09 지적 1): 부르는 쪽이 멱등 키를 정해 준 때(kadan restore)만 ----
+// states: 로티가 아는 탭의 상태. make(key): 그 키로 이미 만든 탭 ID, 없으면 새 탭을 만든다. 화면은 끝까지 붙지 않는다.
+function skipRig({states, make, key = 'k-after-old', clients = ok()}) {
+  const keys = [], shows = [];
+  let made = 0;
+  const reply = result => ({status: 0, stdout: JSON.stringify({ok: true, result})});
+  const refuse = code => ({status: 3, stdout: JSON.stringify({ok: false, error: {code}})});
+  const r = rig({lists: [clients], spawnFn: (bin, args) => {
+    if (args[1] === 'show') {
+      const id = args[args.indexOf('--terminal') + 1], state = states[id];
+      shows.push(id);
+      return state ? reply({terminal: {state}}) : refuse(id === 'gone' ? 'ROTTIE_TERMINAL_NOT_FOUND' : 'ROTTIE_TERMINAL_QUERY_FAILED');
+    }
+    assert.equal(args[1], 'create', '끝난 탭을 닫거나 지우지 않는다');
+    keys.push(args[args.indexOf('--idempotency-key') + 1]);
+    const id = make(keys.at(-1), keys.length);
+    if (id === 'conflict') return refuse('ROTTIE_IDEMPOTENCY_CONFLICT');
+    return reply({terminal: {id: id ?? `made-${++made}`, pid: 9}, created: !id});
+  }});
+  if (key) r.deps.idempotencyKey = key;
+  return {...r, keys, shows, made: () => made};
+}
+
+test('끝난 탭 건너뛰기: 돌려받은 탭이 끝났거나 없다고 확인되면 그 탭 ID에서 정한 키로 새 탭을 하나만 만든다', () => {
+  for (const id of ['dead', 'gone']) {
+    const r = skipRig({states: {dead: 'exited'}, make: key => key === 'k-after-old' ? id : null});
+    assert.equal(r.open(), null, '새 탭도 화면이 없으면 실패다');
+    assert.deepEqual(r.keys, ['k-after-old', `kadan-kadan-r-1-after-${id}`]);
+    assert.deepEqual([r.shows, r.made()], [[id], 1], '새로 만든 탭의 상태는 묻지 않고 더 만들지 않는다');
+  }
+});
+
+test('끝난 탭 건너뛰기: 끝났다고 확인되지 않은 탭이면 새로 만들지 않는다', () => {
+  for (const state of ['running', 'created', 'unknown', 'closed', undefined]) {
+    const r = skipRig({states: {tab: state}, make: () => 'tab'});
+    assert.equal(r.open(), null, String(state));
+    assert.deepEqual([r.keys, r.shows], [['k-after-old'], ['tab']], String(state));
+  }
+});
+
+test('끝난 탭 건너뛰기: 같은 탭이 되풀이되면 멈추고, 끝난 탭이 이어져도 8개까지만 건너뛴다', () => {
+  const loop = skipRig({states: {a: 'exited', b: 'exited'}, make: (key, n) => n % 2 ? 'a' : 'b'});
+  assert.equal(loop.open(), null);
+  assert.deepEqual([loop.keys.length, loop.shows], [3, ['a', 'b']]);
+  const states = Object.fromEntries(Array.from({length: 30}, (_, i) => [`t${i + 1}`, 'exited']));
+  const chain = skipRig({states, make: (key, n) => `t${n}`});
+  assert.equal(chain.open(), null);
+  assert.deepEqual([chain.keys.length, chain.shows.length, chain.made()], [9, 8, 0]);
+  const conflict = skipRig({states: {dead: 'exited'}, make: (key, n) => n === 1 ? 'dead' : 'conflict'});
+  assert.equal(conflict.open(), null);
+  assert.match(conflict.warnings.join('\n'), /ROTTIE_IDEMPOTENCY_CONFLICT/);
+});
+
+test('끝난 탭 건너뛰기: 세션에 다른 탭의 연결이 있어도 끝난 탭은 건너뛰고, 살아 있는 탭은 그대로 쓴다', () => {
+  const clients = ok([link(11)]);
+  const r = skipRig({states: {dead: 'exited', live: 'running'}, make: key => key === 'k-after-old' ? 'dead' : 'live', clients});
+  assert.equal(r.open()?.rottieTerminalId, 'live');
+  assert.deepEqual([r.shows, r.made(), total(r.sleeps)], [['dead', 'live'], 0, 0], '끝난 탭의 화면은 기다리지 않는다');
+  const live = skipRig({states: {live: 'running'}, make: () => 'live', clients});
+  assert.equal(live.open()?.rottieTerminalId, 'live');
+  assert.deepEqual([live.keys.length, live.shows], [1, ['live']]);
+});
+
+test('끝난 탭 건너뛰기: 새로 만든 탭과 키를 정하지 않은 호출(attach·비서 탭)은 상태를 묻지 않는다', () => {
+  const fresh = skipRig({states: {}, make: () => null});
+  assert.equal(fresh.open(), null);
+  const noKey = skipRig({states: {tab: 'exited'}, make: () => 'tab', key: null});
+  assert.equal(noKey.open(), null);
+  for (const r of [fresh, noKey]) assert.deepEqual([r.shows, r.keys.length], [[], 1]);
+});

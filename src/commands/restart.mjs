@@ -61,6 +61,7 @@ export const conversationLookup = () => ({
 export function restartDeps(home, { env = process.env, windowDeps = {} } = {}) {
   const choice = requireWindowChoice(env);
   return {
+    env, // AI 역할이 불렀는지(KADAN_ROLE) 보는 근거다: restart 비서의 agy 로그인 확인
     read: () => readLedger(home),
     record: entry => appendLedger(entry, home),
     pendingCards: (entries, who) => pendingCardsFor(taskIdentity(new CardStore(home).listSummaries()).project(entries), who),

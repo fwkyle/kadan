@@ -8,6 +8,7 @@ import path from 'node:path';
 import {checkpointSecretary, resumeSecretary, inspectSecretaryCheckpoint, startDigest, savedSecretaryLaunch,
   resumedSecretaryStart, advanceSecretaryCheckpoint, liveSecretaryConversation} from '../src/secretary-resume.mjs';
 import {restartRole} from '../src/restart.mjs';
+import {restartDeps as commandRestartDeps} from '../src/commands/restart.mjs';
 import {commandWords} from '../src/ai-identity.mjs';
 import {writeClaudeSettings, claudeSettingsPath} from '../src/stop-hook-settings.mjs';
 import {DEFAULT_FAMILIES} from '../src/runner-settings.mjs';
@@ -87,7 +88,9 @@ function fixture(cmd, {conversation = ID} = {}) {
     startNew: () => calls.push('new')};
   // restartRole이 쓰는 의존성: 조회 묶음이 deps 자체다(commands/restart.mjs restartDeps와 같은 꼴).
   const restartDeps = {...lookup, read: deps.read, record: deps.record, readSettings: deps.readSettings, pendingCards: () => [],
-    closeWindow: () => ({}), openWindow: () => ({method: 'manual'}), beforeStop: () => {}};
+    closeWindow: () => ({}), openWindow: () => ({method: 'manual'}), beforeStop: () => {},
+    // 기본은 사람이 친 restart(KADAN_ROLE 없음)다. 실제 agy 로그를 읽지 않게 로그인 조회는 늘 가짜다.
+    env: {}, loginState: () => assert.fail('사람이 친 restart는 agy 로그인을 보지 않는다')};
   // 로티 탭 복원(restoreRecovery)의 가짜 의존성: 가짜 로티가 탭 ID 'new'를 돌려준다. 실제 대화 대조는 시험이 값을 정한다.
   const recoveryDeps = {home, read: deps.read, record: deps.record, entries, livePane: () => pane, create: floor.create,
     secretaryConversation: () => conversation, warn: () => {},
@@ -749,4 +752,116 @@ test('실행 모델 설정이나 그 실행기 칸이 없으면 띄우기 전에
     f.setPane({pid: '20', dead: false, created: '100'});
     assert.throws(() => checkpointSecretary(f.deps), /아직 저장되지 않았다/);
   }
+});
+
+// ---- KDN-TODO-501: 로티 탭 복원도 새 비서를 띄우기 전에 보류 표시와 agy 로그인을 본다 ----
+const agyFromRottie = `agy --conversation ${ID} --dangerously-skip-permissions --model gemini-test-high`;
+const claudeFromRottie = `claude --resume ${ID} --dangerously-skip-permissions --model claude-test --effort low`;
+const reviveFile = home => path.join(home, 'revive-state.json');
+const HELD = JSON.stringify({targets: {비서: {state: 'held', at: '2030-01-01T00:00:00.000Z', by: 'autostart', reason: 'agy-login-logged-out'}}});
+const claims = home => fs.readdirSync(path.join(home, 'recovery')).filter(name => name.endsWith('.json'));
+const launches = f => f.calls.filter(call => typeof call === 'object');
+function rottieRestore(cmd, command) {
+  const f = fixture(cmd);
+  const context = inspectRecovery({terminal: 'old'}, f.recoveryDeps);
+  f.setPane(null);
+  f.restore = extra => restoreRecovery({context: JSON.stringify(context), command, 'rottie-bin': '/fixture/rottie'},
+    {...f.recoveryDeps, ...extra});
+  return f;
+}
+
+test('로티 탭 복원: agy 비서는 로그인됨일 때만 새로 띄우고, 거절은 아무 기록도 남기지 않아 로그인 뒤 같은 요청이 된다', () => {
+  const f = rottieRestore(AGY, agyFromRottie);
+  for (const login of [{state: 'logged-out', atMs: 1}, {state: 'unknown', why: 'no-recent-evidence'}]) {
+    assert.throws(() => f.restore({loginState: () => login}), /agy 비서를 자동으로 다시 띄우지 않았습니다.*kadan up/, login.state);
+  }
+  assert.deepEqual(f.calls, [], '세션도 탭도 만들지 않는다');
+  assert.equal(f.entries.length, 1);
+  assert.deepEqual(claims(f.home), [], '요청 기록을 쓰지 않는다');
+  assert.equal(fs.existsSync(reviveFile(f.home)), false, '보류 표시를 새로 쓰지 않는다');
+  f.restore({loginState: () => ({state: 'logged-in', atMs: 1})});
+  assert.equal(launches(f).length, 1);
+});
+
+test('로티 탭 복원: 비서가 보류(held) 상태면 실행기와 상관없이 띄우지 않고, 상태 파일이 깨졌으면 agy 비서만 막는다', () => {
+  const loggedIn = {loginState: () => ({state: 'logged-in', atMs: 1})};
+  for (const [cmd, command] of [[AGY, agyFromRottie], [CLAUDE, claudeFromRottie]]) {
+    const f = rottieRestore(cmd, command);
+    fs.writeFileSync(reviveFile(f.home), HELD);
+    assert.throws(() => f.restore(loggedIn), /보류.*kadan up/, cmd);
+    assert.deepEqual([f.calls, f.entries.length, claims(f.home)], [[], 1, []]);
+    assert.equal(fs.readFileSync(reviveFile(f.home), 'utf8'), HELD);
+  }
+  const agy = rottieRestore(AGY, agyFromRottie);
+  fs.writeFileSync(reviveFile(agy.home), '{깨짐');
+  assert.throws(() => agy.restore(loggedIn), /revive-state\.json.*kadan up/);
+  assert.deepEqual(agy.calls, []);
+  assert.equal(fs.readFileSync(reviveFile(agy.home), 'utf8'), '{깨짐', '깨진 파일을 옮기거나 고치지 않는다');
+  const claude = rottieRestore(CLAUDE, claudeFromRottie);
+  fs.writeFileSync(reviveFile(claude.home), '{깨짐');
+  claude.restore({loginState: () => assert.fail('claude 비서는 agy 로그인을 보지 않는다')});
+  assert.equal(launches(claude).length, 1);
+});
+
+test('로티 탭 복원: 살아 있는 agy 비서에 탭만 잇는 길과 비서가 아닌 agy 역할은 로그인을 보지 않는다', () => {
+  const never = {loginState: () => assert.fail('로그인을 보지 않는다')};
+  const f = fixture(AGY);
+  checkpointSecretary(f.deps);
+  const context = inspectRecovery({terminal: 'old'}, f.recoveryDeps);
+  f.setPane(null);
+  assert.equal(resumeSecretary(f.deps), 'restored');
+  fs.writeFileSync(reviveFile(f.home), HELD);
+  restoreRecovery({context: JSON.stringify(context), command: agyFromRottie, 'rottie-bin': '/fixture/rottie'}, {...f.recoveryDeps, ...never});
+  assert.equal(launches(f).length, 1, '비서를 하나 더 띄우지 않는다');
+  const worker = fixture(AGY);
+  Object.assign(worker.entries[0], {role: '작업자', session: 'kadan-작업자', roleProfile: 'worker'});
+  const workerContext = inspectRecovery({terminal: 'old'}, worker.recoveryDeps);
+  worker.setPane(null);
+  fs.writeFileSync(reviveFile(worker.home), HELD);
+  restoreRecovery({context: JSON.stringify(workerContext), command: agyFromRottie, 'rottie-bin': '/fixture/rottie'},
+    {...worker.recoveryDeps, ...never});
+  assert.equal(launches(worker).length, 1);
+});
+
+// ---- KDN-TODO-502: AI 역할이 친 restart 비서는 끄기 전에 agy 로그인을 본다 ----
+const restartAs = (f, env, extra = {}, flags = {}) => restartRole({home: f.home, role: '비서', session: 'kadan-비서', flags, floor: f.floor,
+  settings: null, deps: {...f.restartDeps, env, ...extra}});
+const AI_CALLER = {KADAN_ROLE: 'kadan-시험감독'};
+
+test('AI 역할이 친 restart 비서: agy 로그인이 확인되지 않으면 끄지 않고 그대로 둔다(--force도 같다)', () => {
+  for (const login of [{state: 'logged-out', atMs: 1}, {state: 'unknown', why: 'evidence-too-old'}]) {
+    for (const flags of [{}, {force: true}]) {
+      const f = fixture(AGY);
+      // 살아 있는 비서에 kadan start를 다시 친 기록에는 명령이 없다. 띄운 기록의 실행기로 본다.
+      f.entries.push({...f.entries[0], cmd: undefined, t: 'later'});
+      assert.throws(() => restartAs(f, AI_CALLER, {loginState: () => login}, flags),
+        /agy 로그인.*지금 비서는 끄지 않고 그대로.*사람이.*kadan restart 비서/, JSON.stringify([login, flags]));
+      assert.deepEqual(f.calls, [], '끄지 않는다');
+      assert.equal(f.entries.length, 2);
+      assert.equal(fs.existsSync(checkpointFile(f.home)), false);
+    }
+  }
+});
+
+test('AI 역할이 친 restart 비서: 로그인됨이면 다시 띄우고, claude 비서는 로그인을 보지 않는다', () => {
+  const f = fixture(AGY);
+  restartAs(f, AI_CALLER, {loginState: () => ({state: 'logged-in', atMs: 1})});
+  assert.equal(f.calls[0], 'stop');
+  assert.equal(launches(f).length, 1);
+  const claude = fixture(CLAUDE);
+  restartAs(claude, AI_CALLER);
+  assert.equal(launches(claude).length, 1);
+});
+
+test('사람이 친 restart 비서(KADAN_ROLE 없음·빈 값·공백, 대시보드 버튼 포함)는 agy 로그인을 보지 않고 다시 띄운다', () => {
+  for (const env of [{}, {KADAN_ROLE: ''}, {KADAN_ROLE: '  '}]) {
+    const f = fixture(AGY);
+    restartAs(f, env);
+    assert.equal(launches(f).length, 1, JSON.stringify(env));
+  }
+});
+
+test('kadan restart 명령은 부른 쪽 환경을 넘긴다(AI 역할인지 가르는 근거)', () => {
+  const env = {KADAN_WINDOW: 'none', ...AI_CALLER};
+  assert.equal(commandRestartDeps(process.env.KADAN_HOME, {env}).env, env);
 });

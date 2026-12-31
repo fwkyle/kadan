@@ -25,6 +25,7 @@ import {sessionOwner, assertSessionOwner} from './session-ownership.mjs';
 import {hasBackgroundMarker} from './watch-status-line.mjs';
 import {dedupeResumeCommand} from './codex-option-merge.mjs';
 import {isInPaneTree, readProcessTable} from './pane-tree.mjs';
+import {secretaryAutoRestoreGuard} from './agy-login.mjs';
 import {assignedPreset} from './watch-limit-fallback.mjs';
 import {WorkStore} from './work-store.mjs';
 import {CardStore} from './card-store.mjs';
@@ -369,12 +370,28 @@ function settingsSwap({settings, harness, model, launch, kept}) {
     previousModel: launch.model !== model ? model : null, previousEffort: effortChanged ? previous.effort : null};
 }
 
+// AI 역할이 친 restart 비서: agy는 로그아웃 상태에서 뜨면 브라우저 로그인 창에서 멈추는데 화면을 볼 사람이 없을 수 있다. 끄기 전에
+// `kadan up --auto`와 같은 로그인 확인을 하고, 통과하지 못하면 지금 비서를 끄지 않는다. 사람이 친 것(KADAN_ROLE 없음·빈 값, 대시보드
+// 버튼 포함)은 확인 없이 지나간다. --force는 화면 상태 확인만 건너뛰는 옵션이라 이 확인은 그대로 한다.
+function assertSecretaryLogin({session, entries, deps}) {
+  if (!String((deps.env ?? process.env).KADAN_ROLE ?? '').trim()) return;
+  // 살아 있는 비서에 kadan start를 다시 친 기록에는 명령이 없어, 이 세대를 띄운 기록의 명령으로 실행기를 읽는다.
+  const command = launchStart(entries.filter(e => e.session === session))?.cmd;
+  const harness = launchIdentityOf(command).harness ?? null;
+  const guard = deps.beforeLaunch ?? (input => secretaryAutoRestoreGuard(input, {loginState: deps.loginState}));
+  const verdict = guard({harness, command});
+  if (verdict?.ok !== false) return;
+  fail(`agy 로그인 상태를 확인하지 못해 비서를 다시 띄우지 않았습니다(${verdict.why ?? verdict.reason}). 지금 비서는 끄지 않고 그대로 뒀습니다. `
+    + 'agy 로그인을 확인한 뒤 사람이 카단 역할 창 밖의 터미널에서: kadan restart 비서');
+}
+
 // 비서는 일반 찾기를 쓰지 않는다 — kadan up과 같은 체크포인트(secretary-resume.json) 경로로 같은 start 사건을 만든다.
 function restartSecretary({home, role, session, floor, force, reason, expectPid, deps, requireSettings = false}) {
   // 확인·체크포인트·끄기는 잠금 안에서, 다시 열기는 resumeSecretary의 잠금 안에서 한다(둘 사이에 kadan up이 끼어들어도 한 번만 열린다).
   const {pending, previous, pinned} = withRecoveryLock(home, session, () => {
     const entries = deps.read();
     const start = ensureReady({role, session, floor, entries, deps, expectPid});
+    assertSecretaryLogin({session, entries, deps});
     const generation = restartGeneration(entries, role);
     const open = guardRunning({role, entries, deps});
     // codex 비서는 rollout 대화 파일, 그 밖의 등록 실행기(claude·agy 등)는 실행기 표의 대화 찾기로 복원 정보를 만든다(deps가 조회 묶음이다).

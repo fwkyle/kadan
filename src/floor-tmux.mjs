@@ -413,6 +413,9 @@ function rottieTabClient(tabPid, readPids = descendantPids) {
   };
 }
 
+// 끝난 탭을 이어서 건너뛰는 상한. 탭마다 로티를 두 번 부르므로 끝없이 따라가지 않는다.
+const MAX_ENDED_TABS = 8;
+
 export function openWindow(session, platform = process.platform, deps = {}) {
   const choice = deps.choice;
   const warn = deps.warn ?? console.error; // 자동 주기 호출은 조용히(같은 실패 줄이 매 주기 쌓이지 않게)
@@ -449,6 +452,22 @@ export function openWindow(session, platform = process.platform, deps = {}) {
     if (!result.ok) {
       warn(`창 rottie 실패: ${result.code}`);
       return null;
+    }
+    // 부르는 쪽이 키를 정해 줬을 때(kadan restore)만: 그 키로 앞서 만든 탭이 이미 끝났으면 로티가 끝난 탭을 계속 돌려줘 영영 못 연다.
+    // 끝났거나 없다고 확인된 탭만 건너뛰고, 다음 키는 그 탭 ID에서 정한다(다시 쳐도 같은 길을 따라간다). 모르면 늦게 붙을 수 있어 만들지 않는다.
+    // 새로 만든 탭(created가 false가 아님)에서는 멈추므로 한 번에 새 탭은 하나뿐이다. 끝난 탭은 지우지 않는다: 지우면 그 키가 충돌로 막힌다.
+    // 화면을 기다리기 전에 묻는다: 화면 확인은 세션에 붙은 연결만 봐서, 끝난 탭이 뒤에 만든 탭의 연결을 자기 것으로 센다.
+    // 키가 없는 호출(attach·매분 도는 비서 탭 연결)은 그대로다. 안 붙는 탭이 주기마다 하나씩 쌓이지 않게 한다.
+    const ended = new Set();
+    while (deps.idempotencyKey && result.created === false && ended.size < MAX_ENDED_TABS && !ended.has(result.id)) {
+      const shown = showRottieWindow({ bin: deps.rottieBin ?? process.env.KADAN_ROTTIE_BIN, terminalId: result.id, spawnFn });
+      if (shown.ok ? shown.state !== "exited" : shown.code !== "ROTTIE_TERMINAL_NOT_FOUND") break;
+      ended.add(result.id);
+      result = create(`kadan-${session}-${deps.panePid ?? "unknown"}-after-${String(result.id).slice(0, 36)}`);
+      if (!result.ok) {
+        warn(`창 rottie 실패: ${result.code}`);
+        return null;
+      }
     }
     const client = tabClient(result.created === false, rottieTabClient(result.pid, deps.tabPids));
     if (client === "missing") {

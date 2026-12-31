@@ -424,3 +424,63 @@ test('restart 비서 --model-from-settings: 모델 목록을 읽지 못해 값�
   assert.equal(f.stops(), 0);
   assert.equal(f.launched.length, 0);
 });
+
+// KDN-TODO-161: 체크포인트가 없는 codex 비서는 로티가 준 명령이 바탕이다. 그 명령의 강도가 원본과 다르면 claude처럼 거른다.
+const rottieCodex = (...options) => ["'codex' 'resume' 'exact-conversation' '--model' 'gpt-6-luna'", ...options].join(' ');
+
+test('로티 탭 복원(체크포인트 없는 codex 비서): 강도가 원본과 다른 명령은 띄우지 않는다', () => {
+  for (const option of ["'-c' 'model_reasoning_effort=low'", "'-c' 'model_reasoning_effort=\"low\"'",
+    "'--config' 'model_reasoning_effort=low'", "'--config=model_reasoning_effort=low'"]) {
+    const f = fixture();
+    assert.throws(() => f.run.rottie({checkpoint: false, command: rottieCodex(option)}), /추론 강도가 원본 역할과 다릅니다/, option);
+    assert.deepEqual(f.launched, [], option);
+    assert.equal(f.entries.length, 1);
+  }
+});
+
+test('로티 탭 복원(체크포인트 없는 codex 비서): 강도가 같거나 읽을 수 없으면 지금처럼 연다', () => {
+  for (const [label, option] of [['같은 값', "'-c' 'model_reasoning_effort=high'"], ['같은 값(따옴표)', "'--config' 'model_reasoning_effort=\"high\"'"],
+    ['강도 없음(로티가 평소 주는 꼴)', ''], ['허용 값이 아님', "'-c' 'model_reasoning_effort=weird'"],
+    ['두 번 적힘', "'-c' 'model_reasoning_effort=low' '-c' 'model_reasoning_effort=high'"],
+    ['-- 뒤는 프롬프트', "'--' '-c' 'model_reasoning_effort=low'"]]) {
+    const f = fixture();
+    f.run.rottie({checkpoint: false, command: rottieCodex(option)});
+    assert.equal(f.launched.length, 1, label);
+  }
+  // 로티가 강도를 빼고 주면 원본 값을 이어서 연다(recovery-launch).
+  const carried = fixture();
+  carried.run.rottie({checkpoint: false, command: rottieCodex()});
+  assertChoice(carried.launched[0].replace(' --no-alt-screen', ''), {model: 'gpt-6-luna', effort: 'high'});
+  // 원본에 강도가 없거나 읽을 수 없으면 대조할 것이 없다.
+  for (const startCmd of ['codex --model gpt-6-luna', 'codex --model gpt-6-luna -c model_reasoning_effort=weird']) {
+    const f = fixture({startCmd});
+    f.run.rottie({checkpoint: false, command: rottieCodex("'-c' 'model_reasoning_effort=low'")});
+    assert.equal(f.launched.length, 1, startCmd);
+  }
+});
+
+test('로티 탭 복원(체크포인트 없는 codex 비서): 원본 대조는 설정값을 입히기 전 명령으로 한다', () => {
+  const ok = fixture({slot: SOL});
+  ok.run.rottie({checkpoint: false, command: rottieCodex("'-c' 'model_reasoning_effort=high'")});
+  assertChoice(ok.launched[0], {model: 'gpt-6-sol', effort: 'medium'});
+  const changed = fixture({slot: SOL});
+  assert.throws(() => changed.run.rottie({checkpoint: false, command: rottieCodex("'-c' 'model_reasoning_effort=low'")}),
+    /추론 강도가 원본 역할과 다릅니다/);
+  assert.deepEqual(changed.launched, []);
+});
+
+test('조회 응답에는 codex 강도를 싣지 않는다: 로티는 claude가 아닌 역할의 effort 칸을 거절한다', () => {
+  const f = fixture();
+  const context = inspectRecovery({terminal: 'tab-1'}, f.recoveryDeps);
+  assert.equal(context.model, 'gpt-6-luna');
+  assert.equal('effort' in context, false);
+});
+
+test('로티 탭 복원: 비서 자리 강도가 codex 모델 목록에만 있는 새 값이어도 설정값대로 연다', () => {
+  const codex = {...CODEX_LISTED, models: [{model: 'gpt-6-sol', efforts: ['ultra']}]};
+  for (const checkpoint of [true, false]) {
+    const f = fixture({slot: {...SOL, effort: 'ultra'}, codex});
+    f.run.rottie(checkpoint ? {} : {checkpoint, command: rottieCodex()});
+    assertChoice(f.launched[0], {model: 'gpt-6-sol', effort: 'ultra'});
+  }
+});

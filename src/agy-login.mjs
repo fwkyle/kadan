@@ -107,13 +107,14 @@ const WHY = {
 
 // `kadan up --auto`의 비서 복원 가드(secretary-resume.mjs resumeSecretary의 beforeLaunch). agy 비서만 본다.
 // 로그인됨이 아니면 띄우지 않게 하고, kyle에게 보낼 한 줄을 돌려준다. 다른 실행기는 그대로 통과한다.
+// 로티 탭 복원(recovery.mjs)과 AI 역할이 친 restart 비서(restart.mjs)도 같은 판정을 쓴다. why는 자기 문장을 만드는 쪽이 쓰는 이유 글이다.
 export function secretaryAutoRestoreGuard({harness}, {loginState = agyLoginState} = {}) {
   if (harness !== 'agy') return {ok: true};
   let login;
   try { login = loginState(); } catch { login = {state: 'unknown', why: 'log-unreadable'}; }
   if (login.state === 'logged-in') return {ok: true};
   const why = login.state === 'logged-out' ? 'logged-out' : login.why;
-  return {ok: false, reason: `agy-login-${why}`,
+  return {ok: false, reason: `agy-login-${why}`, why: WHY[why] ?? why,
     message: `agy 비서를 자동으로 다시 띄우지 않았습니다: agy 로그인 상태를 확인하지 못했습니다(${WHY[why] ?? why}). `
       + 'agy 로그인을 확인한 뒤 kadan up.'};
 }
