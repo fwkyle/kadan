@@ -161,12 +161,16 @@ export class AutomaticReview {
    checkFamilies({worker:{model:startedModel(worker)},reviewer:{model:startedModel(reviewer)}},readSettings(this.home)?.families);
    if(old){
     if(workStamp(w)!==old.workStamp||JSON.stringify(w.executions)!==JSON.stringify(old.links))throw new Error('업무 범위 또는 실행 연결 변경');
-    if(gate&&['worker','reviewer'].some(kind=>JSON.stringify(identities[kind])!==JSON.stringify(old.identities[kind])))throw new Error('2라운드 관문은 같은 작업자·검수자 세션으로만 잇습니다. 세션이 바뀌었으면 수동 발령으로 이어 가세요');
+    const moved=kind=>JSON.stringify(identities[kind])!==JSON.stringify(old.identities[kind]);
+    if(gate&&(moved('worker')||moved('reviewer')))
+     throw new Error('2라운드 관문은 같은 작업자·검수자 세션으로만 잇습니다. 세션이 바뀌었으면 수동 발령으로 이어 가세요');
     const history=gate?[]:readStream(this.home,this.stream(key));
     for(const past of history)for(const kind of ['worker','reviewer'])for(const previous of ['worker','reviewer']){
      if(identities[kind].start===past.identities[previous].start||identities[kind].pid===past.identities[previous].pid)throw new Error('다음 블록은 이전 두 세션을 모두 교대해야 합니다. 과거 블록 세션도 재사용하지 않습니다');
     }
-    if(implementation!==old.references.implementation.key||review!==old.references.review.key||deadline!==undefined&&deadline!==old.deadline)throw new Error(`${gate?'2라운드 관문':'다음 블록'}에서 원본·시한을 변경할 수 없습니다`);
+    if(implementation!==old.references.implementation.key||review!==old.references.review.key
+     ||deadline!==undefined&&deadline!==old.deadline)
+     throw new Error(`${gate?'2라운드 관문':'다음 블록'}에서 원본·시한을 변경할 수 없습니다`);
    }
    const references={implementation:this.reference(implementation),review:this.reference(review)};
    if(old&&JSON.stringify(references)!==JSON.stringify(old.references))throw new Error('원본 범위 변경');
@@ -310,7 +314,8 @@ export class AutomaticReview {
      if(s.phase==='review'){
       if(report.outcome==='pass')return this.reserveNotice(this.stop(s,'품질 PASS 보고: 감독의 최종 판단 대기','pass'));
       if(s.round>=18)return this.reserveNotice(this.stop(s,'업무 전체 18라운드 상한','limit'));
-      if(s.round===2)return this.reserveNotice(this.stop(s,'2라운드 검수도 수정 필요: 3라운드 전에 범위 잠금·경고선을 확인하세요. 이어 가려면 같은 두 세션으로 auto-configure(--next-block 없이) 뒤 auto-run','gate'));
+      if(s.round===2)return this.reserveNotice(this.stop(s,'2라운드 검수도 수정 필요: 3라운드 전에 범위 잠금·경고선을 확인하세요. '
+       +'이어 가려면 같은 두 세션으로 auto-configure(--next-block 없이) 뒤 auto-run','gate'));
       if(s.round%3===0)return this.reserveNotice(this.stop(s,'3번째 검수도 수정 필요: 새 두 세션으로 다음 블록 판단','boundary'));
       s=this.save(s,{phase:'fix',round:s.round+1,status:'ready'});
      }else s=this.save(s,{phase:'review',status:'ready'});

@@ -197,9 +197,10 @@ test('2라운드 검수가 수정 필요면 관문에서 멈춰 감독에게 한
  new AutomaticReview(f.context).step(f.key);
  assert.equal(superSent(f).length,1);
  for(const part of ['/ gate /','범위 잠금','경고선','auto-configure','auto-run'])assert.ok(superSent(f)[0].message.includes(part),part);
- // 감독이 판단을 업무에 적어 revision이 올라도 이어 갈 수 있다.
- const w=f.works.get(f.key),review=s.report;
- f.works.change(f.key,'update',{progress:'3라운드 범위: 크래시·직전 수정 회귀만'},{revision:w.revision,by:'test-super',note:'범위 잠금'});
+ // 문서의 순서대로: 감독이 업무에 범위를 적으면(revision이 오른다) 새 작업자가 읽는 work show에 보이고, 그 뒤 이어 갈 수 있다.
+ const review=s.report,command=(args,flags={})=>workCommand([...args,f.key],flags,{home:f.home,by:'test-super'});
+ command(['update'],{revision:f.works.get(f.key).revision,note:'2라운드 관문 확인',progress:'3라운드 범위: 크래시·직전 수정 회귀만'});
+ assert.equal(command(['show']).progress,'3라운드 범위: 크래시·직전 수정 회귀만');
  s=f.configure();
  assert.deepEqual([s.status,s.phase,s.round,s.block,s.current,s.notification],['ready','fix',3,1,null,null]);
  assert.equal(s.previous.sha256,review.sha256,'2라운드 검수 결과를 직전 결과로 넘긴다');
