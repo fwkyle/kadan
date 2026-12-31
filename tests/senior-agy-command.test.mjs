@@ -189,10 +189,13 @@ test('옵션 모양의 agy 모델 값(--print·-p·--model=x·공백 든 값)은
     assert.equal(fs.existsSync(f.workdir), false, `${model}: agy 작업 폴더도 만들지 않는다`);
     assert.deepEqual(fs.readdirSync(f.log), [], `${model}: codex·agy 어느 쪽도 뜨지 않았다`);
   }
-  // 저장 쪽: 실행기 모델 목록에는 이름 규칙 안의 값(`--print`)이 들어갈 수 있어도 시니어로는 등록되지 않는다.
+  // 저장 쪽: 실행기 모델 목록에도 새로 들어가지 않고(KDN-TODO-470), 예전에 목록에 저장된 값이어도 시니어로는 등록되지 않는다.
   const s = fixture(t);
   for (const model of ['--print', '-p']) {
-    setRunnerModel(s.home, {runner: 'agy', model, efforts: '', ...meta(s.home)});
+    assert.throws(() => setRunnerModel(s.home, {runner: 'agy', model, efforts: '', ...meta(s.home)}), /로 시작할 수 없다/);
+    const file = path.join(s.home, 'runner-settings.json'), raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    raw.runners.agy.models.push({model, efforts: []});
+    fs.writeFileSync(file, JSON.stringify(raw));
     assert.throws(() => setSeniors(s.home, {items: [{runner: 'agy', model}], ...meta(s.home)}), error => error.reason === 'senior-model-shape' || /senior-model-shape/.test(error.message));
     assert.throws(() => setSeniors(s.home, {items: [ASTRA, {runner: 'agy', model}], ...meta(s.home)}), /senior-model-shape/);
   }

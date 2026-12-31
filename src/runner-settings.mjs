@@ -6,8 +6,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {randomUUID} from 'node:crypto';
-import {acquireDirLock} from './dir-lock.mjs';
+import {shellArg} from './adopt-permissions.mjs';
+import {LOCK_WAIT_MS, acquireOwnedDirLock, ownedLockState, systemBootTime} from './dir-lock.mjs';
+import {processStartToken} from './heavy-limit.mjs';
+import {TRASH_RECOVERY_HINT, moveToTrash, resolveTrash} from './trash-dir.mjs';
 import {assertCompareShape, assertCompareUnchanged, assertComparePresetMutable} from './compare-policy.mjs';
 import {withInlineScreen} from './inline-screen.mjs';
 import {withStopHook} from './stop-hook-settings.mjs';
@@ -210,6 +212,21 @@ export function assertSeniorShape(list) {
 // 값이 옵션 모양이면(`--print`·`-p` 등) agy가 그것을 옵션으로 읽어 헤드리스로 돌 수 있다(2026-11-18 검수 exec-89326673).
 // 그래서 그 값은 이름 규칙(NAME_PATTERN) 안이면서 `-`로 시작하지 않아야 한다. 저장·호출 직전·실행 인자 조립이 같은 검사를 쓴다.
 export const isArgvSafeModel = value => typeof value === 'string' && NAME_PATTERN.test(value) && !value.startsWith('-');
+// 저장할 때 모든 역할·대체 후보·실행기 모델 목록이 같이 쓰는 이름 검사(KDN-TODO-470). 이미 저장된 설정을 읽을 때는 부르지 않는다.
+function assertModelName(model) {
+  if (typeof model !== 'string' || !VALUE.test(model))
+    throw new Error(`모델 이름에는 영문·숫자·./-[]만 쓴다: ${JSON.stringify(model)}`);
+  if (!isArgvSafeModel(model))
+    throw new Error(`모델 이름은 \`-\`로 시작할 수 없다(실행 명령에서 옵션으로 읽힌다): ${JSON.stringify(model)}`);
+}
+// 목록에서 빼기만 하는 저장인가: 지금 목록보다 짧고, 남은 항목이 모두 지금 목록에 같은 순서로 있다.
+// 그때는 남는 옛 이름을 다시 따지지 않는다. 따지면 옛 이름이 둘 이상일 때 하나씩 뺄 수 없다.
+function onlyRemoves(before, list) {
+  const key = item => JSON.stringify([item?.runner, item?.model, item?.effort || null]);
+  let kept = 0;
+  for (const item of [].concat(before)) if (kept < list.length && key(item) === key(list[kept])) kept++;
+  return list.length < before.length && kept === list.length;
+}
 export function assertSeniorModel({runner, model}) {
   if (runner === SENIOR_SCRIPT_RUNNER || isArgvSafeModel(model)) return;
   const message = `시니어 ${runner} 모델 값을 쓸 수 없다(senior-model-shape): ${JSON.stringify(model)} — 영문·숫자·./-[]만 쓰고 \`-\`로 시작할 수 없다(실행 인자에서 옵션으로 읽힌다)`;
@@ -239,7 +256,8 @@ const takesEffort = (settings, role, runner, key = role === 'explain' ? 'exec' :
 export const lacksEffort = (settings, role, {runner, effort}, key) =>
   takesEffort(settings, role, runner, key) && !String(effort ?? '').trim();
 
-export function checkChoice(settings, role, {runner, model, effort}, options, {checkBlocked = true} = {}) {
+export function checkChoice(settings, role, {runner, model, effort}, options,
+  {checkBlocked = true, checkName = true} = {}) {
   if (![runner, model].every(v => typeof v === 'string' && VALUE.test(v)) || (effort != null && !VALUE.test(effort)))
     throw new Error('실행기·모델·강도에는 영문·숫자·./-[]만 쓴다');
   const choices = runnerChoices(settings, runner, options);
@@ -248,6 +266,7 @@ export function checkChoice(settings, role, {runner, model, effort}, options, {c
   else if (role === SECRETARY_ROLE && secretaryRunnerProblem(settings, runner))
     throw new Error(`비서 자리는 같은 대화로 다시 열 수 있는 실행기만 고를 수 있다: ${runner} — ${secretaryRunnerProblem(settings, runner)}`
       + `(지금 고를 수 있는 실행기: ${secretaryRunners(settings).join(', ') || '없음'})`);
+  if (checkName) assertModelName(model);
   if (!choices.has(model)) throw new Error(`${runner}에서 고를 수 없는 모델: ${model}`);
   const efforts = choices.get(model);
   // 설명 AI는 대화형 spawn 틀이 아니라 한 번 호출(exec) 틀로 부른다. 틀이 없으면 이 실행기는 고를 수 없다.
@@ -413,17 +432,53 @@ function write(home, value) {
   fs.renameSync(tmp, file);
 }
 
-export function lockedSettings(home, apply) {
+// 설정 잠금을 못 얻었을 때의 글. 산 주인이면 누구인지, 아니면 치우는 법(휴지통으로 옮기기)을 알린다.
+// blocked: 되찾다가 휴지통에 못 옮긴 이유.
+function lockRefusal(home, lock, identity, blocked) {
+  const busy = '실행 모델 설정 저장 중: 잠시 뒤 상태를 다시 확인';
+  if (!fs.existsSync(lock)) return busy;
+  const {state, pid} = ownedLockState(lock, identity);
+  if (blocked && ['ended', 'past-boot'].includes(state))
+    return `${busy} — 끝난 프로세스가 남긴 잠금을 휴지통으로 옮기지 못했다(${blocked}): ${lock}`
+      + ` — 휴지통 설정: ${TRASH_RECOVERY_HINT}`;
+  let fix;
+  try {
+    const {dir} = resolveTrash(home), stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const target = path.join(dir, `runner-settings-lock-${stamp}`);
+    fix = `mkdir -p ${shellArg(dir)} && mv -n ${shellArg(lock)} ${shellArg(target)}`;
+  } catch (error) { fix = `휴지통 설정부터 고친다(${error.message}): ${TRASH_RECOVERY_HINT}`; }
+  if (state === 'alive')
+    return `${busy} — PID ${pid}이 잠금을 쥐고 있다. 그 명령이 끝나면 저절로 풀린다.`
+      + ` 그 PID가 카단 명령이 아닐 때만 직접 치운다: ${fix}`;
+  return `${busy} — 주인을 확인할 수 없는 잠금이 남아 있다.`
+    + ` 설정을 바꾸는 명령·화면 저장이 돌고 있지 않은지 확인한 뒤 직접 치운다: ${fix}`;
+}
+
+// 설정 잠금(KDN-TODO-390). 주인(PID·시작 표지·부팅)을 적고, 주인이 끝난 것이 확실한 잠금만
+// 주인 기록을 휴지통으로 옮기고 이어받는다(dir-lock.mjs).
+// 그 밖의 잠금은 손대지 않고 기다리다 거절한다. 셋째 인자는 시험이 기다리는 시간과 판정 근거를 바꿀 때만 쓴다.
+export function lockedSettings(home, apply, {waitMs = LOCK_WAIT_MS, bootTime = systemBootTime,
+  startToken = processStartToken,
+  onReclaim = dest => console.error(`끝난 프로세스가 남긴 설정 잠금을 치웠다: ${dest}`), ...identity} = {}) {
   fs.mkdirSync(home, {recursive: true, mode: 0o700});
   const lock = path.join(home, '.runner-settings-lock');
-  if (!acquireDirLock(lock)) throw new Error('실행 모델 설정 저장 중: 잠시 뒤 상태를 다시 확인');
-  try { return apply(); }
-  finally {
-    // 이름을 바꾸는 순간 풀린다. 남은 빈 폴더는 지우고, 못 지워도 해제는 성공이다.
-    const released = `${lock}.released-${randomUUID()}`;
-    fs.renameSync(lock, released);
-    try { fs.rmdirSync(released); } catch { /* 빈 폴더가 남을 뿐이다 */ }
-  }
+  let blocked = '';
+  const discard = (file, name) => {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    let dest;
+    try { dest = moveToTrash(home, file, `runner-settings-lock-${stamp}-${process.pid}-${name}`); }
+    catch (error) { blocked = error.message; throw error; }
+    onReclaim(dest);
+  };
+  // 주인 기록에 적을 값은 외부 명령(ps·sysctl)으로 읽는다. 잡기 전에 읽어 두어,
+  // 잡은 뒤 기록하기 전에 죽어 주인 없는 잠금이 남을 틈을 줄인다.
+  // 읽다 예외가 나면 모르는 값(null)으로 둔다.
+  const read = run => { try { return run(); } catch { return null; } };
+  const boot = read(bootTime), own = read(() => startToken(process.pid));
+  const known = {...identity, bootTime: () => boot, startToken: pid => (pid === process.pid ? own : startToken(pid))};
+  const release = acquireOwnedDirLock(lock, {...known, waitMs, discard, reclaimEnded: true, releaseByRename: true});
+  if (!release) throw new Error(lockRefusal(home, lock, known, blocked));
+  try { return apply(); } finally { release(); }
 }
 
 // 설치 감지로 기본 프리셋 역할을 채우는 대상. 작업자·검수자는 다른 계열이어야 하므로 검수자는 늘 비워 둔다.
@@ -628,6 +683,7 @@ function emptyEffortWarning(settings, runner) {
 // 화면이 아직 못 읽은 방금 등록과의 경쟁도 닫는다(바꾸기 창의 '새 모델 등록'이 늘 붙인다).
 export function setRunnerModel(home, {runner, model, efforts, newOnly = false, ...meta}) {
   if (typeof model !== 'string' || !VALUE.test(model)) throw new Error('모델 이름 필요');
+  assertModelName(model);
   const list = String(efforts ?? '').split(',').map(v => v.trim()).filter(Boolean);
   if (list.some(v => !VALUE.test(v))) throw new Error('강도 목록은 쉼표로 구분한 영문');
   return change(home, {...meta, action: 'model'}, next => {
@@ -785,7 +841,18 @@ export function addPreset(home, {name, from, ...meta}) {
     const source = from ?? next.activePreset;
     if (!Object.hasOwn(next.presets, source)) throw new Error(`복사할 프리셋이 없다: ${source}`);
     // machine 칸이 있는 파일에서는 원본에 다섯 자리 값이 남아 있어도 네 자리만 복제한다(runner-slots.mjs).
-    next.presets[name] = {...presetSlotsOnly(next, structuredClone(next.presets[source])), label: `${source} 복사`};
+    const copy = presetSlotsOnly(next, structuredClone(next.presets[source]));
+    // 옛 설정에 남은 옵션 모양 이름을 새 프리셋으로 옮기지 않는다.
+    const copied = [...Object.entries(copy.roles ?? {}),
+      ...Object.entries(copy.fallback ?? {}).map(([role, items]) => [`${role} 대체 후보`, items])];
+    for (const [where, value] of copied) {
+      for (const item of [].concat(value)) {
+        if (item?.model == null) continue;
+        try { assertModelName(item.model); }
+        catch (error) { throw new Error(`복사할 프리셋 ${source}의 ${where}: ${error.message}`); }
+      }
+    }
+    next.presets[name] = {...copy, label: `${source} 복사`};
     return {preset: name, from: source, after: next.presets[name]};
   });
 }
@@ -894,14 +961,14 @@ export function setFallback(home, {role, items, preset, ...meta}) {
     if (!machine && !Object.hasOwn(next.presets, name)) throw new Error(`없는 프리셋: ${name}`);
     const slot = machine ?? next.presets[name];
     const list = items.map(({runner, model, effort}) => ({runner, model, ...(effort != null && effort !== '' ? {effort} : {})}));
+    const before = slot.fallback?.[role] ?? [], checkName = !onlyRemoves(before, list);
     if (role === HARD_ROLE) assertHardFallbackHasSlot(Boolean(slot.roles[HARD_ROLE]), list);
     list.forEach((item, i) => {
-      try { checkChoice(next, role, item, readCodexModels ? {readCodexModels} : {}); }
+      try { checkChoice(next, role, item, readCodexModels ? {readCodexModels} : {}, {checkName}); }
       catch (error) { throw new Error(`폴백 ${i + 1}번: ${error.message}`); }
     });
     const seen = new Set(list.map(item => JSON.stringify(item)));
     if (seen.size !== list.length) throw new Error('같은 폴백 항목이 두 번 있다');
-    const before = slot.fallback?.[role] ?? [];
     if (JSON.stringify(before) === JSON.stringify(list)) throw new Error('바뀐 것이 없다');
     slot.fallback = {...(slot.fallback ?? {}), [role]: list};
     if (!list.length) delete slot.fallback[role];
@@ -917,14 +984,14 @@ export function setExtraReviewers(home, {items, ...meta}) {
   const {readCodexModels, ...rest} = meta;
   return change(home, {...rest, action: 'extra-reviewers'}, next => {
     const list = items.map(({runner, model, effort}) => ({runner, model, ...(effort != null && effort !== '' ? {effort} : {})}));
+    const before = next.extraReviewers ?? [], checkName = !onlyRemoves(before, list);
     list.forEach((item, i) => {
       try {
-        checkChoice(next, 'reviewer', item, readCodexModels ? {readCodexModels} : {});
+        checkChoice(next, 'reviewer', item, readCodexModels ? {readCodexModels} : {}, {checkName});
         if (!modelFamily(item.model, next.families)) throw new Error(`${item.model}의 계열을 모른다 — 작업자와 다른 계열인지 확인할 수 없다(설정의 families 규칙에 없는 이름)`);
       } catch (error) { throw new Error(`추가 검수자 ${i + 1}번: ${error.message}`); }
     });
     if (new Set(list.map(item => `${item.runner}:${item.model}`)).size !== list.length) throw new Error('같은 실행기·모델 추가 검수자가 두 번 있다');
-    const before = next.extraReviewers ?? [];
     if (JSON.stringify(before) === JSON.stringify(list)) throw new Error('바뀐 것이 없다');
     next.extraReviewers = list;
     if (!list.length) delete next.extraReviewers;
@@ -944,12 +1011,12 @@ export function setFavorites(home, {items, ...meta}) {
   const {readCodexModels, ...rest} = meta;
   return change(home, {...rest, action: 'favorite'}, next => {
     const list = items.map(({runner, model, effort}) => ({runner, model, ...(effort != null && effort !== '' ? {effort} : {})}));
+    const before = next.favorites ?? [], checkName = !onlyRemoves(before, list);
     list.forEach((item, i) => {
-      try { checkChoice(next, null, item, readCodexModels ? {readCodexModels} : {}, {checkBlocked: false}); }
+      try { checkChoice(next, null, item, readCodexModels ? {readCodexModels} : {}, {checkBlocked: false, checkName}); }
       catch (error) { throw new Error(`즐겨찾기 ${i + 1}번: ${error.message}`); }
     });
     if (new Set(list.map(item => JSON.stringify(item))).size !== list.length) throw new Error('이미 즐겨찾기에 있다');
-    const before = next.favorites ?? [];
     if (JSON.stringify(before) === JSON.stringify(list)) throw new Error('바뀐 것이 없다');
     next.favorites = list;
     if (!list.length) delete next.favorites;
