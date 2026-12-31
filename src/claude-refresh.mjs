@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { launchIdentityOf } from "./ai-identity.mjs";
-import { launchStart } from "./lifecycle-tail.mjs";
+import { launchStart, withoutLateStops } from "./lifecycle-tail.mjs";
 import { readStatusLine } from "./watch-status-line.mjs";
 import { STATE_CHANGED_CODE } from "./restart.mjs";
 import { scrubForAI } from "./explain-input.mjs";
@@ -72,7 +72,7 @@ export function judgeScreen(screen, select) {
 }
 
 function currentStart(entries, session) {
-  const events = entries.filter((e) => e.session === session);
+  const events = withoutLateStops(entries.filter((e) => e.session === session));
   const index = events.findLastIndex((e) => e.kind === "start");
   if (index < 0) return null;
   if (events.slice(index + 1).some((e) => e.kind === "stop")) return null;

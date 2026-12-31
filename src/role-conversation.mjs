@@ -9,7 +9,7 @@ import {launchIdentityOf, matchesAiProcess} from './ai-identity.mjs';
 import {executorChain, processTree, openFilesOf, processStartedAt} from './process-tree.mjs';
 import {findConversation, checkConversationSpec} from './runner-table.mjs';
 import {isGenerationOutputLog} from './output-log.mjs';
-import {launchStart, startDigest, startPid as pidOf} from './lifecycle-tail.mjs';
+import {launchStart, startDigest, startPid as pidOf, withoutLateStops} from './lifecycle-tail.mjs';
 // 세대 규칙의 본문은 lifecycle-tail.mjs 한 곳에 있다: 이 파일은 바닥 모듈까지 이어지는 의존이 있어, 바닥이 부르는
 // 대시보드 계산(card-center.mjs)이 여기서 읽으면 import 순환으로 시작이 깨진다.
 export {launchStart};
@@ -35,7 +35,7 @@ export function launchStartOf(entries, record) {
 // 띄운 start를 못 찾거나, 그 PID가 지금 pane PID와 다르거나, outputLog가 없거나 옛 고정 경로이면 적지 않는다(감시기는 그런 기록으로 발령을 잇지 않는다).
 // events는 부르는 쪽이 이미 읽은 원장이다(추가 읽기 없음).
 export function reuseOfFor(events, session, livePid) {
-  const own = events.filter(e => e.session === session);
+  const own = withoutLateStops(events.filter(e => e.session === session));
   // 마지막 start 뒤에 stop이 적혀 있으면 원장상 꺼진 세대다. 살아 있는 pane이 그 세대인지 알 수 없으니 적지 않는다.
   if (own.slice(own.findLastIndex(e => e.kind === 'start') + 1).some(e => e.kind === 'stop')) return null;
   const start = launchStart(own);

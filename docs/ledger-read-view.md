@@ -270,7 +270,7 @@ DB snapshot을 닫은 뒤 본문 파일을 읽는다. 선택한 쪽 외에 전�
 - 세대가 바뀌었거나(파일 교체·제자리 복원·되감김) 저장 위치가 캐시 끝보다 앞이거나 판이 다르면 `dash_*` 표만 비우고
   처음부터 다시 만든다. 판 1 모양의 파일은 `dash_*`만 지우고 다시 만든다. `meta`·`LEDGER_VIEW_VERSION`은 건드리지 않는다.
 - 표: `dash_last`(마지막 관계표 등록·autopilot), `dash_session_start`(세션별 마지막 start), `dash_session_launch`(세션별
-  지금 세대 상태: 마지막 start와 세대를 띄운 start의 위치·PID·바닥·종료 여부, 판 5), `dash_role_profile`(역할별 마지막 프로필),
+  지금 세대 상태: 마지막 start와 세대를 띄운 start의 위치·PID·바닥·종료 여부, 판 5. 판 6부터 다른 세대를 가리키는 `stopOf`가 붙은 stop은 이 상태를 바꾸지 않는다), `dash_role_profile`(역할별 마지막 프로필),
   `dash_rows`(묶음 번호·위치 기본키 — 수명 사건·확정 인계·운영 흐름 목록 재료·우편 이전·감시 호출),
   `dash_addr`(운영 흐름 사건의 주소 칸 → 위치: 업무 키·실행 주소·작업 ID·우편 ID·원문 해시·답장 대상·인계 ID),
   `dash_legacy`(옛 원문 행의 원래 순번). 원장 원문은 복사하지 않고 위치만 둔다.

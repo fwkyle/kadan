@@ -19,6 +19,7 @@ import {resumedSecretaryStart, withRecoveryLock, advanceSecretaryCheckpoint,
   liveSecretaryConversation, savedSecretaryLaunch} from './secretary-resume.mjs';
 import {conversationLookup} from './commands/restart.mjs';
 import {launchStart, launchStartOf} from './role-conversation.mjs';
+import {withoutLateStops} from './lifecycle-tail.mjs';
 import {secretarySettingsLine} from './secretary-settings.mjs';
 import {replaceModelOptions} from './codex-option-merge.mjs';
 import {secretaryAutoRestoreGuard} from './agy-login.mjs';
@@ -38,7 +39,7 @@ const absolute = value => typeof value === 'string' && path.isAbsolute(value);
 // start: 그 세대를 실제로 띄운 start. 명령·작업 폴더·프로필 같은 시작 속성은 여기서 읽는다. 살아 있는 역할에 kadan start를 다시 치면
 // 명령이 없고 작업 폴더가 다른 기록이 마지막에 붙는다. 띄운 기록이 없는 세대는 둘이 같다(옛 세대에서 빌리지 않는다).
 function latest(entries, session) {
-  const events = entries.filter(e => e.session === session);
+  const events = withoutLateStops(entries.filter(e => e.session === session));
   const startIndex = events.findLastIndex(e => e.kind === 'start');
   if (startIndex < 0) fail('카단 역할 시작 기록이 없습니다.', REFUSED);
   if (events.slice(startIndex + 1).some(e => e.kind === 'stop')) {

@@ -4,6 +4,7 @@ import {boardFromRole} from './board.mjs';
 import {dutyHead} from './cli-family.mjs';
 import {checkChoice, fillLaunchCommand, launchFor, launchForFallback, modelFamily} from './runner-settings.mjs';
 import {launchAs} from './start-as.mjs';
+import {withoutLateStops} from './lifecycle-tail.mjs';
 import {watchEntries} from './watch-ledger-handle.mjs';
 
 // 작업자의 지금 세대 실제 명령에서 읽은 모델·계열과 작업자가 고정한 프리셋. 프리셋 후보를 훑는 길(reviewerLaunch)과
@@ -112,7 +113,7 @@ export function reviewerBoard(role) {
 export function activeReviewerModels({entries, selfRole, board, workerRole, identityOf}) {
   const generations = new Map();
   // 감시 수집 손잡이면 start·stop만 호출 동안 읽는다. 원장이 10배면 그 두 종류의 건수만큼이다(주기마다 부르지 않는다).
-  for (const entry of watchEntries(entries, ['start', 'stop']) ?? []) {
+  for (const entry of withoutLateStops(watchEntries(entries, ['start', 'stop']) ?? [])) {
     if ((entry?.kind !== 'start' && entry?.kind !== 'stop') || typeof entry.session !== 'string') continue;
     if (entry.kind === 'stop') generations.delete(entry.session);
     else (generations.get(entry.session) ?? generations.set(entry.session, []).get(entry.session)).push(entry);

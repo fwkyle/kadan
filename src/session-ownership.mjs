@@ -1,5 +1,6 @@
 // Why: 역할 원본 이름·현재 세대·PID를 함께 대조하여 다른 세션에 입력하거나 종료하지 않는다.
 import {canonicalRoleName} from './cli-basics.mjs';
+import {lateStopAt} from './lifecycle-tail.mjs';
 
 const deny = (code, message) => {
   const error = new Error(message);
@@ -25,7 +26,7 @@ export function sessionOwner(entries, session, role) {
     const e = entries[i];
     if (!revive && e.kind === 'revive' && e.target === role && e.result === 'started') revive = e;
     if (e.session !== session) continue;
-    if (e.kind === 'stop') ended = true;
+    if (e.kind === 'stop' && !lateStopAt(entries, i)) ended = true;
     if (e.kind === 'start') { start = e; break; }
   }
   if (start?.role != null && start.role !== role) {

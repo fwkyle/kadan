@@ -5,7 +5,7 @@ import { ledgerBy } from "./ledger.mjs";
 import { boardFromRole } from "./board.mjs";
 import { recordedPid } from "./cli-basics.mjs";
 import { launchOrigin, startDisplay } from "./cli-family.mjs";
-import { advanceStart, isIntendedStop, isLifecycle, isSleepStop, shownStart } from "./lifecycle-tail.mjs";
+import { advanceStart, isIntendedStop, isLateStop, isLifecycle, isSleepStop, shownStart } from "./lifecycle-tail.mjs";
 
 export function roleFromSession(session) {
   return typeof session === "string" && session.startsWith("kadan-")
@@ -89,6 +89,7 @@ export function buildTree(entries, aliveBySession = {}, cards = null) {
       item.lastActivityAt = entry.t;
     }
     // 마지막 수명 사건(start·stop). 정상 종료 판정(lifecycle-tail.mjs)의 재료이며 이 한 번의 훑기에서 같이 챙긴다.
+    if (isLateStop(entry, [shownStart(item.generation)])) continue; // 앞 세대를 끈 늦은 기록
     if (isLifecycle(entry)) {
       item.lastLifecycle = entry;
       // 세대 상태도 같은 훑기에서 전진한다. 원장이 10배여도 역할마다 이력을 되짚지 않는다.

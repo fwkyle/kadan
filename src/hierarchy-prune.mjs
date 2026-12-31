@@ -9,7 +9,7 @@ import { Handover } from './handover.mjs';
 import { CardStore } from './card-store.mjs';
 import { buildCardCenter } from './card-center.mjs';
 import { WorkStore } from './work-store.mjs';
-import { isSleepStop } from './lifecycle-tail.mjs';
+import { isSleepStop, withoutLateStops } from './lifecycle-tail.mjs';
 import { readLedger } from './ledger.mjs';
 import { storageSnapshot, storageTransaction, storageVersion } from './storage.mjs';
 import { taskIdentity, taskConnectionError, taskEventKey } from './task-identity.mjs';
@@ -87,7 +87,7 @@ export function planHierarchyPrune({ table, entries, cards, works, sessions, now
     tree:[], runtimeKnown:false, now}).cards;
   const required = heldRoles({displayed, works, entries, identity});
   const starts = new Map(), deaths = new Map();
-  for (const entry of entries) {
+  for (const entry of withoutLateStops(entries)) {
     if (!entry.role) continue;
     if (entry.kind === 'start') {
       starts.set(entry.role, entry); deaths.delete(entry.role);

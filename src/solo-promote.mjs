@@ -23,7 +23,7 @@ import {composerIndex} from './ghost-text.mjs';
 import {executorChain} from './process-tree.mjs';
 import {confirmPaneConversation, launchStart, paneConversationTrace} from './role-conversation.mjs';
 import {PROFILE_ROLES, checkChoice, findBlocked, readSettings as readRunnerSettings, runnerChoices} from './runner-settings.mjs';
-import {startDigest} from './lifecycle-tail.mjs';
+import {startDigest, withoutLateStops} from './lifecycle-tail.mjs';
 import {SOLO_PROFILE, isSoloRole} from './solo-guard.mjs';
 import {backgroundMarker, lastInputLine} from './watch-status-line.mjs';
 
@@ -34,7 +34,7 @@ const envConversation = (env, harness) => harness === 'claude' ? env.CLAUDE_CODE
 
 // 이 세션의 지금 세대를 실제로 띄운 start. 마지막 start 뒤에 stop이 적혀 있으면 원장상 꺼진 세대라 null이다.
 function liveLaunchStart(entries, session) {
-  const own = entries.filter(entry => entry.session === session);
+  const own = withoutLateStops(entries.filter(entry => entry.session === session));
   if (own.slice(own.findLastIndex(entry => entry.kind === 'start') + 1).some(entry => entry.kind === 'stop')) return null;
   return launchStart(own);
 }

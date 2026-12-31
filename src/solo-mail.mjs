@@ -21,7 +21,7 @@ import {Mailbox} from './mailbox.mjs';
 import {recordedPid} from './cli-basics.mjs';
 import {launchStart} from './role-conversation.mjs';
 import {isNotificationHold} from './notification-guard.mjs';
-import {isSleepStop, startDigest} from './lifecycle-tail.mjs';
+import {isSleepStop, startDigest, withoutLateStops} from './lifecycle-tail.mjs';
 import {stdinBodyConflict} from './stdin-body.mjs';
 import {SOLO_PROFILE} from './solo-profile.mjs';
 
@@ -69,7 +69,7 @@ export function repoKeyOf(dir, {spawn = spawnSync} = {}) {
 // 그 세션의 지금 세대. 마지막 수명 사건이 stop이면 꺼졌거나(off) 잠든(asleep) 것이다.
 // 켜져 있으면 그 세대를 실제로 띄운 시작 기록(다시 붙은 기록은 건너뛴다)으로 네 값을 만든다. 만들 수 없으면 pin이 null이다.
 export function soloGeneration(entries, session) {
-  const events = entries.filter(e => isLifecycle(e) && e.session === session);
+  const events = withoutLateStops(entries.filter(e => isLifecycle(e) && e.session === session));
   const last = events.at(-1);
   if (!last) return {state: 'none', pin: null};
   if (last.kind === 'stop') return {state: isSleepStop(last) ? 'asleep' : 'off', pin: null};

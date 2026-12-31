@@ -218,7 +218,7 @@ function checkSkills({repoRoot, userHome}) {
 }
 
 const LOCK_STATES = {alive: '주인 살아 있음', ended: '주인이 끝남', 'past-boot': '지난 부팅의 것', unknown: '주인 모름'};
-const LOCK_USERS_IDLE = '이 잠금을 쓰는 명령(kadan up·restart·wake·sleep·stop·recovery restore)이 하나도 돌고 있지 않은지 확인한 뒤';
+const LOCK_USERS_IDLE = '이 잠금을 쓰는 명령(kadan up·restart·wake·sleep·stop·recovery restore·send·mail·dispatch)이 하나도 돌고 있지 않은지 확인한 뒤';
 // 휴지통으로 옮기는 안내. 휴지통 설정이 깨졌으면 설정 복구부터 알린다.
 function moveToTrashFix(home, before, paths) {
   let trash;

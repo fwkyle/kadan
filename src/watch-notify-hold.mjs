@@ -1,4 +1,4 @@
-import { isNotificationHold } from './notification-guard.mjs';
+import { isNotificationHold, ROLE_LOCK_BUSY } from './notification-guard.mjs';
 
 // 입력 보호로 알림이 밀린 횟수를 받는 창(역할) 단위로 센다(2026-10-13 [kyle]).
 // 3번 연속이면 사용자에게 알리고, 5번 연속이면 넣는다. 보호가 30초인 창은 입력 보호를 건너뛰고,
@@ -48,8 +48,9 @@ export class NotifyHoldTracker {
   }
 
   // 입력 보호 오류인지 보고 센다. 처리한 오류는 그대로 다시 던지도록 호출자가 맡는다.
+  // 역할 잠금을 못 얻은 것은 사람 입력과 무관하다: 세면 5번째에 입력 보호를 건너뛰게 된다. 다음 순회에 다시 보낼 뿐이다.
   heldIfGuard(role, error) {
-    if (isNotificationHold(error)) this.held(role, error);
+    if (isNotificationHold(error) && error.code !== ROLE_LOCK_BUSY) this.held(role, error);
   }
 
   // 실제 전송이 실패했다. 강제 차례인데도 복사 모드로 거절됐으면 해제가 안 되는 창이다: 사람이 빠져나올 때까지 사전 확인이

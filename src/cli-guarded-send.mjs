@@ -35,11 +35,39 @@ import {
 } from "./ledger.mjs";
 import { stripAnsi, digest, recordedPid } from "./cli-basics.mjs";
 import { mailRuleField } from "./mail-rule.mjs";
-import { humanIdleMsFor } from "./notification-guard.mjs";
+import { humanIdleMsFor, ROLE_LOCK_BUSY } from "./notification-guard.mjs";
+import { acquireSendLock, recoveryLockPath } from "./secretary-resume.mjs";
 import { familyConflictAlerts } from "./cli-family.mjs";
 import {sessionOwner, assertSessionOwner, assertSessionPid} from './session-ownership.mjs';
 
-export function guardedSend({
+// 받는 역할의 잠금을 기다리는 시간. 감시기는 한 역할 때문에 순회가 묶이지 않게 기다리지 않고 다음 순회에 다시 보낸다.
+const SEND_LOCK_WAIT_MS = 2000;
+
+// 모든 전송(send·mail·dispatch·work execute --dispatch·자동 왕복·감시 알림)이 지나는 문. 받는 역할의 잠금(재우기·깨우기·재시작·끄기와 같은
+// 잠금)을 먼저 얻고, 그 안에서 원장을 읽어 상태를 확인하고 넣고 기록한다(KDN-TODO-015). 원장 쓰기 잠금은 늘 이 안에서 잡는다.
+// 못 얻으면 아무것도 넣지 않고 알린다. 남는 틈: kadan start는 이 잠금을 쥐지 않는다.
+export function guardedSend({lockWaitMs, acquireLock = acquireSendLock, ...options}) {
+  const {session, role, source, env = process.env} = options;
+  const home = options.home||env.KADAN_HOME||env.KADAN_LITE_HOME||ledgerHome();
+  assertWritable(home);
+  const waitMs = lockWaitMs ?? (source === "watch" ? 0 : SEND_LOCK_WAIT_MS);
+  let release;
+  try { release = acquireLock(home, session, {waitMs}); }
+  catch (error) { error.delivery ??= "not-sent"; throw error; }
+  if (!release) {
+    const lockPath = recoveryLockPath(home, session);
+    throw Object.assign(new Error(`전송 보류: 받는 역할 ${role}을(를) 다른 작업이 쓰는 중입니다(재우기·깨우기·재시작·끄기나 다른 전송, ` +
+      `${waitMs / 1000}초 기다림). 계속되면 kadan doctor로 이 잠금을 확인하세요: ${lockPath}`),
+    {code: ROLE_LOCK_BUSY, delivery: "not-sent", lockPath});
+  }
+  try { return sendLocked({...options, home}); }
+  finally {
+    // 이미 끝난 전송의 결과를 잠금을 못 푼 오류로 바꾸지 않는다.
+    try { release(); } catch (error) { console.error(`역할 잠금을 풀지 못함: ${error.message}`); }
+  }
+}
+
+function sendLocked({
   floor: selectedFloor,
   session,
   role,
@@ -55,7 +83,7 @@ export function guardedSend({
   source,
   allowOldRunner,
   env = process.env,
-  // 원장·우편 본문·역할 지침 설정이 있는 홈. 비었으면 본문 첫 줄에서 푼다. 아래 세 기본값도 이 홈을 쓴다(따로 풀면 기본 홈에 적힌다).
+  // 원장·우편 본문·역할 지침 설정이 있는 홈. guardedSend가 비어 있으면 풀어서 준다. 아래 세 기본값도 이 홈을 쓴다(따로 풀면 기본 홈에 적힌다).
   home,
   recordedPid: expectedPid,
   record = entry => appendLedger(entry, home),
@@ -82,8 +110,6 @@ export function guardedSend({
 }) {
   const marks = [startedAt];
   const mark = () => marks.push(now());
-  home = home||env.KADAN_HOME||env.KADAN_LITE_HOME||ledgerHome();
-  assertWritable(home);
   if (typeof notificationOnly !== 'boolean') throw new Error('notificationOnly는 boolean이어야 합니다');
   if (taskId != null && (typeof taskId !== "string" || !/^\S+$/.test(taskId))) {
     throw new Error("taskId는 공백 없는 한 덩어리여야 한다");

@@ -7,7 +7,7 @@ import path from 'node:path';
 import {setImmediate} from 'node:timers/promises';
 import {runWatch} from '../src/watch-runner.mjs';
 import {restartRole} from '../src/restart.mjs';
-import {recoveryLockPath, startDigest} from '../src/secretary-resume.mjs';
+import {acquireSendLock, recoveryLockPath, startDigest} from '../src/secretary-resume.mjs';
 import {sleepOne, sleepDeps} from '../src/commands/sleep.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {settingsWith} from './helpers/runner-table.mjs';
@@ -147,6 +147,16 @@ test('근거 없이 사라지면 그 순회에 바로 죽음이다: 재시작한
   const end = restartMoments().끝;
   opensAt(await watch(minute => (minute < AT ? end : {...end, pid: null})), AT);
   opensAt(await watch(minute => (minute < AT ? end : {...end, pid: '999'})), AT);
+});
+
+test('글을 보내는 쪽이 쥔 역할 잠금은 재시작의 근거가 아니다: 그 순회에 바로 죽음이다(KDN-TODO-015)', async () => {
+  let release = null;
+  try {
+    opensAt(await watch(minute => (minute < AT ? alive : gone), {cycles: AT + 1, onRead: (minute, nth) => {
+      if (minute === AT && nth === 1) release = acquireSendLock(HOME, SESSION, {waitMs: 0});
+    }}), AT);
+    assert.equal(fs.existsSync(LOCK), true);
+  } finally { release?.(); }
 });
 
 test('사라진 세션의 원장을 다시 읽지 못하면 가리지 않고 바로 죽음을 연다', async () => {

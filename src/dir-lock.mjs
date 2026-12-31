@@ -68,7 +68,7 @@ export function systemBootTime({platform = process.platform, run = spawnSync, no
   return seconds ? Number(seconds) * 1000 : NaN;
 }
 
-// 잠금 폴더의 주인 상태(읽기만 한다). 되찾기와 doctor가 같은 판정을 쓴다. {state, pid, file}
+// 잠금 폴더의 주인 상태(읽기만 한다). 되찾기와 doctor가 같은 판정을 쓴다. {state, pid, file, purpose}
 //   alive: 주인이 살아 있다(다른 프로세스라고 증명하지 못한 것 포함) · past-boot: 지난 부팅의 주인이고 지금 없다
 //   ended: 이번 부팅의 주인인데 끝났다 · unknown: 그 밖의 전부(주인 없음·깨짐·너무 큼·시각이 서로 맞지 않음·부팅을 모름)
 export function ownedLockState(lock, {platform = process.platform, bootTime, bootId = readBootId,
@@ -85,7 +85,8 @@ export function ownedLockState(lock, {platform = process.platform, bootTime, boo
   } catch { return unknown; }
   const pid = owner?.pid;
   if (!Number.isInteger(pid) || pid <= 0) return unknown;
-  if (lockOwnerState(owner, {startToken}) === 'alive') return {state: 'alive', pid, file};
+  const {purpose} = owner;
+  if (lockOwnerState(owner, {startToken}) === 'alive') return {state: 'alive', pid, file, purpose};
   // 부팅 → 잡음 → 지금 차례가 맞아야 믿는다. 부팅 시각을 먼저 읽고 잡은 시각을 적으며,
   // macOS의 부팅 시각은 초 아래를 버린 값이라 봐줄 오차가 없다.
   const boot = attempt(bootTime), {bootTimeMs, startedAt} = owner, now = Date.now();
@@ -100,8 +101,8 @@ export function ownedLockState(lock, {platform = process.platform, bootTime, boo
     if (bootTimeMs + BOOT_MARGIN_MS < boot) past = true;
     else if (bootTimeMs <= boot + BOOT_MARGIN_MS) past = false;
   }
-  if (past === false) return {state: 'ended', pid, file};
-  return past && startedAt <= boot ? {state: 'past-boot', pid, file} : unknown;
+  if (past === false) return {state: 'ended', pid, file, purpose};
+  return past && startedAt <= boot ? {state: 'past-boot', pid, file, purpose} : unknown;
 }
 
 // 얻으면 푸는 함수, 예산 안에 못 얻으면 null.
@@ -113,17 +114,19 @@ export function ownedLockState(lock, {platform = process.platform, bootTime, boo
 // 옮기지 못하면 원래 이름으로 되돌린다. 이 사이에 죽으면 모르는 파일이 든 잠금으로 남아 사람이 확인한다.
 // reclaimEnded(기본 꺼짐): 이번 부팅에서 끝난 주인의 잠금도 되찾고, 기다리는 동안 주인이 죽는 것도 본다.
 //   휴지통으로 못 옮기면 다시 해도 같으므로 기다리지 않고 끝낸다.
+// purpose: 주인 기록에 적는 쓰임새. 'send'(글 보내기)가 남긴 잠금은 그 주인이 끝났으면 누가 잡든 되찾는다: 전송은 역할의 세션을
+//   바꾸지 않아 이어서 확인할 것이 없고, 자주 돌아 도중에 끊긴 하나가 그 역할의 전송·재우기를 계속 막게 된다.
 // releaseByRename(기본 꺼짐): 풀 때 폴더 이름부터 바꾼다. 이름이 바뀌는 순간 풀리므로 도중에 죽어도 빈 잠금이 남지 않고,
 //   옮긴 폴더(.released-*)는 못 지워도 해제는 성공이다.
 export function acquireOwnedDirLock(lock, { waitMs = LOCK_WAIT_MS, discard, platform = process.platform, bootTime,
-  bootId = readBootId, startToken = processStartToken, reclaimEnded = false, releaseByRename = false }) {
+  bootId = readBootId, startToken = processStartToken, reclaimEnded = false, releaseByRename = false, purpose }) {
   let stuck = false;   // 옛 주인 기록을 휴지통으로 옮기지 못했다
   const takeOver = () => {
-    const {state, file: stale} = ownedLockState(lock, { platform, bootTime, bootId, startToken });
-    if (state !== 'past-boot' && !(reclaimEnded && state === 'ended')) return false;
+    const {state, file: stale, purpose: left} = ownedLockState(lock, { platform, bootTime, bootId, startToken });
+    if (state !== 'past-boot' && !((reclaimEnded || left === 'send') && state === 'ended')) return false;
     const claimed = path.join(lock, `claimed-${randomUUID()}.json`);
     try { fs.renameSync(stale, claimed); } catch { return false; }
-    try { discard(claimed, path.basename(stale)); return true; }
+    try { discard(claimed, path.basename(stale), state); return true; }
     catch {
       stuck = true;
       try { fs.renameSync(claimed, stale); } catch { /* 모르는 파일이 든 잠금으로 남는다 */ }
@@ -160,7 +163,8 @@ export function acquireOwnedDirLock(lock, { waitMs = LOCK_WAIT_MS, discard, plat
   try {
     // 읽지 못한 값은 null로 남긴다: 부팅을 모르면 되찾지 못하고, 시작 표지를 모르면 그 PID가 살아 있는 한 산 주인으로 본다.
     const body = JSON.stringify({ pid: process.pid, startToken: attempt(() => startToken(process.pid)),
-      bootTimeMs: attempt(bootTime), ...(platform === 'linux' ? { bootId: attempt(bootId) } : {}), startedAt: Date.now() }) + '\n';
+      bootTimeMs: attempt(bootTime), ...(platform === 'linux' ? { bootId: attempt(bootId) } : {}), startedAt: Date.now(),
+      ...(purpose ? { purpose } : {}) }) + '\n';
     fs.writeFileSync(owner, body, { flag: 'wx', mode: 0o600 });
   } catch (error) {
     // 주인 파일이 생기기 전에 실패했으면 방금 얻은 폴더는 비어 있다. rmdir은 빈 폴더만 지운다.

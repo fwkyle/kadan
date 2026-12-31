@@ -16,6 +16,7 @@ import {startRoleProfile} from './role-instructions.mjs';
 import { freshSessionCommand } from './fresh-session-command.mjs';
 import { withHierarchyLock } from './hierarchy-lock.mjs';
 import { launchStart } from './role-conversation.mjs';
+import { stopOfFor, withoutLateStops } from './lifecycle-tail.mjs';
 import { withRecoveryLock } from './secretary-resume.mjs';
 import { isSupervisorActor } from './actors.mjs';
 import { legacySuperName, sessionOf } from './session-ownership.mjs';
@@ -228,8 +229,8 @@ export class Handover {
   }
   // 이 역할 세션의 start·stop 사건(순서 그대로). launchStart에 넘긴다.
   lifecycle(role, entries = this.entries()) {
-    return entries.filter(e => (e.kind === 'start' || e.kind === 'stop') &&
-      (e.session ? e.session === session(role) : e.role === role));
+    return withoutLateStops(entries.filter(e => (e.kind === 'start' || e.kind === 'stop') &&
+      (e.session ? e.session === session(role) : e.role === role)));
   }
   // --existing: 이미 떠 있는 세션을 후임으로 받는다. 그 세대를 실제로 띄운 start 기록과 지금 pane이 같은 것일 때만 받는다.
   // 하나라도 확인되지 않으면 거절한다(추측해서 넘기지 않는다). 돌려주는 값은 그 세대를 띄운 start다.
@@ -542,12 +543,13 @@ export class Handover {
         // 끄기 직전부터 stop 기록까지 선임의 복원 잠금을 쥔다(kadan stop·restart와 같다): 감시기가 그 사이를 죽음으로 읽지 않는다.
         // 순서는 handovers/.lock → 복원 잠금이다. 못 잡으면 선임을 끄지 않고 transferred에 남아 같은 finish로 이어간다.
         withRecoveryLock(this.home, session(s.from), () => {
+          const stopOf = stopOfFor(this.entries(), session(s.from)); // 끄기 전 원장의 세대. 바로 아래 신원 대조가 그 뒤의 교체를 잡는다
           if (running) {
             this.sourceIdentity(s);
             this.floor.stop(session(s.from));
           }
           if (this.floor.alive(session(s.from))) throw new Error('선임 종료 미확인: 후임 활성화 보류');
-          this.record({ kind: 'stop', role: s.from, session: session(s.from), handoverId: id, ...found,
+          this.record({ kind: 'stop', role: s.from, session: session(s.from), ...stopOf, handoverId: id, ...found,
             ...this.closeWindow(this.lastStart(s.from)) });
           s.phase = 'stopped'; this.save(s);
         });

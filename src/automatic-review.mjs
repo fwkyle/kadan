@@ -13,7 +13,7 @@ import {effectiveCardRole,effectiveTurnOwnership,effectiveWorkOwner,effectiveWor
 import {assertNotSoloAssignee} from './solo-guard.mjs';
 import {checkFamilies,readSettings} from './runner-settings.mjs';
 import {launchIdentityOf} from './ai-identity.mjs';
-import {launchStart} from './lifecycle-tail.mjs';
+import {launchStart, withoutLateStops} from './lifecycle-tail.mjs';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
 // 책임자는 저장된 원문으로 찍는다. 감독 인계는 업무 범위 변경이 아니므로 인계 뒤에도 돌던 자동 전달이 이어진다.
@@ -131,7 +131,7 @@ export class AutomaticReview {
  }
  identity(role){
   if(typeof role!=='string'||! /^[\p{L}\p{N}_-]+$/u.test(role))throw new Error('담당 역할 이름 필요');
-  const rows=this.entries(),last=rows.filter(e=>e.role===role&&['start','stop'].includes(e.kind)).at(-1);
+  const rows=this.entries(),last=withoutLateStops(rows.filter(e=>e.role===role&&['start','stop'].includes(e.kind))).at(-1);
   const pid=last?.panePid??last?.rottiePid;
   if(last?.kind!=='start'||!pid||last.session!==session(role)||last.floor!==this.floor.name)throw new Error(`시작 기록 확인 불가: ${role}`);
   if(!this.floor.alive(session(role))||String(this.floor.pid(session(role)))!==String(pid))throw new Error(`PID 변경 또는 세션 없음: ${role}`);

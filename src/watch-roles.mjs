@@ -8,7 +8,7 @@ import {watchRoleState} from './watch-role-facts.mjs';
 import {reopenContinues} from './watch-role-state.mjs';
 import {watchEntries} from './watch-ledger-handle.mjs';
 import {executableNameOf, launchIdentityOf} from './ai-identity.mjs';
-import {hasLaunchCmd} from './lifecycle-tail.mjs';
+import {hasLaunchCmd, isLateStop} from './lifecycle-tail.mjs';
 import {CONDUCTOR_NAME} from './actors.mjs';
 
 export function shortDigest(text) {
@@ -129,6 +129,7 @@ export function collectRoles(selectedFloor, entries, monitoredSessions = null, c
       continue;
     }
     if (entry?.kind === 'stop') {
+      if (isLateStop(entry, [generations.get(entry.session), lastStarts.get(entry.session)])) continue;
       generations.delete(entry.session);
       // 종료된 선임도 확정 인계할 수 있다. 발령은 인계에만 남기고 다음 start에서는 비운다.
       continue;

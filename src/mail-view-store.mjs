@@ -21,7 +21,9 @@ import {mailboxLetters, resolvedFields} from './mailbox-state.mjs';
 // 5: 인계가 낀 완료 요청을 인계 줄의 원래 주소로 찾는다(TODO-1116). 판 4와 같은 이유로 저장된 상태를 한 번 버린다. 열 구조는 그대로다.
 // 6: 인계로 같은 담당이 된 질문을 닫는 줄(mail-resolve의 mode 'handover')을 읽는다(TODO-117). 옛 판정은 그 줄을 무시한 채
 // 위치만 넘어가므로 같은 이유로 저장된 상태를 한 번 버린다. 열 구조는 그대로다.
-export const MAIL_VIEW_VERSION = 6;
+// 7: 세션별 세대 상태(mail_generation의 launches)를 함께 저장한다. 다른 세대를 끈 늦은 stop(stopOf)을 가르려면 과거 start부터
+// 다시 훑어야 해서 저장된 상태를 한 번 버린다(KDN-TODO-853). 열 구조는 그대로다.
+export const MAIL_VIEW_VERSION = 7;
 
 const tables = ['mail_current', 'mail_refs', 'mail_ids', 'mail_sender_roles', 'mail_transfers',
   'mail_reminders', 'mail_done_refs', 'mail_generation', 'mail_cards', 'mail_role_counts'];

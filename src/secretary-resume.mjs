@@ -18,7 +18,7 @@ import {secretaryCommandFromSettings, warnSecretarySkip} from './secretary-setti
 import {conversationOf} from './conversation-ref.mjs';
 import {rebuildResumeCommand, conversationStored, existsFileWithGlobStrict} from './runner-table.mjs';
 import {confirmPaneConversation, launchStart} from './role-conversation.mjs';
-import {recoveryLockFile, startDigest} from './lifecycle-tail.mjs';
+import {recoveryLockFile, startDigest, withoutLateStops} from './lifecycle-tail.mjs';
 import {readSettings as readRunnerSettings, resumableSpec} from './runner-settings.mjs';
 
 export {startDigest}; // 원본은 lifecycle-tail.mjs. 여기서 불러오는 곳(감시·시험)을 위해 다시 내보낸다.
@@ -80,21 +80,38 @@ export function recoveryLockPath(home, session) {
   return lock;
 }
 
+// 이 프로세스가 지금 쥔 역할 잠금의 경로. 잠금을 쥔 채 그 역할에 글을 보내는 길(비서 복원 → start → 첫 안내)만 이것을 본다.
+const heldLocks = new Set();
+const heldKey = lock => path.join(fs.realpathSync(path.dirname(lock)), path.basename(lock));
+
 // 역할별 복원 잠금을 잡는다. 얻으면 푸는 함수, 못 얻으면 null. kadan sleep도 이것을 쓴다(waitMs: 0).
 // 잠금에 주인(PID·시작 표지·부팅)을 적고, 지난 부팅에 남은 것이 확실한 잠금만 주인 기록을 휴지통으로 옮기고 이어받는다(dir-lock.mjs).
 // onReclaim(옮긴 경로): 되찾았을 때 한 번. onBlocked(이유): 되찾으려 했으나 휴지통으로 옮기지 못했을 때.
 export function acquireRecoveryLock(home, session, {waitMs = LOCK_WAIT_MS, bootTime = systemBootTime,
-  onBlocked = () => {}, onReclaim = dest => console.error(`지난 부팅에 남은 복원 잠금을 치웠다: ${dest}`), ...identity} = {}) {
+  onBlocked = () => {}, onReclaim = (dest, state) => console.error(state === 'ended'
+    ? `도중에 끊긴 전송이 남긴 역할 잠금을 치웠다: ${dest}` : `지난 부팅에 남은 복원 잠금을 치웠다: ${dest}`), ...identity} = {}) {
   const lock = recoveryLockPath(home, session);
-  const discard = (file, name) => {
+  const discard = (file, name, state) => {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     let dest;
     try { dest = moveToTrash(home, file, `recovery-lock-${stamp}-${process.pid}-${name}`); }
     catch (error) { onBlocked(error.message); throw error; }
-    onReclaim(dest);
+    onReclaim(dest, state);
   };
-  return acquireOwnedDirLock(lock, {...identity, waitMs, bootTime, discard});
+  const release = acquireOwnedDirLock(lock, {...identity, waitMs, bootTime, discard});
+  if (!release) return null;
+  const key = heldKey(lock);
+  heldLocks.add(key);
+  return () => { heldLocks.delete(key); release(); };
 }
+// 글을 보내는 동안 쥐는 같은 잠금(KDN-TODO-015): 재우기·깨우기·재시작이 전송과 기록 사이에 끼지 못한다.
+// 이 프로세스가 이미 쥐고 있으면 다시 잡지 않는다(푸는 것도 바깥이 한다). acquireRecoveryLock은 그대로 겹쳐 잡지 못한다.
+export function acquireSendLock(home, session, options = {}) {
+  if (heldLocks.has(heldKey(recoveryLockPath(home, session)))) return () => {};
+  return acquireRecoveryLock(home, session, {...options, purpose: 'send'});
+}
+// 남은 잠금이 전송의 것인가. 전송은 세션을 끄거나 띄우지 않으므로 감시기는 이것을 재시작의 근거로 보지 않는다.
+export const isSendLock = lock => recoveryLockState(lock).purpose === 'send';
 // 남은 복원 잠금의 주인 상태(읽기만 한다) — doctor의 안내가 되찾기와 같은 판정을 쓴다.
 export const recoveryLockState = lock => ownedLockState(lock, {bootTime: systemBootTime});
 
@@ -105,15 +122,19 @@ export function withRecoveryLock(home, session, run, options = {}) {
   // 그 밖의 멈춘 잠금(도중에 죽은 restart 등)은 자동으로 치우지 않는다 — 사람이 확인하고 치우게 경로를 보인다.
   // lockBusy: 잠금을 못 잡았다는 표시(문장을 대조하지 않고 가르게 — kadan wake --json의 in-progress).
   if (!release) {
+    const lock = recoveryLockPath(home, session);
+    if (isSendLock(lock)) {
+      throw Object.assign(new Error(`이 역할에 글을 보내는 중입니다. 잠시 뒤 다시 시도하세요: ${lock}`), {lockBusy: true});
+    }
     throw Object.assign(new Error(`역할 복원이 진행 중입니다. 중복 실행하지 않습니다. 멈춘 잠금이면 확인 뒤 지운다: ${
-      recoveryLockPath(home, session)}${blocked}`), {lockBusy: true});
+      lock}${blocked}`), {lockBusy: true});
   }
   try { return run(); } finally { release(); }
 }
 
 // allowStopped: 사람이 직접 친 `kadan up`만 켠다. 직접 끈 비서도 그 마지막 세대를 돌려준다.
 function secretaryStart(entries, {allowStopped = false} = {}) {
-  const events = entries.filter(e => e.session === 'kadan-비서');
+  const events = withoutLateStops(entries.filter(e => e.session === 'kadan-비서'));
   const index = events.findLastIndex(e => e.kind === 'start');
   if (index < 0) return null;
   // restart가 남긴 stop(restart:true)은 사용자가 직접 끈 것이 아니다 — 바로 이어서 같은 대화를 다시 연다.
@@ -454,7 +475,7 @@ export const savedSecretaryCommand = (home, context, command) => savedSecretaryL
 // An autostart may precede Rottie. Only a continuous exact-conversation lineage may attach.
 export function resumedSecretaryStart(context, entries, command) {
   if (context.role !== '비서') return null;
-  const events = entries.filter(e => e.session === context.session);
+  const events = withoutLateStops(entries.filter(e => e.session === context.session));
   const index = events.findIndex(e => e.kind === 'start' && startDigest(e) === context.startDigest);
   if (index < 0) return null;
   // 사슬은 세대를 띄운 start끼리 잇는다. 살아 있는 비서를 다시 친 기록은 같은 세대라 건너뛴다.
