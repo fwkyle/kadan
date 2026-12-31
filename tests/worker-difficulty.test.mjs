@@ -323,6 +323,10 @@ test('426: 인계 ID를 환경에 적어도 그 인계의 준비 중인 후임 �
       const out = start(role, given);
       assert.equal(out.status, 0, out.stderr);
       assert.equal('difficulty' in startsOf(f.home, role)[0], false, role);
+      // 첫 start가 tmux 서버를 만든다: 그 환경이 서버 전역으로 복사되므로 인계 ID가 남으면 여기서 보인다.
+      const shown = spawnSync('tmux', ['-L', r.env.KADAN_SOCKET, 'show-environment', '-g'], {env: r.env, encoding: 'utf8'});
+      assert.equal(shown.status, 0, shown.stderr); assert.match(shown.stdout, /KADAN_HOME=/);
+      assert.ok(!shown.stdout.includes('KADAN_HANDOVER_ID'), role);
       r.run('stop', role);
     }
     // 준비 중인 바로 그 후임이어도 명령줄의 --cmd + --difficulty hard는 거절한다.
