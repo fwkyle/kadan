@@ -3,7 +3,7 @@
 // 세대는 원장의 start 사건으로 시작한다. 같은 정체로 이어가는 start(복원·살아 있는 세션 재사용·--inherit-mail)는
 // 새 세대가 아니다. 한 역할의 첫 start는 이전 세대가 없으므로 경계가 아니다(그 전에 쌓인 우편은 첫 세대 몫).
 import {conversationOf} from './conversation-ref.mjs';
-import {advanceStart, isLateStop, shownStart, startDigest} from './lifecycle-tail.mjs';
+import {advanceStart, hasLaunchCmd, isLateStop, shownStart, startDigest} from './lifecycle-tail.mjs';
 import {AI_HARNESS_NAMES, normalizeAiCommand} from './ai-identity.mjs';
 const roleOf = e => e.role ?? String(e.session ?? '').replace(/^kadan-/, '');
 const pidOf = e => e.panePid ?? e.rottiePid;
@@ -55,8 +55,9 @@ export function createMailGenerations(saved = null) {
     if (e?.kind !== 'start') return;
     launches.set(e.session, advanceStart(launches.get(e.session), e, startDigest(e), sameDigest));
     const role = roleOf(e), previous = live.get(e.session), pid = pidOf(e);
-    // 같은 pane PID로 다시 기록된 start는 살아 있는 세션 재사용이다(watch-roles.mjs 세대 판정과 같은 기준).
-    const sameProcess = previous && pid != null && String(pid).trim() !== '' && String(pid) === String(pidOf(previous))
+    // 같은 pane PID로 다시 기록된 명령 없는 start는 살아 있는 세션 재사용이다(watch-roles.mjs 세대 판정과 같은 기준).
+    // 명령이 있으면 PID가 우연히 같아도 새로 띄운 세대다.
+    const sameProcess = previous && !hasLaunchCmd(e) && pid != null && String(pid).trim() !== '' && String(pid) === String(pidOf(previous))
       && previous.role === e.role;
     // 다시 붙은 start에는 명령이 없다. 앞 기록의 실행기를 넘겨받아 둬야 뒤의 stop이 대화 번호와 함께 실행기를 남긴다.
     const carried = sameProcess && !harnessOf(e) ? harnessOf(previous) : null;

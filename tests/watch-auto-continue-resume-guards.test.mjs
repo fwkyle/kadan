@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {appendLedger} from '../src/ledger.mjs';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
+import {recoveryLockPath} from '../src/secretary-resume.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
 import {listOf} from './helpers/watch-entries.mjs';
 import * as S from './fixtures/choice-dialog-screens.mjs';
@@ -182,4 +183,18 @@ test('Enter 직전 세대 대조(db7fb573-2 = 8e462554-2): 붙여넣은 뒤 1초
   const other = rig({onSleep: ledger => ledger.push({...START, role: 'qa-other', session: 'kadan-qa-other', panePid: '900', t: later})});
   other.tick();
   assert.deepEqual(other.keys(), ['key:Enter']);
+});
+
+// 검수 da242b52-1(KDN-TODO-015)
+test('다른 작업이 역할 잠금을 쥐고 있으면 기록 없이 넘기고, 풀린 순회에 한 번 보낸다', () => {
+  const r = rig(), lock = recoveryLockPath(process.env.KADAN_HOME, SESSION);
+  fs.mkdirSync(lock);
+  try {
+    for (const minute of [0, 1, 2]) assert.equal(r.tick(minute).size, 0);
+    assert.deepEqual([r.rows(), r.keys()], [[], []], '시도·실패 줄도, 시간당 횟수도 남지 않는다');
+  } finally { fs.rmdirSync(lock); }
+  assert.deepEqual([...r.tick(3)], [SESSION]);
+  assert.deepEqual(r.rows().map(row => row.phase ?? row.result), ['attempt', 'sent']);
+  assert.equal(fs.existsSync(lock), false, '보낸 뒤 잠금을 푼다');
+  assert.equal(r.tick(4).size, 0, '같은 멈춤에는 한 번뿐이다');
 });

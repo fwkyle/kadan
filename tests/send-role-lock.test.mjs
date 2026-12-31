@@ -129,6 +129,21 @@ test('(c) 잠금이 끝내 풀리지 않으면 kadan mail은 보관하고 정상
   assert.deepEqual([w.state.sent, readLedger(w.home).at(-1).transport], [[], 'mailbox']);
 });
 
+// 검수 4d6e9549-6
+test('(c) 잠금을 끝내 못 얻었어도 그사이 잠든 기록이 있으면 깨우는 명령을 함께 알린다', t => {
+  const w = world();
+  let clock = Date.now(), release = null;
+  const {out, err} = mailWhile(t, w, [role, '안녕'], {}, () => {
+    assert.equal(w.sleep().result, 'slept');
+    release = otherHolder(w.home);
+    t.mock.method(Date, 'now', () => (clock += 1000));
+  });
+  release();
+  assert.equal(JSON.parse(out.split('\n')[0]).status, 'stored');
+  assert.match(err, /전송 보류: 받는 역할/);
+  assert.match(err, new RegExp(`잠들어 있습니다 — 깨우기: kadan wake ${role}`));
+});
+
 test('(b) 전송이 먼저 잡으면 전달과 기록이 끝날 때까지 재우기가 끼지 못하고, 뒤이은 재우기는 새 발령을 보고 거절한다', () => {
   const w = world();
   let during = null;

@@ -159,7 +159,8 @@ export function inspectCardSendIdentity({ entries, session, currentPid } = {}) {
         (e) => String(e.panePid ?? e.rottiePid ?? "") === panePid
       )
     : [];
-  const launch = live.find((e) => typeof e.cmd === "string" && e.cmd.trim());
+  // 끄기 기록 없이(또는 늦게 적힌 채) 같은 PID로 새 명령을 띄웠으면 나중 것이 지금 세대다(lifecycle-tail.mjs의 세대 규칙과 같다).
+  const launch = live.findLast((e) => typeof e.cmd === "string" && e.cmd.trim());
   if (!launch) {
     return {
       ok: false,

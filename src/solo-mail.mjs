@@ -20,7 +20,7 @@ import {guardedSend} from './cli-guarded-send.mjs';
 import {Mailbox} from './mailbox.mjs';
 import {recordedPid} from './cli-basics.mjs';
 import {launchStart} from './role-conversation.mjs';
-import {isNotificationHold} from './notification-guard.mjs';
+import {isNotificationHold, ROLE_LOCK_BUSY} from './notification-guard.mjs';
 import {isSleepStop, startDigest, withoutLateStops} from './lifecycle-tail.mjs';
 import {stdinBodyConflict} from './stdin-body.mjs';
 import {SOLO_PROFILE} from './solo-profile.mjs';
@@ -147,6 +147,7 @@ function resultLine({role, outcome, reason}) {
   const head = `${LABEL[outcome]}: ${role}`;
   if (outcome === 'delivered') return head;
   if (outcome === 'stored') {
+    if (reason) return `${head} — ${reason} 우편함에 넣었다. 감시기가 알린다`;
     return `${head} — 입력 보호로 바로 넣지 못해 우편함에 넣었다(사람이 그 창에 입력 중이거나 창이 입력을 받을 수 없는 상태). `
       + '입력이 안전해지면 감시기가 알린다';
   }
@@ -175,9 +176,12 @@ function sendOne(pin, ctx) {
     if (error.delivery === 'sent') return {outcome: 'sent-unrecorded', reason: error.message};
     if (error.delivery === 'unknown') return {outcome: 'unknown', reason: error.message};
     if (CHANGED_CODES.has(error.code)) return {outcome: 'changed'};
-    // 입력 보호 보류(사람 입력 중·복사 모드·확인 창처럼 붙이기 전에 멈춘 경우, notification-guard.mjs)일 때만 보관한다.
+    // 입력 보호 보류(사람 입력 중·복사 모드·확인 창처럼 붙이기 전에 멈춘 경우, notification-guard.mjs)이거나
+    // 다른 작업이 역할 잠금을 쥐어 넣지 못했을 때만 보관한다. 뒤의 것은 이유를 따로 적는다.
     if (!isNotificationHold(error)) return {outcome: 'not-sent', reason: error.message};
-    return storeOne(pin, ctx);
+    const kept = storeOne(pin, ctx);
+    return kept.outcome === 'stored' && error.code === ROLE_LOCK_BUSY
+      ? {...kept, reason: '다른 작업(재우기·깨우기·재시작·끄기나 다른 전송)이 이 역할을 쓰는 중이라'} : kept;
   }
 }
 

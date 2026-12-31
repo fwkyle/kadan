@@ -51,13 +51,14 @@ export function guardedSend({lockWaitMs, acquireLock = acquireSendLock, ...optio
   const home = options.home||env.KADAN_HOME||env.KADAN_LITE_HOME||ledgerHome();
   assertWritable(home);
   const waitMs = lockWaitMs ?? (source === "watch" ? 0 : SEND_LOCK_WAIT_MS);
-  let release;
-  try { release = acquireLock(home, session, {waitMs}); }
+  let release, blocked = '';
+  const onBlocked = why => { blocked = ` (끊긴 작업이 남긴 잠금을 치우지 못함: ${why})`; };
+  try { release = acquireLock(home, session, {waitMs, onBlocked}); }
   catch (error) { error.delivery ??= "not-sent"; throw error; }
   if (!release) {
     const lockPath = recoveryLockPath(home, session);
     throw Object.assign(new Error(`전송 보류: 받는 역할 ${role}을(를) 다른 작업이 쓰는 중입니다(재우기·깨우기·재시작·끄기나 다른 전송, ` +
-      `${waitMs / 1000}초 기다림). 계속되면 kadan doctor로 이 잠금을 확인하세요: ${lockPath}`),
+      `${waitMs / 1000}초 기다림). 계속되면 kadan doctor로 이 잠금을 확인하세요: ${lockPath}${blocked}`),
     {code: ROLE_LOCK_BUSY, delivery: "not-sent", lockPath});
   }
   try { return sendLocked({...options, home}); }

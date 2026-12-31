@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
-import {acquireRecoveryLock, recoveryLockPath, resumeSecretary, withRecoveryLock} from '../src/secretary-resume.mjs';
+import {acquireRecoveryLock, acquireSendLock, recoveryLockPath, resumeSecretary, withRecoveryLock} from '../src/secretary-resume.mjs';
 import {sleepDeps} from '../src/commands/sleep.mjs';
 import {processStartToken} from '../src/heavy-limit.mjs';
 
@@ -263,4 +263,39 @@ test('기다리는 시간을 넘길 수 있다: withRecoveryLock·resumeSecretar
   assert.throws(() => withRecoveryLock(home, SESSION, () => {}, {waitMs: 20}), /복원이 진행 중/);
   assert.throws(() => resumeSecretary({home, floor: {}, startNew: () => assert.fail('새 비서'), waitMs: 20}), /복원이 진행 중/);
   assert.ok(Date.now() - began < 3000, `${Date.now() - began}ms`);
+});
+
+// 검수 4d6e9549-3
+test('잠금 폴더 자체가 링크면 가리킨 폴더의 주인 기록을 옮기지 않고 거절한다', () => {
+  const home = newHome(), lock = recoveryLockPath(home, SESSION), outside = path.join(home, 'outside');
+  const owner = {pid: deadPid(), bootTimeMs: BOOT, startedAt: BOOT + 1000, purpose: 'send'};
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, OWNER), JSON.stringify(owner));
+  fs.symlinkSync(outside, lock);
+  const before = snapshot(outside);
+  assert.equal(acquireSendLock(home, SESSION, quiet), null);
+  assert.equal(acquireRecoveryLock(home, SESSION, quiet), null);
+  assert.deepEqual(snapshot(outside), before);
+  // 같은 기록이 실제 폴더에 있으면 되찾는다.
+  fs.unlinkSync(lock); fs.renameSync(outside, lock);
+  acquireSendLock(home, SESSION, quiet)();
+  assert.equal(fs.existsSync(lock), false);
+});
+
+// 검수 da242b52-3
+test('끊긴 전송의 잠금을 휴지통으로 못 옮기면 기다리지 않고 그 이유를 알린다. 산 전송이면 보내는 중이라고 알린다', () => {
+  const home = newHome(), sent = {bootTimeMs: BOOT, startedAt: BOOT + 1000, purpose: 'send'};
+  const lock = leave(home, {...sent, pid: deadPid()});
+  fs.writeFileSync(path.join(home, 'trash-setting.json'), '{깨짐');
+  const refused = options => {
+    try { withRecoveryLock(home, SESSION, () => assert.fail('되찾음'), {...quiet, ...options}); } catch (error) { return error; }
+  };
+  const started = Date.now(), error = refused({waitMs: 60_000});
+  assert.ok(Date.now() - started < 30_000, '다시 해도 같으므로 60초를 기다리지 않는다');
+  assert.equal(error.lockBusy, true);
+  assert.match(error.message, /TRASH_SETTING_CORRUPT/);
+  assert.match(error.message, /도중에 끊긴 전송/);
+  assert.doesNotMatch(error.message, /글을 보내는 중|지난 부팅/);
+  fs.writeFileSync(path.join(lock, OWNER), JSON.stringify({...sent, pid: process.pid, startToken: processStartToken(process.pid)}));
+  assert.match(refused().message, /이 역할에 글을 보내는 중입니다/);
 });

@@ -25,6 +25,10 @@ import {withDashState} from '../src/dashboard-state-store.mjs';
 import {createMailGenerations} from '../src/mail-generation.mjs';
 import {scanSleeping} from '../src/sleeping-questions.mjs';
 import {inspectCardSendIdentity} from '../src/ai-identity.mjs';
+import {mailboxLetters} from '../src/mailbox-state.mjs';
+import {mailReminderCandidates, withMailboxView} from '../src/mail-view.mjs';
+import {guardedSend} from '../src/cli-guarded-send.mjs';
+import {buildLaunchIndex, modelAt} from '../src/card-worktime.mjs';
 import {readSendLedgerNarrow, readRecoveryLedger} from '../src/ledger.mjs';
 
 const role = 'gen-작업자', session = `kadan-${role}`;
@@ -177,4 +181,54 @@ test('853: 저장된 상태에 한 줄씩 이어 적용해도 처음부터 읽�
   assert.deepEqual(seen(), [false, false], '늦은 stop 한 줄만 이어 적용');
   appendLedger({kind: 'stop', role, session, by: '사람', ...stopOfFor(readLedger(home), session)}, home);
   assert.deepEqual(seen(), [true, true], '자기 stop');
+});
+
+// 검수 4d6e9549-1: 새 명령으로 띄운 세대가 우연히 같은 PID를 받아도 앞 세대의 재사용이 아니다.
+test('853: 같은 PID로 새 명령을 띄운 세대는 옛 AI 신원과 옛 우편을 물려받지 않는다', () => {
+  const letter = {kind: 'send', mailId: 'old', mailRule: 1, keyDelivery: 'sent', role, session, by: '감독'};
+  for (const [name, middle, last] of [['종료 먼저', 'stop', null], ['늦은 종료', null, 'stop'], ['종료 기록 없음', null, null]]) {
+    const home = fixture(launch(1)), first = readLedger(home)[0], stop = {kind: 'stop', role, session, stopOf: startDigest(first)};
+    appendLedger(letter, home);
+    // 저장된 보기를 앞 세대까지 만들어 두고 그 뒤를 이어 적용한다.
+    const stored = () => withMailboxView(home, store => mailReminderCandidates(store).length);
+    assert.equal(stored(), 1, name);
+    if (middle) appendLedger(stop, home);
+    appendLedger(launch(2, {panePid: '111'}), home);
+    if (last) appendLedger(stop, home);
+    const entries = readLedger(home);
+    assert.equal(inspectCardSendIdentity({entries, session, currentPid: '111'}).model, 'm-2', name);
+    assert.deepEqual(mailboxLetters(entries, role).map(e => e.previousGeneration), [true], name);
+    assert.equal(stored(), 0, `${name}: 저장된 보기도 같다`);
+    // 명령 없이 다시 연 것은 그대로 같은 세대다.
+    appendLedger({...retyped(2), panePid: '111'}, home);
+    appendLedger({...letter, mailId: 'new'}, home);
+    assert.equal(inspectCardSendIdentity({entries: readLedger(home), session, currentPid: '111'}).model, 'm-2', name);
+    assert.equal(stored(), 1, name);
+    assert.deepEqual(mailboxLetters(readLedger(home), role).map(e => e.previousGeneration), [true, false], name);
+  }
+});
+
+// 검수 4d6e9549-2·da242b52-2
+test('853: 늦은 stop 뒤에도 새 세대의 시작 프로필로 역할 지침을 붙인다', () => {
+  const sendTo = home => guardedSend({floor: {name: 'tmux', alive: () => true, pid: () => '222', read: () => '', send: () => ({})},
+    session, role, message: '안녕', home, env: {KADAN_HOME: home}});
+  for (const late of [false, true]) {
+    const home = fixture(launch(1, {roleProfile: 'reviewer'}), launch(2, {roleProfile: 'reviewer'}));
+    if (late) appendLedger({kind: 'stop', role, session, stopOf: startDigest(readLedger(home)[0])}, home);
+    const sent = sendTo(home);
+    assert.deepEqual([sent.roleInstructions.status, sent.roleProfile], ['applied', 'reviewer'], `늦은 stop ${late}`);
+  }
+});
+
+// 검수 4d6e9549-5·da242b52-4
+test('853: 늦은 stop은 새 세대의 작업 시간 구간을 닫지 않고, 자기 stop은 닫는다', () => {
+  const t = n => new Date(Date.UTC(2026, 11, 31, 0, n)).toISOString();
+  const first = launch(1, {t: t(0)}), old = {kind: 'stop', role, session, t: t(1)}, second = launch(2, {t: t(2)});
+  const late = {kind: 'stop', role, session, stopOf: startDigest(first), t: t(3)};
+  const at = Date.parse(t(4)), rows = [first, old, second];
+  assert.equal(modelAt(buildLaunchIndex(rows), role, at).model, 'm-2');
+  assert.equal(modelAt(buildLaunchIndex([...rows, late]), role, at).model, 'm-2');
+  for (const own of [{...late, stopOf: startDigest(second)}, {...late, stopOf: undefined}]) {
+    assert.equal(modelAt(buildLaunchIndex([...rows, own]), role, at).reason, 'no-launch');
+  }
 });

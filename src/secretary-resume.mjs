@@ -86,7 +86,7 @@ const heldKey = lock => path.join(fs.realpathSync(path.dirname(lock)), path.base
 
 // 역할별 복원 잠금을 잡는다. 얻으면 푸는 함수, 못 얻으면 null. kadan sleep도 이것을 쓴다(waitMs: 0).
 // 잠금에 주인(PID·시작 표지·부팅)을 적고, 지난 부팅에 남은 것이 확실한 잠금만 주인 기록을 휴지통으로 옮기고 이어받는다(dir-lock.mjs).
-// onReclaim(옮긴 경로): 되찾았을 때 한 번. onBlocked(이유): 되찾으려 했으나 휴지통으로 옮기지 못했을 때.
+// onReclaim(옮긴 경로, 주인 상태): 되찾았을 때 한 번. onBlocked(이유, 주인 상태): 되찾으려 했으나 휴지통으로 옮기지 못했을 때.
 export function acquireRecoveryLock(home, session, {waitMs = LOCK_WAIT_MS, bootTime = systemBootTime,
   onBlocked = () => {}, onReclaim = (dest, state) => console.error(state === 'ended'
     ? `도중에 끊긴 전송이 남긴 역할 잠금을 치웠다: ${dest}` : `지난 부팅에 남은 복원 잠금을 치웠다: ${dest}`), ...identity} = {}) {
@@ -95,7 +95,7 @@ export function acquireRecoveryLock(home, session, {waitMs = LOCK_WAIT_MS, bootT
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     let dest;
     try { dest = moveToTrash(home, file, `recovery-lock-${stamp}-${process.pid}-${name}`); }
-    catch (error) { onBlocked(error.message); throw error; }
+    catch (error) { onBlocked(error.message, state); throw error; }
     onReclaim(dest, state);
   };
   const release = acquireOwnedDirLock(lock, {...identity, waitMs, bootTime, discard});
@@ -117,13 +117,15 @@ export const recoveryLockState = lock => ownedLockState(lock, {bootTime: systemB
 
 export function withRecoveryLock(home, session, run, options = {}) {
   let blocked = '';
-  const onBlocked = why => { blocked = ` (지난 부팅의 잠금을 치우지 못함: ${why})`; };
+  const onBlocked = (why, state) => {
+    blocked = ` (${state === 'ended' ? '도중에 끊긴 전송' : '지난 부팅'}의 잠금을 치우지 못함: ${why})`;
+  };
   const release = acquireRecoveryLock(home, session, {...options, onBlocked});
   // 그 밖의 멈춘 잠금(도중에 죽은 restart 등)은 자동으로 치우지 않는다 — 사람이 확인하고 치우게 경로를 보인다.
   // lockBusy: 잠금을 못 잡았다는 표시(문장을 대조하지 않고 가르게 — kadan wake --json의 in-progress).
   if (!release) {
-    const lock = recoveryLockPath(home, session);
-    if (isSendLock(lock)) {
+    const lock = recoveryLockPath(home, session), {state, purpose} = recoveryLockState(lock);
+    if (!blocked && state === 'alive' && purpose === 'send') {
       throw Object.assign(new Error(`이 역할에 글을 보내는 중입니다. 잠시 뒤 다시 시도하세요: ${lock}`), {lockBusy: true});
     }
     throw Object.assign(new Error(`역할 복원이 진행 중입니다. 중복 실행하지 않습니다. 멈춘 잠금이면 확인 뒤 지운다: ${

@@ -36,7 +36,7 @@ export function buildLaunchIndex(entries) {
     byRole.set(entry.role, list);
     const open = list.at(-1)?.to === null ? list.at(-1) : null;
     if (entry.kind === 'stop') {
-      if (open) open.to = time(entry.t);
+      if (open && state?.stopped) open.to = time(entry.t); // 앞 세대를 끈 늦은 stop은 지금 구간을 닫지 않는다
       continue;
     }
     if (!hasLaunchCmd(entry)) {

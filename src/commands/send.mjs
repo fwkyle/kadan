@@ -275,7 +275,7 @@ function deliverMessage(argv, flags, command) {
         ...(peer ? {notificationGuard:{humanIdleMs:humanIdleMsFor(lastStartFor(session,entries))}} : {}),
       });
     } catch (error) {
-      try { hintEntries = snapshot.entries; } catch { /* 안내는 선택이다 */ }
+      try { snapshot.refresh(); hintEntries = snapshot.entries; } catch { /* 안내는 선택이다 */ }
       // 전달이 확인된 실패('sent': 기록만 실패)가 아니면 방금 쓴 차례를 되돌린다(best-effort).
       if (turnClaim && error.delivery !== 'sent') { revertTurnReturn(ledgerHome(), turnClaim); turnClaim = null; }
       // 붙여넣기 전에 멈춘 실패(입력 보호 보류·세션 없음·PID 변경)는 보관으로 돌린다(종료 0).

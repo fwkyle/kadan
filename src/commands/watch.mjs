@@ -33,6 +33,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { floor } from "../floor.mjs";
 import { appendLedger, ledgerHome, readLedger } from "../ledger.mjs";
+import { acquireSendLock } from "../secretary-resume.mjs";
 import { runWatch } from "../watch-runner.mjs";
 import { createStoppedWatch } from "../watch-stopped.mjs";
 import {createMachineMemoryWatch, readOngoingMachineAlert} from '../watch-machine-memory.mjs';
@@ -243,7 +244,7 @@ function forceFrees(selectedFloor,{code,message},copyModeStuck) {
 // 입력 보호는 강제 차례 없이 늘 지킨다(밀림 횟수도 세지 않는다). 재개 문구는 읽음 확인이 필요 없는 알림으로 보낸다.
 // 비용: 시작 기록은 세대마다 한 번만 원장 배열 전체에서 찾고(known), 그 뒤로는 새로 붙은 줄만 본다. 보류가 몇 시간 이어져도
 // 주기마다 배열 전체를 훑지 않는다. 원장이 10배면 세대당 그 한 번과 실제 전송 때 guardedSend의 훑기만 10배다.
-function autoContinueResumeSender(selectedFloor, readEntries, sendFresh) {
+function autoContinueResumeSender(selectedFloor, readEntries, sendFresh, home) {
   const known = new Map(); // 세션 → {generation, start, length(여기까지 본 원장 길이)}
   // 지금 세대의 시작 기록. snapshot 뒤에 이 세션의 start·stop이 붙었으면 PID가 같아도 다른 세대라 null이다
   // (관찰과 전송 사이에 같은 PID로 다시 시작한 세션에 보내고 옛 세대로 기록하지 않게 한다). 기준이 없거나 배열이 줄었어도 null.
@@ -278,6 +279,7 @@ function autoContinueResumeSender(selectedFloor, readEntries, sendFresh) {
     try { return readText(selectedFloor.read(session)); } catch { return null; }
   };
   return {
+    lock: role => acquireSendLock(home ?? ledgerHome(), sessionName(role), {waitMs: 0}),
     hold: (role, expectedPid, verify, cycle) => {
       const session = sessionName(role);
       const start = startFor(session, cycle);
@@ -371,7 +373,7 @@ export function createWatchSenders(readEntries, {selectedFloor=floor, tracker=nu
       assertNoChoiceDialog(selectedFloor, session);
       return selectedFloor.sendEnter(session);
     } : null,
-    autoContinueResume: selectedFloor.name === 'tmux' ? autoContinueResumeSender(selectedFloor, readEntries, sendFresh) : null,
+    autoContinueResume: selectedFloor.name === 'tmux' ? autoContinueResumeSender(selectedFloor, readEntries, sendFresh, home) : null,
     // Claude 계정 창 자동 선택(src/account-copy.mjs)의 키 전송 묶음. tmux 바닥에서만 준다(다른 바닥은 알림만).
     // 원장을 읽지 않는다: 세대는 감시 순회가 관찰한 pane PID(expectedPid)를 바닥이 지금 pane PID와 대조해 확인한다(다시 띄운 세션은 PID가 다르다).
     // 바닥은 키마다 세션 생존·pane PID·기록보기·사람 입력(30초)을 확인하고, 그 뒤 보내기 바로 앞에서 beforeKey(화면 재확인)를 부른다.

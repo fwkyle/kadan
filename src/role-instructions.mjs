@@ -14,6 +14,7 @@ import {effectiveCardRole,effectiveWorkOwner,workEntries} from './handover-state
 import {isMailTransfer} from './mail-routing.mjs';
 import {shellQuote} from './mail-instructions.mjs';
 import {createMailGenerations} from './mail-generation.mjs';
+import {withoutLateStops} from './lifecycle-tail.mjs';
 import {isRoleName as roleName} from './role-name.mjs';
 import {SOLO_PROFILE} from './solo-profile.mjs';
 
@@ -166,7 +167,7 @@ function facts(home,entries,{taskId,mailContext={},infer=false,cards:providedCar
 const SOLO_SELECTED={profile:null,source:SOLO_PROFILE};
 function explicitProfile({role,profile,entries,config}) {
   if (profile !== undefined) validateStartProfile(profile);
-  const latest=entries.filter(e=>e.role===role&&['start','stop'].includes(e.kind)).at(-1);
+  const latest=withoutLateStops(entries.filter(e=>e.role===role&&['start','stop'].includes(e.kind))).at(-1);
   const started=latest?.kind==='start' && latest.roleProfile != null ? validateStartProfile(latest.roleProfile) : null;
   // 꺼진 뒤에도 solo다: 마지막 사건이 stop이어도 가장 최근 시작 기록이 solo면 설정 roles의 프로필로 넘어가지 않는다
   // (끈 solo가 저장 우편을 읽을 때 조직 지침이 붙던 길). 판정은 배정 입구와 같다(solo-guard.mjs isSoloRole과 같은 규칙).

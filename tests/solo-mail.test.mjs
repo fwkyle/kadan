@@ -173,6 +173,17 @@ test(`0명이면 종료 코드 1, ${SOLO_MAIL_MAX}명을 넘으면 목록만 보
   assert.equal(f.floor.sent.length + f.sends().length, 0);
 });
 
+// 검수 da242b52-5
+test('다른 작업이 역할 잠금을 쥐어 보관한 우편은 입력 보호가 아니라 그 이유를 적는다', () => {
+  const f = fixture();
+  f.solo('proj-solo-1');
+  const r = run(f, ['공지'], {}, {deps: {send: options => guardedSend({...options, acquireLock: () => null})}});
+  assert.deepEqual(outcomes(r), {'proj-solo-1': 'stored'});
+  assert.equal(r.value.exitCode, 0);
+  assert.match(r.text, /^보관: proj-solo-1 — 다른 작업\(재우기·깨우기·재시작·끄기나 다른 전송\)이 이 역할을 쓰는 중이라 우편함에 넣었다/m);
+  assert.doesNotMatch(r.text, /^보관: .*입력 보호/m);
+});
+
 test('여섯 결과를 한 줄씩 가르고, 실패해도 나머지에게 계속 보내며, 하나라도 전달·보관이 아니면 종료 코드 1이다', () => {
   const f = fixture();
   const gone = f.solo('proj-solo-3');

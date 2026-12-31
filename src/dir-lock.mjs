@@ -76,6 +76,8 @@ export function ownedLockState(lock, {platform = process.platform, bootTime, boo
   const unknown = {state: 'unknown'};
   let file, owner;
   try {
+    // 잠금 자리가 링크면 가리킨 폴더의 기록을 읽지도 옮기지도 않는다.
+    if (!fs.lstatSync(lock).isDirectory()) return unknown;
     const names = fs.readdirSync(lock);
     if (names.length !== 1 || !OWNER_FILE.test(names[0])) return unknown;
     file = path.join(lock, names[0]);
@@ -111,9 +113,8 @@ export function ownedLockState(lock, {platform = process.platform, bootTime, boo
 // 되찾기는 폴더가 아니라 주인 파일의 이름을 바꾸는 것(rename)으로 겨룬다. 파일 이름이 잠금마다 달라서, 판단한 뒤 다른 쪽이 먼저 되찾아
 // 새로 잡았으면 바꿀 파일이 없어 실패한다 — 새 주인의 잠금을 건드릴 길이 없다. 이긴 쪽만 옛 기록을 옮기고 비워진 폴더를 그대로 이어받는다.
 // 지우기(unlink)로 겨루지 않는다: macOS는 같은 파일을 동시에 지운 여럿에게 모두 성공을 준다(2026-12-31 실측, 300판 중 299판).
-// 옮기지 못하면 원래 이름으로 되돌린다. 이 사이에 죽으면 모르는 파일이 든 잠금으로 남아 사람이 확인한다.
+// 옮기지 못하면 원래 이름으로 되돌리고, 다시 해도 같으므로 기다리지 않고 끝낸다. 이 사이에 죽으면 모르는 파일이 든 잠금으로 남아 사람이 확인한다.
 // reclaimEnded(기본 꺼짐): 이번 부팅에서 끝난 주인의 잠금도 되찾고, 기다리는 동안 주인이 죽는 것도 본다.
-//   휴지통으로 못 옮기면 다시 해도 같으므로 기다리지 않고 끝낸다.
 // purpose: 주인 기록에 적는 쓰임새. 'send'(글 보내기)가 남긴 잠금은 그 주인이 끝났으면 누가 잡든 되찾는다: 전송은 역할의 세션을
 //   바꾸지 않아 이어서 확인할 것이 없고, 자주 돌아 도중에 끊긴 하나가 그 역할의 전송·재우기를 계속 막게 된다.
 // releaseByRename(기본 꺼짐): 풀 때 폴더 이름부터 바꾼다. 이름이 바뀌는 순간 풀리므로 도중에 죽어도 빈 잠금이 남지 않고,
@@ -134,6 +135,7 @@ export function acquireOwnedDirLock(lock, { waitMs = LOCK_WAIT_MS, discard, plat
     }
   };
   const waitOrTakeOver = () => {
+    if (stuck) return false;
     if (!reclaimEnded) return acquireDirLock(lock, { waitMs });
     const deadline = Date.now() + waitMs;
     while (!stuck) {

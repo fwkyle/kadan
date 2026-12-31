@@ -168,7 +168,8 @@ export const instructedSince = (entries, role, since) => entries.some((entry) =>
 const reasonOf = (error) => String(error?.code ?? error?.message ?? error).split("\n")[0].slice(0, 120);
 
 export class AutoContinueResume {
-  // sender: { hold(role, pid, verify, cycle) → 보류 이유 글자 또는 null, send(role, message, pid, verify, cycle) } 또는 null(안 보낸다).
+  // sender: { hold(role, pid, verify, cycle) → 보류 이유 글자 또는 null, send(role, message, pid, verify, cycle),
+  //   lock(role) → 받는 역할의 잠금을 푸는 함수 또는 null(다른 작업이 쥠) } 또는 null(안 보낸다).
   //   verify(screen): 보내기 직전 다시 읽은 화면이 같은 멈춤인지. hold는 기록 전에 보는 일시 보류(사람 입력·화면 변경·세대 변경)다.
   //   cycle: { generation(세대 열쇠), snapshot(이번 순회가 관찰에 쓴 원장 길이), verifyEnter(screen)(Enter 직전 화면 확인) }.
   // home: 원장 홈 경로 또는 그것을 주는 함수(끔 파일 자리). 대상이 있는 주기에만 읽는다.
@@ -342,22 +343,38 @@ export class AutoContinueResume {
       let paused = false;
       try { paused = pausedNow ? pausedNow(seen.role) : false; } catch { paused = true; }
       if (paused) { this.print(`[감시sh] 자동 계속 멈춤 재개 ${session}: 이번 주기 보류(hold)`); continue; }
-      // 시도 줄을 먼저 쓴다. 못 쓰면 보내지 않는다(기록 없는 전송은 다음 주기·재시작 뒤 중복 전송이 된다).
-      try { this.write({ ...base, phase: "attempt" }); }
-      catch (error) { this.print(`[watch] 자동 계속 멈춤 재개 기록 실패(보내지 않음): ${error.message}`); continue; }
-      let result = "sent", reason = null, delivery = null;
-      try { this.sender.send(seen.role, NUDGE_MESSAGE, seen.pid, verify, cycle); }
-      catch (error) {
-        delivery = error?.delivery ?? "unknown";
-        // 화면에는 들어갔고 영수증 기록만 실패한 경우는 보낸 것이다.
-        if (delivery === "sent") reason = "receipt-failed";
-        else { result = "failed"; reason = reasonOf(error); }
+      // 받는 역할의 잠금을 시도 줄보다 먼저 얻는다: 다른 전송·재우기가 잠깐 쥔 것을 실패로 남기면 같은 멈춤을 다시 보내지 않고
+      // 시간당 횟수도 쓴다(KDN-TODO-015). 전송은 이 프로세스가 쥔 잠금을 그대로 쓴다.
+      let unlock = () => {};
+      try { if (this.sender.lock) unlock = this.sender.lock(seen.role); } catch (error) { unlock = null; held = reasonOf(error); }
+      if (!unlock) {
+        this.print(`[감시sh] 자동 계속 멈춤 재개 ${session}: 이번 주기 보류(${held ?? "역할 잠금 사용 중"})`);
+        continue;
       }
-      try { this.write({ ...base, result, ...(reason ? { reason } : {}), ...(delivery ? { delivery } : {}) }); }
-      catch (error) { this.print(`[watch] 자동 계속 멈춤 재개 결과 기록 실패: ${error.message}`); }
-      this.print(`[감시sh] 자동 계속 멈춤 재개 ${session}: ${result}${reason ? `(${reason})` : ""}`);
-      if (result === "sent") sent.add(session);
+      try { if (this.attempt({ base, session, seen, verify, cycle })) sent.add(session); }
+      finally {
+        try { unlock(); } catch (error) { this.print(`[watch] 역할 잠금을 풀지 못함: ${error.message}`); }
+      }
     }
     return sent;
+  }
+
+  // 시도 줄 → 전송 → 결과 줄. 보냈으면 true.
+  attempt({ base, session, seen, verify, cycle }) {
+    // 시도 줄을 먼저 쓴다. 못 쓰면 보내지 않는다(기록 없는 전송은 다음 주기·재시작 뒤 중복 전송이 된다).
+    try { this.write({ ...base, phase: "attempt" }); }
+    catch (error) { this.print(`[watch] 자동 계속 멈춤 재개 기록 실패(보내지 않음): ${error.message}`); return false; }
+    let result = "sent", reason = null, delivery = null;
+    try { this.sender.send(seen.role, NUDGE_MESSAGE, seen.pid, verify, cycle); }
+    catch (error) {
+      delivery = error?.delivery ?? "unknown";
+      // 화면에는 들어갔고 영수증 기록만 실패한 경우는 보낸 것이다.
+      if (delivery === "sent") reason = "receipt-failed";
+      else { result = "failed"; reason = reasonOf(error); }
+    }
+    try { this.write({ ...base, result, ...(reason ? { reason } : {}), ...(delivery ? { delivery } : {}) }); }
+    catch (error) { this.print(`[watch] 자동 계속 멈춤 재개 결과 기록 실패: ${error.message}`); }
+    this.print(`[감시sh] 자동 계속 멈춤 재개 ${session}: ${result}${reason ? `(${reason})` : ""}`);
+    return result === "sent";
   }
 }
