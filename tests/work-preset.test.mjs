@@ -420,6 +420,98 @@ test('실물 CLI+격리 tmux: neon-루프 업무의 감독·작업자·어려움
   } finally { r.cleanup(); }
 });
 
+// 위 시험은 발령 검사를 guardedSend 함수로 직접 부른다. 명령이 업무·카드·프로필을 잘못 넘기면 그 시험은 모르므로,
+// 여기서는 사람이 치는 두 발령 명령을 자식 프로세스로 돌려 창에 들어간 글과 원장을 본다(KDN-TODO-110).
+test('실물 CLI 발령(work execute --assign --dispatch · dispatch --task): 업무 프리셋과 맞는 세션만 받고 원장에 프리셋·실행기를 남긴다', {skip: !hasTmux}, () => {
+  const f = makeHome();
+  // 발령은 창의 실제 프로세스(실행기 이름·모델)를 확인하고 글을 붙인다. 받은 글을 파일에 적는 가짜 실행기로 바꾼다.
+  for (const name of ['agy', 'codex']) {
+    fs.writeFileSync(path.join(f.bin, name), `#!${process.execPath}
+const fs = require('node:fs'), file = ${JSON.stringify(f.home)} + '/' + process.env.KADAN_ROLE;
+if (process.stdin.isTTY) process.stdin.setRawMode(true);
+process.stdin.on('data', data => { fs.appendFileSync(file + '.received', data); process.stdout.write('\\x1b[2J\\x1b[H› '); });
+process.stdout.write('› ');
+fs.writeFileSync(file + '.ready', 'ok');
+`, {mode: 0o755});
+  }
+  const received = role => {
+    try { return fs.readFileSync(path.join(f.home, `${role}.received`), 'utf8'); } catch { return ''; }
+  };
+  const until = (check, what) => {
+    for (let i = 0; i < 200 && !check(); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    assert.ok(check(), `기다렸지만 되지 않음: ${what}`);
+  };
+  const body = path.join(f.home, 'body.md');
+  fs.writeFileSync(body, `# 지시\n\n## 읽고 시작할 것\n- ${CLI} — 시험용 문서\n`);
+  const r = cliRig('dispatch', f);
+  try {
+    const sides = {
+      'neon-루프': {work: 'repo-d/w-neon', role: 'wd-neon', shown: 'agy · gemini-4-neon-high',
+        choice: {runner: 'agy', model: 'gemini-4-neon-high'}},
+      B: {work: 'repo-d/w-b', role: 'wd-b', shown: 'codex · gpt-6-sol · high',
+        choice: {runner: 'codex', model: 'gpt-6-sol', effort: 'high'}},
+    };
+    for (const [preset, {work, role}] of Object.entries(sides)) {
+      r.ok('work', 'create', work, '--title', '발령 업무', '--goal', '목표', '--scope', '범위', '--acceptance', '조건',
+        '--owner', 'wd-boss', '--board', 'wd', '--repo-path', f.repo, '--preset', preset);
+      r.ok('start', role, '--hidden', '--no-prompt', '--profile', 'worker', '--work', work);
+      until(() => fs.existsSync(path.join(f.home, `${role}.ready`)), `${role} 가짜 실행기 준비`);
+    }
+    let round = 0;
+    const execute = (work, role, ...extra) => r.run('work', 'execute', work,
+      '--revision', String(new WorkStore(f.home).get(work).revision), '--phase', 'implementation',
+      '--round', String(++round), '--title', `실행 ${round}`, '--body-file', body, '--note', '발령', '--assign', role, ...extra);
+    // 경로마다 [발령 명령의 결과, 그 실행 주소]를 준다. dispatch는 업무를 적지 않아 실행 주소로 업무 프리셋을 찾는 길을 탄다.
+    const routes = {
+      'work execute --dispatch': (work, role, order) => {
+        const out = execute(work, role, '--dispatch', order);
+        return [out, new WorkStore(f.home).get(work).executions.at(-1).key];
+      },
+      'dispatch --task': (work, role, order) => {
+        const made = execute(work, role);
+        assert.equal(made.status, 0, made.stderr);
+        const {key} = JSON.parse(made.stdout).card;
+        return [r.run('dispatch', role, '--task', key, order), key];
+      },
+    };
+    const sendsOf = key => readLedger(f.home).filter(e => e.kind === 'send' && e.executionKey === key);
+    for (const [route, go] of Object.entries(routes)) {
+      for (const [preset, {work, role, shown, choice}] of Object.entries(sides)) {
+        const where = `${route} · ${preset}`;
+        // (a) 업무 프리셋으로 띄운 세션: 창에 들어가고, 발령 줄에 프리셋과 실행기가 적힌다.
+        const order = `통과 지시 ${round}`;
+        const [passed, key] = go(work, role, order);
+        assert.equal(passed.status, 0, `${where}: ${passed.stderr}`);
+        const sends = sendsOf(key);
+        assert.equal(sends.length, 1, where);
+        assert.equal(sends[0].role, role, where);
+        assert.ok(sends[0].taskId, where);
+        assert.equal(sends[0].settingsPreset, preset, where);
+        assert.deepEqual(sends[0].runnerChoice, choice, where);
+        assert.equal(sends[0].launchSource, 'settings', where);
+        assert.equal(sends[0].runnerGuard, undefined, where);
+        until(() => received(role).includes(order), `${where} 지시 도착`);
+
+        // (b) 다른 프리셋으로 띄운 세션: 거절하고 업무 프리셋을 안내한다. 창·원장에는 아무것도 남지 않고 카드는 assigned 그대로다.
+        const other = Object.values(sides).find(side => side.role !== role);
+        const wrong = `거절 지시 ${round}`;
+        const [refused, refusedKey] = go(work, other.role, wrong);
+        assert.equal(refused.status, 1, `${where}: ${refused.stderr}`);
+        assert.ok(refused.stderr.includes(`프리셋 ${preset} worker 기본값 = ${shown}`), `${where}: ${refused.stderr}`);
+        assert.ok(refused.stderr.includes(`--profile worker --preset ${preset}로 새로 띄워 보내라`), `${where}: ${refused.stderr}`);
+        // 다시 보낼 명령의 예외 옵션은 오류 코드가 KADAN_STALE_RUNNER일 때만 붙는다(work-command.mjs notSentLine).
+        if (route !== 'dispatch --task') {
+          assert.match(refused.stderr.trim().split('\n').at(-1), /다시 보내기: kadan dispatch .* --allow-old-runner /, where);
+        }
+        assert.deepEqual(sendsOf(refusedKey), [], where);
+        const card = new CardStore(f.home).get(refusedKey);
+        assert.deepEqual([card.status, card.role], ['assigned', other.role], where);
+        assert.ok(!received(other.role).includes(wrong), where);
+      }
+    }
+  } finally { r.cleanup(); }
+});
+
 test('비교 모드 ON: 명시 프리셋 우선(compare-pick 없음), 미지정 업무는 비교 모드 유지, compareReport 정상 집계', {skip: !hasTmux}, () => {
   const f = makeHome();
   setCompare(f.home, {enabled: true, presets: 'B,neon-루프', revision: 1, by: 'test', reason: '비교 켜기', record: () => {}});

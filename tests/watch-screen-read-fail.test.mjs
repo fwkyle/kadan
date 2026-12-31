@@ -15,7 +15,9 @@ import {WAITING_CAP_MS} from '../src/watch-waiting-stop.mjs';
 
 // 살아 있는 작업자의 화면을 tmux가 못 읽은 순회(capture-pane 종료 코드가 0이 아님)를 '화면이 바뀌었다'로 읽지 않는다(2026-12-27).
 // 격리 tmux에 진짜 세션을 띄우고, PATH 앞에 둔 가짜 tmux가 작업자의 capture-pane만 실패시킨다(나머지 명령은 진짜 tmux로 넘긴다).
-// 시계·전송기는 가짜다. 감시기는 실제 바닥(tmuxFloor)과 capturePane을 그대로 쓴다.
+// 시계·전송기는 가짜다. 감시기는 실제 바닥(tmuxFloor)과 capturePane을 그대로 쓰고, 세션 목록만 띄운 두 세션으로 고정한다.
+// 목록을 순회마다 실제로 읽으면 부하로 한 번만 실패해도 감시기가 그 순회를 통째로 쉬어 기대 순회가 밀린다(KDN-TODO-1137).
+// 목록 읽기 실패 때의 동작은 watch-session-list-failure.test.mjs가 본다.
 delete process.env.TMUX;
 delete process.env.TMUX_PANE;
 // 실행기가 준 소켓은 모든 시험 파일이 함께 쓴다. 다른 파일이 거기에 kill-server를 치면 이 시험의 세션이 도중에 죽어
@@ -74,10 +76,14 @@ setInterval(() => {
   };
   if (!blankWorker) waitFor('first screen');
   waitFor('first screen', bossSession);
+  const live = [session, bossSession].map(name =>
+    ({session: name, alive: true, pid: tmuxFloor.pid(name), attached: '0', created: epoch / 1000}));
+  for (const {session: name, pid} of live) assert.ok(pid, `${name}: 세션 PID를 읽었다`);
   const start = (role, panePid) => ({kind: 'start', role, session: `kadan-${role}`, panePid, harness: 'codex', model: 'm', t: stamp(0)});
   return {
     worker, boss, failSession: `kadan-${failRole}`,
-    starts: [start(worker, tmuxFloor.pid(session)), start(boss, tmuxFloor.pid(bossSession))],
+    floor: {...tmuxFloor, list: () => live},
+    starts: [start(worker, live[0].pid), start(boss, live[1].pid)],
     fail: on => { if (on) fs.writeFileSync(failFlag, ''); else if (fs.existsSync(failFlag)) fs.renameSync(failFlag, `${failFlag}.off`); },
     show: text => {
       const lines = text.split('\n');
@@ -100,7 +106,7 @@ async function simulate(f, {cycles, intervalMs = MINUTE, activity = 'running', f
   const controller = new AbortController();
   before();
   await runWatch({signal: controller.signal, intervalMs, stallN, stallAfterMs: stallN * intervalMs, idleMs: 1_000 * MINUTE,
-    parents: new Map([[worker, boss], [boss, '@user']]), routes: new Map(), superRole: null, now: () => epoch + cycle * intervalMs, floor: tmuxFloor,
+    parents: new Map([[worker, boss], [boss, '@user']]), routes: new Map(), superRole: null, now: () => epoch + cycle * intervalMs, floor: f.floor,
     readEntries: () => entries, readCards: () => [card], readWorks: () => [], readDecisions: () => [],
     sendAlert: (role, message) => sent.push({cycle, role, message}), sendNudge: () => {},
     record: e => { entries.push({...e, t: stamp(cycle * intervalMs)}); rows.push({...e, cycle}); },

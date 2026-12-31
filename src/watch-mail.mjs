@@ -168,12 +168,13 @@ function eligibleLetters(entries, cards, works, now, graceMs, parents, letters =
     // 저장만 된 우편(창에 키로 전달된 적 없음, keyDelivery 없음)은 아무도 못 본 채 5분 묻히지 않게 유예 0. 비서는 제외.
     const neverKeyed = mail.transport === 'mailbox' && mail.keyDelivery == null;
     const storedOnly = neverKeyed && recipient(mail) !== SECRETARY;
-    // 비서 앞은 슈퍼감독이 보낸 것만 유예 0이다(TODO:KDN-TODO-245). 닫힌 업무에 연결된 우편을 빼는 규칙은 그대로다.
+    // 비서 앞은 슈퍼감독이 보낸 것만 유예 0이고(TODO:KDN-TODO-245), 아래 닫힌 업무 예외도 받는다(TODO:KDN-TODO-1162).
     const superToSecretary = neverKeyed && recipient(mail) === SECRETARY && fromSuper(mail);
     if (now - at < (deferredPeer || discordMail || storedOnly || superToSecretary ? 0 : graceMs)) continue;
     // 저장 전용 우편은 받는 쪽이 아직 못 본 편지다. 보낸 직후 업무가 done/cancelled로 닫혀도(완료 알림이 흔한 경우:
     // 2026-10-20 retire_ooo 246c6a15·fefff233이 닫힘 7~12초 전에 저장됐다) 알림은 한 번 나가야 한다. 일시정지(hold)와 슈퍼끼리 peer 우편은 기존대로 닫힌 업무를 따른다.
-    if (!related.some(work => work.status !== 'open' && !(storedOnly && !deferredPeer && work.status !== 'hold'))) out.push({mail, stage: 'legacy'});
+    const evenClosed = (storedOnly && !deferredPeer) || superToSecretary;
+    if (!related.some(work => work.status !== 'open' && !(evenClosed && work.status !== 'hold'))) out.push({mail, stage: 'legacy'});
   }
   return out;
 }

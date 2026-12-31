@@ -1,5 +1,4 @@
 // Why: 복원 판단은 가짜 입출력으로 검증하고, 실제 실행은 기존 start·send CLI 경계로만 한다.
-import os from 'node:os';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
@@ -7,17 +6,10 @@ import {readSystemLedger} from './ledger.mjs';
 import {readWindowSetting} from './window-setting.mjs';
 import {rottieConnectivity} from './floor-tmux.mjs';
 import {readAsRestoreRefusal} from './start-as.mjs';
+export {systemBootTime} from './dir-lock.mjs';
 
 export const restoreStartDigest = entry => createHash('sha256').update(JSON.stringify(entry)).digest('hex');
 const cli = fileURLToPath(new URL('./cli.mjs', import.meta.url));
-
-export function systemBootTime({platform = process.platform, run = spawnSync, now = Date.now(),
-  uptime = os.uptime} = {}) {
-  if (platform !== 'darwin') return now - uptime() * 1000;
-  const result = run('sysctl', ['-n', 'kern.boottime'], {encoding: 'utf8', timeout: 5000});
-  const seconds = result.status === 0 && String(result.stdout).match(/\bsec\s*=\s*(\d+)/)?.[1];
-  return seconds ? Number(seconds) * 1000 : NaN;
-}
 
 export function restoreEnvironment({home, setting, connected, env = process.env}) {
   const clean = {...env, KADAN_HOME: home, KADAN_ROLE: 'autostart'};

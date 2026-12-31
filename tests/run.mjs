@@ -56,7 +56,8 @@ delete env.KADAN_TEST_NOTIFY_SINK; // 시험 파일이 필요할 때 스스로 �
 env.KADAN_MEMORY_CHECK = 'off'; // 무거운 명령의 메모리 보호(kadan limit run의 시작 전 확인·실행 중 보호)를 끈다: 시험이 실제 맥 측정값에 걸려 멈추지 않게. 운영 기본은 켜짐(tests/heavy-limit.test.mjs)
 env.KADAN_ALT_CHECK_MS ??= '0'; // 시작 뒤 풀스크린 확인의 기다림을 끈다(전용 시험만 켠다)
 for (const name of ['KADAN_ROLE', 'KADAN_ROTTIE_BIN', 'KADAN_TRASH_DIR', 'KADAN_LITE_SOCKET', 'KADAN_LITE_HOME',
-  'KADAN_ALLOW_LIVE_FLOOR', 'KADAN_ALLOW_FAKE_ROTTIE', 'KADAN_PANE_SOCKET', 'TMUX', 'TMUX_PANE']) {
+  'KADAN_ALLOW_LIVE_FLOOR', 'KADAN_ALLOW_FAKE_ROTTIE', 'KADAN_PANE_SOCKET', 'TMUX', 'TMUX_PANE',
+  'CARGO_BUILD_JOBS']) { // kadan limit run rust는 이미 있는 값을 존중해, 셸 값이 있으면 heavy-limit 시험이 떨어졌다
   delete env[name];
 }
 // 이 실행의 표지. 소켓이 실행 폴더 밖(/tmp/kr-* 등)인 tmux 서버와 cwd가 저장소인 도우미도 끝에 가려낸다.

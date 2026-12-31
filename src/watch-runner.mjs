@@ -48,6 +48,7 @@ import {
 } from "./watch-super-first.mjs";
 import { applyWingmanRoute, WINGMAN_BASIS } from "./autopilot-wingman.mjs";
 import { runDailyHierarchyPrune } from "./watch-prune.mjs";
+import { saveHierarchySnapshot } from "./handover.mjs";
 import { createOcxRefresher, codexBasis, generationStart, ocxAlertLine, OCX_REFRESH_INTERVAL_MS } from "./ocx-refresh.mjs";
 import { spawnSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
@@ -463,6 +464,12 @@ export async function runWatch({
   // 다음 주기가 쓸 최신 관계. 즉시 읽기는 이것만 바꾸고, 주기마다 관계표를 읽기 직전에 parents로 옮긴다.
   // 그래서 진행 중 주기의 parents는 그 주기 동안 바뀌지 않는다(새 Map으로 바꿔 끼우므로 붙잡힌 옛 Map도 그대로다).
   let latestParents = parents;
+  // 읽은 관계표 원문을 파일 하나에 남긴다. 인계 finish가 그 사이 바뀐 표를 이것으로 확인한다. 못 써도 감시는 이어간다.
+  const keepHierarchyText = loaded => {
+    if (typeof loaded.text !== "string") return;
+    try { saveHierarchySnapshot(homeNow(), loaded.text); }
+    catch (error) { print(`[watch] 관계표 사본 저장 실패(감시는 계속한다): ${error.message}`); }
+  };
   const hierarchyChanges = loadHierarchy && hierarchyPath && watchHierarchy ? watchHierarchy(hierarchyPath) : null;
   // 끝내라는 신호가 오면 감시 핸들·디바운스 타이머를 바로 닫는다(끝난 뒤 쌓인 변경을 기록하지 않는다).
   const closeHierarchyChanges = () => hierarchyChanges?.close();
@@ -475,6 +482,7 @@ export async function runWatch({
     try {
       const loaded = loadHierarchy();
       if (loaded.hash === hierarchyHash) return;
+      keepHierarchyText(loaded);
       rawRecord({kind:"hierarchy-loaded",path:loaded.path,hash:loaded.hash,pid:process.pid,by:"watch"});
       latestParents = loaded.parents;
       hierarchyHash = loaded.hash;
@@ -612,6 +620,7 @@ export async function runWatch({
       // 다음 주기에 다시 기록한다(2026-12-11 hierarchy:unreadable 오분류). 기록하기 전에는 지문·관계를 바꾸지 않는다.
       if (loaded && loaded.hash !== hierarchyHash) {
         let recorded = true;
+        keepHierarchyText(loaded);
         try { record({kind:"hierarchy-loaded",path:loaded.path,hash:loaded.hash,pid:process.pid,by:"watch"}); }
         catch (error) {
           if (isDatabaseBusy(error)) throw error;

@@ -1,5 +1,5 @@
 // 시작(start) 기록 한 줄의 모양. 받은 값만으로 만들고 바닥·창을 부르지 않는다(cli-start-support.mjs에서 옮김).
-import { shownHarnessOf, splitEnvPrefix } from "./ai-identity.mjs";
+import { commandWords, shownHarnessOf, splitEnvPrefix } from "./ai-identity.mjs";
 import { conversationOf } from "./conversation-ref.mjs";
 import { modelFromCommand } from "./cli-family.mjs";
 import { INLINE_FLAG } from "./inline-screen.mjs";
@@ -17,7 +17,8 @@ export function describeStartCmd(cmd) {
   const tokens = rest.split(/\s+/);
   let index = 0;
   while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index])) index += 1;
-  // 모델: 원래 코드(main 4176552)의 읽기가 값을 내면 그 값이다. 등록 실행기가 아니어도 읽는 것은 카단이 만든 비서 명령 꼴뿐이다:
+  // 모델: 원래 코드(main 4176552)의 읽기가 값을 내면 그 값이다(프롬프트 글에서 잡은 오독은 뺀다 — 아래 misread).
+  // 등록 실행기가 아니어도 읽는 것은 카단이 만든 비서 명령 꼴뿐이다:
   // 환경변수 접두를 뺀 모든 낱말이 각각 통째로 따옴표에 싸여 있다(serializeWords가 만든 꼴).
   // 예외 하나: withInlineScreen이 끝에 따옴표 없이 붙이는 `--no-alt-screen`은 허용한다(실제 비서 명령이 그 꼴이다).
   const words = tokens.slice(index);
@@ -30,9 +31,18 @@ export function describeStartCmd(cmd) {
   // 2026-09-12 실측), 값이 나오면 그것을 쓴다. 못 읽었으면 카단이 만든 꼴의 `--model` 다음 낱말, 그다음 등록 실행기의
   // 옵션 자리(modelFromCommand)를 읽는다.
   const at = plain.indexOf("--model");
-  const model = rest.match(/--model[=\s]+["']*([^\s"']+)["']*/)?.[1]
+  const matched = rest.match(/--model[=\s]+["']*([^\s"']+)["']*/)?.[1];
+  const optionModel = modelFromCommand(rest);
+  // 원래 읽기는 따옴표를 가리지 않아 프롬프트 글 안의 `--model demo`도 잡는다. 옵션 자리의 모델이 따로 있고 잡은 값이
+  // 어느 `--model` 옵션의 값도 아니면 오독이므로 옵션 자리 값을 쓴다(TODO-1164). 옵션 값을 잡았으면 그대로 둔다.
+  // 옵션 종료 기호(`--`) 뒤는 프롬프트라 옵션으로 보지 않는다(modelFromCommand와 같은 경계).
+  const all = optionModel ? commandWords(rest) : [];
+  const options = all.includes("--") ? all.slice(0, all.indexOf("--")) : all;
+  const misread = optionModel && matched && !options.some((word, i) =>
+    word === `--model=${matched}` || (word === "--model" && options[i + 1] === matched));
+  const model = (misread ? optionModel : matched)
     ?? (cameFromKadan && at >= 0 ? plain[at + 1] : undefined)
-    ?? modelFromCommand(rest);
+    ?? optionModel;
   return {
     ...(harness ? { harness } : {}),
     ...(model ? { model } : {}),

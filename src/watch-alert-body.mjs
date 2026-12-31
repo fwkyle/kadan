@@ -221,13 +221,14 @@ function idleSelfText(alert) {
 // 멈춤 줄에 붙는 이어가기 명령 안내. 실제 `--nudge`가 깨우지 못하는 화면이면(nudgeable: false) 붙이지 않는다.
 const nudgeHint = (alert) => (alert.nudgeable === false ? null : resumeHint(alert.line, alertRole(alert)));
 
-// 창이 막혀 5번 밀려도 넣지 않는 사유와 그 문구. 사람이 그 창에서 고르거나 닫아야 풀린다(강제 차례에도 바닥이 거절한다).
+// 창이 막혀 5번 밀려도 넣지 않는 사유와 그 문구. 사람이 그 창에서 고르거나 닫거나 기록 보기를 끝내야 풀린다(강제 차례에도 바닥이 거절한다).
 const HOLD_UNTIL = {
   KADAN_CHOICE_DIALOG: "그 창이 사람 선택 창에 멈춰 있어 닫힐 때까지 넣지 않음",
   KADAN_CHOICE_SCREEN_UNREADABLE: "그 창의 화면을 읽지 못해 선택 창인지 확인될 때까지 넣지 않음",
   KADAN_TRUST_PROMPT: "그 창이 신뢰 확인 창에 멈춰 있어 처리될 때까지 넣지 않음",
   KADAN_HERDR_TRUST_PROMPT: "그 창이 신뢰 확인 창에 멈춰 있어 처리될 때까지 넣지 않음",
   KADAN_QUESTION_DIALOG: "그 창이 질문 창에 멈춰 있어 답하거나 닫을 때까지 넣지 않음",
+  KADAN_HERDR_SCROLLED: "그 창이 과거 기록을 보는 중이라 기록 보기가 끝날 때까지 넣지 않음",
 };
 
 export function formatAlertBody(alert, now = null) {
