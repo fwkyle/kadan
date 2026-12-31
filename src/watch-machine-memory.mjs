@@ -74,25 +74,27 @@ export function machineMemoryBody({stage, sample}, processes = []) {
 
 // 앞 감시기가 이미 알린 위급이 지금도 이어지는 사고면 {since, stage}, 아니면 null(다시 울린다).
 // 조용히 넘어가는 쪽이므로 다음을 모두 확인한 때만 값을 준다: 닫히지 않은 마지막 기록이 실제로 전달됐고(delivered) 단계가 있으며,
-// 그 뒤 재부팅하지 않았고, 감시가 '멈춤' 기준(15분) 넘게 끊기지 않았다(끊긴 사이의 회복은 아무도 못 봤다).
-// 첫 울림을 늦추지 않게 전체 원장 대신 종류 색인으로 마지막 줄만 읽고, 잠겨 있으면 timeoutMs만 기다렸다 던진다(부르는 쪽이 울린다).
-// 원장이 10배면? 순회 기록은 끝의 한 줄이다. 기기 경보는 마지막 기기 경보 뒤에 쌓인 다른 경보 수만큼 지나간다.
-export function readOngoingMachineAlert(home, {now = Date.now(), bootedAt = Date.now() - os.uptime() * 1000,
+// 그 뒤 재부팅하지 않았고, 그 알림부터 지금까지 감시가 한 번도 '멈춤' 기준(15분) 넘게 끊기지 않았다(끊긴 사이의 회복은 아무도 못 봤다).
+// 마지막 순회만 보지 않는다: 끊긴 뒤 다시 켠 감시기가 남긴 순회 한 줄이 옛 사고를 되살리면 새 위급이 묻힌다.
+// 첫 울림을 늦추지 않게 전체 원장 대신 종류 색인으로 읽고, 잠겨 있으면 timeoutMs만 기다렸다 던진다(부르는 쪽이 울린다).
+// 원장이 10배면? 그 알림 뒤에 쌓인 다른 경보와 순회 기록(5분에 한 줄, 하루 288줄) 수만큼만 지나가고, 끊긴 곳을 만나면 바로 멈춘다.
+export function readOngoingMachineAlert(home, {now = Date.now(), bootedAt = now - os.uptime() * 1000,
   timeoutMs = 1000} = {}) {
   let db;
   try { db = new DatabaseSync(storagePath(home), {readOnly: true, timeout: timeoutMs}); } catch { return null; }
   try {
-    const last = (kind, more = '', ...args) => {
-      const row = db.prepare(`SELECT payload FROM events WHERE ${SYSTEM_ROWS} AND stream=?
-        AND json_extract(payload,'$.kind')=?${more} ORDER BY seq DESC LIMIT 1`).get(ledgerStreams.system, kind, ...args);
-      return row ? JSON.parse(row.payload) : null;
-    };
-    const alert = last('alert', " AND instr(payload,?)>0 AND json_extract(payload,'$.id')=?", ID, ID);
+    const rows = `FROM events WHERE ${SYSTEM_ROWS} AND stream=? AND json_extract(payload,'$.kind')=?`;
+    const found = db.prepare(`SELECT seq, payload ${rows} AND instr(payload,?)>0 AND json_extract(payload,'$.id')=?
+      ORDER BY seq DESC LIMIT 1`).get(ledgerStreams.system, 'alert', ID, ID);
+    const alert = found ? JSON.parse(found.payload) : null;
     if (!alert || alert.resolved === true || alert.delivered !== true || ![1, 2].includes(alert.stage)) return null;
     const alertedAt = Date.parse(alert.t);
     if (!Number.isFinite(alert.since) || !(alertedAt >= bootedAt)) return null;
-    const watchedAt = Math.max(alertedAt, Date.parse(last('watch-cycle')?.t) || 0);
-    return now - watchedAt <= CYCLE_STALE_MS ? {since: alert.since, stage: alert.stage} : null;
+    let later = now;
+    const joins = at => { const near = later - at <= CYCLE_STALE_MS; later = at; return near; }; // 못 읽은 시각(NaN)은 거짓이다
+    for (const cycle of db.prepare(`SELECT json_extract(payload,'$.t') AS t ${rows} AND seq>? ORDER BY seq DESC`)
+      .iterate(ledgerStreams.system, 'watch-cycle', found.seq)) if (!joins(Date.parse(cycle.t))) return null;
+    return joins(alertedAt) ? {since: alert.since, stage: alert.stage} : null;
   } finally { db.close(); }
 }
 

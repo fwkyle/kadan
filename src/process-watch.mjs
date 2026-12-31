@@ -17,10 +17,14 @@ const TOP_SESSIONS = 3;
 // ps에 묻는 열. lstart(시작 시각)는 같은 번호를 다시 쓴 다른 프로세스를 가르는 데만 쓴다. 명령줄(args·command)은 묻지 않는다.
 export const PS_ARGS = Object.freeze(["-axo", "pid=,ppid=,rss=,etime=,lstart=,comm="]);
 // 시작 시각이 늘 같은 글자(영어 요일·달, UTC)로 나오게 한다. 동기·비동기 수집이 같이 쓴다.
-export const psOptions = () => ({ encoding: "utf8", env: { ...process.env, LC_ALL: "C", TZ: "UTC" } });
+// spawnSync 기본 상한 1 MiB는 프로세스 약 8천 개면 넘친다. 다른 전체 ps 호출과 같은 상한을 둔다.
+export const psOptions = () => ({
+  encoding: "utf8", maxBuffer: 16 << 20, env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
+});
 // Linux의 ps는 같은 프로세스의 시작 시각을 1초쯤 다르게 낼 수 있다(부팅 시각에서 거꾸로 계산).
 const SAME_START_MS = 2000;
-// 지속 중이던 큰 프로세스가 한 주기 내려갔을 때 시계를 들고 있는 상한. 마지막으로 넘은 수집부터 잰다(수집이 끊긴 시간 포함).
+// 넘는 것을 보지 못한 채 시계를 들고 있는 상한. 마지막으로 넘은 수집부터 잰다(수집이 끊긴 시간 포함).
+// 아직 지속 시간을 못 채운 시계와 한 번 내려간 시계에 건다(continuesClock).
 const DIP_HOLD_MS = 10 * 60_000;
 
 // 시작값. 설정(runner-settings.json의 processWatch)이 비거나 잘못되면 키별로 이 값으로 돈다.
@@ -137,13 +141,13 @@ function newGroup(session) {
 
 // 화면 기록 도우미(output-log.mjs의 pipe-pane 명령): tmux 서버가 직접 띄운 `셸 → gzip·split` 또는 홀로 선 gzip·split.
 // 세션마다 하나씩 세션만큼 오래 사는 정상 프로세스라 '오래 남은 작은 프로세스' 수에서만 뺀다.
-// 이름만으로 정하지 않는다: pane의 프로세스이거나, 자식이 없거나 다른 자식이 있는 셸처럼 이 구조로 확인되지 않으면 전처럼 센다.
+// 이름만으로 정하지 않는다: 자신이나 자식이 pane의 프로세스이거나, 자식이 없거나 다른 자식이 있는 셸처럼 이 구조로 확인되지 않으면 전처럼 센다.
 const RECORDER_SHELLS = ["bash", "sh"];
 const RECORDER_TOOLS = ["gzip", "split"];
 function recorderPids(children, serverPid, paneSession) {
   const found = new Set();
   const childrenOf = (row) => children.get(row.pid) ?? [];
-  const isTool = (row) => RECORDER_TOOLS.includes(row.name) && !childrenOf(row).length;
+  const isTool = (row) => RECORDER_TOOLS.includes(row.name) && !childrenOf(row).length && !paneSession.has(row.pid);
   for (const row of children.get(serverPid) ?? []) {
     if (paneSession.has(row.pid)) continue;
     const kids = childrenOf(row);
@@ -223,10 +227,10 @@ export function buildSnapshot(rows, serverPid, panes, bigMb = DEFAULT_THRESHOLDS
 
 // 반환 {ok:true, ...snapshot} | {ok:false, reason}. 못 읽으면 0개로 꾸미지 않는다.
 // platform·readExe는 시험이 갈아 끼운다(기본은 이 기계).
-// 실제로 명령을 실행할 때는 다른 tmux 호출과 같이 운영 바닥 보호를 먼저 거친다(어긋나면 던진다).
+// 실제로 명령을 실행할 때는 다른 tmux 호출과 같이 운영 바닥 보호를 먼저 거친다(어긋나면 던진다). 판정은 실제로 부를 소켓으로 한다.
 // 부르는 쪽은 던진 것도 '못 읽음'으로 다룬다. 비동기 수집은 tmuxAsync가 이미 거친 뒤 결과만 넘긴다.
 export function collectProcesses(spawn, { socket, bigMb, platform, readExe }) {
-  if (spawn === spawnSync) assertNotLiveFloor();
+  if (spawn === spawnSync) assertNotLiveFloor(socket ? { ...process.env, KADAN_SOCKET: socket } : process.env);
   const panesResult = spawn(
     "tmux",
     ["-u", "-L", socket, "list-panes", "-a", "-F", "#{pid} #{session_name} #{pane_pid}"],
@@ -313,18 +317,22 @@ export function alertText(snapshot, signals) {
 
 // 큰 프로세스 시계: PID → {since 처음 넘은 시각, startedAt 프로세스 시작 시각(모르면 null), seenAt 마지막으로 넘은 시각,
 // low 직전 수집에서 기준 아래였는가}. 수집마다 새로 만들므로 지금 큰 것과 한 주기 봐주는 것만 남는다(끝난 PID가 쌓이지 않는다).
+const filledClock = (prior, sustainMs) => prior.seenAt - prior.since >= sustainMs;
+
 // 지금 큰 프로세스가 앞 시계의 그 프로세스인가. 시작 시각을 한쪽이라도 모르면 PID만 보되, 내려갔던 것은 이어 주지 않는다.
-function continuesClock(prior, proc, at) {
+// 마지막으로 넘은 지 DIP_HOLD_MS가 지났으면 버린다: 수집이 실패한 시간을 새 경보의 지속 시간으로 세지 않는다.
+// 이미 지속 시간을 채웠고 내려간 적 없는 시계만 예외다: 버리면 열린 경보가 헛되이 닫혔다가 새 사고로 다시 울린다.
+function continuesClock(prior, proc, at, sustainMs) {
   if (!prior) return false;
   if (prior.startedAt == null || proc.startedAt == null) return !prior.low;
   if (Math.abs(prior.startedAt - proc.startedAt) > SAME_START_MS) return false;
-  return !prior.low || at - prior.seenAt <= DIP_HOLD_MS;
+  return at - prior.seenAt <= DIP_HOLD_MS || (!prior.low && filledClock(prior, sustainMs));
 }
 
 // 이번 수집에서 기준 아래로 내려간(또는 안 보이는) 프로세스의 시계를 한 주기 더 들고 있을 것인가.
 // 이미 지속 시간을 채운 것만이다: 새로 여는 데 필요한 지속은 전처럼 한 번이라도 내려가면 처음부터 잰다.
 const holdsThroughDip = (prior, at, sustainMs) => prior.startedAt != null && !prior.low
-  && prior.seenAt - prior.since >= sustainMs && at - prior.seenAt <= DIP_HOLD_MS;
+  && filledClock(prior, sustainMs) && at - prior.seenAt <= DIP_HOLD_MS;
 
 // 경보 열기·닫기. 닫힐 때는 기준을 다시 넘지 않는 주기가 3번 이어져야 닫는다(자원 경보와 같은 깜빡임 방지).
 // 못 읽은 주기(ok:false)는 경보를 유지하고 정상 연속을 0으로 끊는다. 수집하지 않은 순회는 이 함수를 부르지 않는다.
@@ -346,7 +354,7 @@ export function assessProcesses(previousState, result, thresholds, at = 0) {
   for (const proc of bigNow) {
     const aged = restoreByAge && proc.ageSec != null && proc.ageSec * 1000 >= sustainMs;
     const prior = priorSince?.[proc.pid];
-    const same = continuesClock(prior, proc, at);
+    const same = continuesClock(prior, proc, at, sustainMs);
     bigSince[proc.pid] = {
       since: same ? prior.since : aged ? at - sustainMs : at,
       startedAt: proc.startedAt ?? (same ? prior.startedAt : null),

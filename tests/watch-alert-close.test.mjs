@@ -468,6 +468,34 @@ test('KDN-TODO-175 감시가 15분 넘게 끊겼으면 그 사이를 모르므�
   assert.deepEqual((await running.start([98], {from: 125})).notices, []);
 });
 
+test('KDN-TODO-175 한 번 15분 넘게 끊긴 사고는 그 뒤 순회 기록이 생겨도 다시 이어지지 않는다 (986dce8a-1)', async () => {
+  const early = memoryHome();
+  await early.start([98]);
+  assert.deepEqual((await early.start([85], {from: 16})).notices, []);
+  assert.deepEqual([early.seek(epoch + 17 * MIN), (await early.start([98], {from: 17})).notices.length], [null, 1]);
+  const middle = memoryHome();
+  await middle.start(Array(6).fill(98)); // 0분에 울리고 0·5분에 순회 기록
+  await middle.start([85], {from: 22});
+  assert.deepEqual([middle.seek(epoch + 23 * MIN), (await middle.start([98], {from: 23})).notices.length], [null, 1]);
+  // 다시 울린 뒤에는 그 알림이 새 기준이라 재시작에 조용하다.
+  assert.deepEqual((await middle.start([98], {from: 28})).notices, []);
+});
+
+test('KDN-TODO-175 순회 기록의 시각을 읽지 못하면 이어졌는지 모르므로 없음으로 본다 (986dce8a-1)', async () => {
+  const m = memoryHome();
+  await m.start([98]);
+  m.put({kind: 'watch-cycle', by: 'watch', t: '깨진 시각'});
+  m.put({kind: 'watch-cycle', by: 'watch', t: new Date(epoch + 5 * MIN).toISOString()});
+  assert.equal(m.seek(epoch + 6 * MIN), null);
+});
+
+test('KDN-TODO-175 부팅 시각의 기본값도 넘겨받은 now에서 잰다 (16c55f78-3)', () => {
+  const {home, put} = memoryHome(), old = Date.parse('2020-01-01T00:00:00Z');
+  put({kind: 'alert', id: 'machine:memory', alertKind: '기기메모리', level: 'RED', by: 'watch', recipient: '@user',
+    since: old, stage: 2, delivered: true, t: new Date(old).toISOString()});
+  assert.deepEqual(readOngoingMachineAlert(home, {now: old + 1000}), {since: old, stage: 2});
+});
+
 test('KDN-TODO-175 앞 기록은 종류 색인으로 마지막 줄만 찾고, 저장소가 없거나 잠겨 있으면 짧게 끝나며 없음으로 본다', async () => {
   const {home, start, seek, put} = memoryHome();
   await start([98]);
