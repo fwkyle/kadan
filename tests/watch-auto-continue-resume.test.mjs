@@ -18,6 +18,8 @@ import {createWatchSenders} from '../src/commands/watch.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
+import {watchLedgerQueryStats} from '../src/watch-ledger-query.mjs';
+import {createWatchLedgerHandle} from '../src/watch-ledger-handle.mjs';
 import {listOf} from './helpers/watch-entries.mjs';
 import {renderLedgerTable, eventLabel} from '../src/ledger-table.mjs';
 import {ledgerDomain, classifyLedgerEntry} from '../src/ledger-domains.mjs';
@@ -326,6 +328,70 @@ test('비용: 원장이 주기마다 자라도 훑기는 멈춤을 처음 본 �
   for (let i = 0; i < 10; i += 1) cycle(other);
   assert.equal(scans, first + 1);
   assert.deepEqual(sends, [ROLE, 'qa-other']);
+});
+
+// KDN-TODO-526: 비서가 풀어 준 뒤 다시 뜬 멈춤. 실제 감시 판독기로 칸이 남는지와 원장 조회 횟수를 함께 본다.
+test('비서가 풀어 준 뒤 다시 뜬 멈춤: 실제 판독기에서도 막고, 발령·완료 조회는 멈춤당 한 번뿐이다', () => {
+  for (const [name, instructed, holds] of [['새 지시 없음', false, false], ['새 지시 뒤 보류가 이어짐', true, true]]) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-secretary-release-'));
+    createDatabase(home); writeStorageMarker(home, 'sqlite');
+    const add = (row, ms) => appendLedger({...row, t: stamp(ms)}, home);
+    add({kind: 'start', role: ROLE, session: SESSION, panePid: '11', harness: 'claude'}, EPOCH);
+    const row = {kind: AUTO_CONTINUE_RESUME_KIND, by: 'qa-sec', role: ROLE, session: SESSION, pid: '11', startedAt: stamp(EPOCH),
+      fingerprint: 'earlier', stopKind: 'auto-continue', at: EPOCH + MINUTE};
+    add({...row, phase: 'attempt'}, EPOCH + MINUTE);
+    add({kind: 'send', role: ROLE, session: SESSION, by: 'qa-sec', nudge: true, digest: 'd', bytes: 1}, EPOCH + MINUTE + 1000);
+    add({...row, result: 'sent'}, EPOCH + MINUTE + 9000);
+    if (instructed) add({kind: 'send', role: ROLE, session: SESSION, by: 'qa-boss', digest: 'e', bytes: 1}, EPOCH + 2 * MINUTE);
+    const reader = createWatchMailReader(home), sends = [];
+    const watch = new AutoContinueResume({record: r => add(r, EPOCH + 5 * MINUTE), home,
+      sender: {hold: () => holds ? 'human-input' : null, send: role => sends.push(role)}});
+    const opens = [];
+    for (let i = 5; i < 12; i += 1) {
+      const entries = reader.readEntries(), before = watchLedgerQueryStats.opens;
+      watch.tick({observations: observe(A.WORKER_STOP), entries, now: EPOCH + i * MINUTE});
+      opens.push(watchLedgerQueryStats.opens - before);
+    }
+    assert.equal(sends.length, 0, name);
+    assert.deepEqual(readLedger(home).filter(e => e.by === 'watch').map(e => e.reason), instructed ? [] : ['secretary-same-stop'], name);
+    assert.ok(opens[0] >= 1 && opens[0] <= 2, `${name}: 처음 본 주기 조회 ${opens[0]}회(이 종류 줄 1 + 발령·완료 1)`);
+    assert.deepEqual(opens.slice(1), [0, 0, 0, 0, 0, 0], `${name}: 뒤 주기 조회`);
+  }
+});
+
+// 070290e3-5: 지문이 계속 바뀌어도 원장 전체는 비서 시도마다 한 번만 훑고, 그 뒤로는 새로 붙은 줄만 본다.
+test('비서가 풀어 준 뒤 지문이 바뀌어도 원장 전체는 한 번만 훑고, 뒤늦게 온 새 지시·완료는 바로 알아본다', () => {
+  const release = {kind: AUTO_CONTINUE_RESUME_KIND, by: 'qa-sec', role: ROLE, session: SESSION, pid: '11', startedAt: stamp(EPOCH),
+    fingerprint: 'earlier', stopKind: 'auto-continue', at: EPOCH + MINUTE};
+  const late = {send: {kind: 'send', role: ROLE, session: SESSION, by: 'qa-boss'}, done: {kind: 'done', role: ROLE, taskId: 'x', result: 'ok'}};
+  const screen = n => `작업 진행 ${n}\n\n⏺ Automatic continue stopped · your login changed or ended · send a prompt to continue\n\n────────────\n❯ \n────────────`;
+  for (const source of ['손잡이', '배열']) for (const [kind, row] of Object.entries(late)) {
+    const rows = [{kind: 'start', role: ROLE, session: SESSION, panePid: '11', harness: 'claude', t: stamp(EPOCH)},
+      {...release, phase: 'attempt', t: stamp(EPOCH + MINUTE)}, {...release, result: 'sent', t: stamp(EPOCH + MINUTE)}];
+    let minute = 5, from = null, full = 0;
+    const later = [], sends = [];
+    const query = {kind: (names, {after = 0} = {}) => rows.slice(after).filter(e => names.includes(e.kind)),
+      scan: kinds => { if (kinds.includes('send')) full += 1; return rows.filter(e => kinds.includes(e.kind)); },
+      since: after => { later.push(rows.length - after); return rows.slice(after); }};
+    const watch = new AutoContinueResume({record: r => rows.push({...r, t: stamp(EPOCH + minute * MINUTE)}),
+      sender: {hold: () => null, send: role => sends.push(role)}});
+    const cycle = n => {
+      minute += 1;
+      const position = rows.length;
+      const entries = source === '배열' ? [...rows] : createWatchLedgerHandle({view: 'raw', generation: 'g', position, count: position,
+        from, tail: from === null ? [] : rows.slice(from), states: new Map([['profiles', new Map()]]), query});
+      watch.tick({observations: observe(screen(n)), entries, now: EPOCH + minute * MINUTE});
+      from = position;
+    };
+    for (const n of [1, 1, 2, 2, 3, 3]) cycle(n);
+    assert.equal(sends.length, 0, `${source} ${kind}`);
+    if (source === '손잡이') assert.equal(full, 1, `${kind}: 전체 훑기 ${full}회`);
+    assert.ok(later.every(count => count <= 2), `${kind}: 새로 붙은 줄만 읽는다 ${later}`);
+    rows.push({...row, t: stamp(EPOCH + minute * MINUTE)});
+    cycle(4);
+    assert.equal(sends.length, 1, `${source}: 뒤늦게 온 ${kind}`);
+    if (source === '손잡이') assert.equal(full, 1, `${kind}: 뒤늦은 지시도 전체를 훑지 않는다`);
+  }
 });
 
 // --- 전송 묶음(src/commands/watch.mjs createWatchSenders) ---

@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { NUDGE_MESSAGE, runNudge } from '../src/claude-nudge.mjs';
 import { guardedSend } from '../src/cli-guarded-send.mjs';
 import { appendLedger, readLedger, readRecoveryLedger } from '../src/ledger.mjs';
+import { createReadAhead } from '../src/read-ahead.mjs';
 import { generationStartedAt, isSecretaryCaller, secretaryGuard } from '../src/secretary-nudge.mjs';
 import { AutoContinueResume, autoContinueStop, screenFingerprint } from '../src/watch-auto-continue-resume.mjs';
 import { collectRoles } from '../src/watch-roles.mjs';
@@ -384,6 +385,66 @@ test('감시기와 비서는 서로의 시도 줄을 같은 멈춤으로 읽는�
   assert.equal(later.sends.length, 0);
 });
 
+// KDN-TODO-526: 비서가 풀어 준 뒤 60분 안에 같은 종류로 다시 뜬 멈춤. 화면이 달라져 지문은 다르다.
+const LIMIT_AGAIN = `  앞 작업을 이어서 했습니다.\n\n${LIMIT}`;
+const shift = (rows, minutes) => rows.map(row => ({ ...row, ...(Number.isFinite(row.at) ? { at: row.at - minutes * MINUTE } : {}),
+  ...(row.kind === 'start' ? {} : row.t ? { t: new Date(Date.parse(row.t) - minutes * MINUTE).toISOString() } : {}) }));
+// 비서가 minutes분 전에 screen 멈춤을 풀어 준 원장.
+function releasedBefore(minutes, screen = STOPPED, options = {}) {
+  const entries = [start()];
+  runNudge(world(entries, screen, options).args);
+  return shift(entries, minutes);
+}
+const said = (minutesAgo, extra = {}) => ({ kind: 'send', session: SESSION, role: 'aid-test', by: 'fixture-super', t: at(minutesAgo), ...extra });
+
+test('비서가 풀어 준 뒤 60분 안에 같은 종류로 다시 멈추면 비서도 감시기도 다시 보내지 않는다', () => {
+  assert.notEqual(screenFingerprint(NEW_STOP), screenFingerprint(STOPPED));
+  const quiet = [[], [said(5, { transport: 'mailbox' })], [nudged(5, { by: 'fixture-sec' })],
+    [said(5, { role: 'other', session: 'kadan-other' })], [said(20)], [{ kind: 'done', role: 'aid-test', taskId: 'x', result: 'ok', t: at(20) }]];
+  for (const more of quiet) {
+    for (const minutes of [10, 15]) {
+      const entries = [...releasedBefore(minutes), ...more];
+      const w = world(entries, NEW_STOP);
+      assert.match(runNudge(w.args)[0].reason,
+        /^이번 멈춤에 이미 재개 시도 있음\(감시기 또는 비서\) — 비서는 보내지 않음\. 안 풀렸으면 kyle에게 보고$/u, JSON.stringify(more));
+      assert.equal(w.keys.length + w.sends.length, 0);
+      const watcher = watcherOn(entries);
+      watcher.tick(NEW_STOP);
+      assert.equal(watcher.sent.length, 0, JSON.stringify(more));
+      watcher.tick(NEW_STOP);
+      const skipped = entries.filter(row => row.by === 'watch');
+      assert.deepEqual(skipped.map(row => [row.result, row.reason]), [['skipped', 'secretary-same-stop']], '건너뜀 줄은 한 번만');
+    }
+  }
+  // 한도 문구와 한도 메뉴는 같은 종류다. 전달이 불명확했던 시도도 보낸 것으로 본다.
+  assert.match(runNudge(world(releasedBefore(10, LIMIT_MENU), LIMIT_AGAIN).args)[0].reason, /이번 멈춤에 이미 재개 시도/u);
+  const lost = releasedBefore(10, STOPPED, { push: () => { throw Object.assign(new Error('tmux'), { delivery: 'unknown' }); } });
+  assert.match(runNudge(world(lost, NEW_STOP).args)[0].reason, /이번 멈춤에 이미 재개 시도/u);
+  // 메뉴를 닫자 드러난 자동 계속 멈춤을 풀어 줬으면 그 종류로도 센다.
+  const uncovered = releasedBefore(10, LIMIT_MENU, { afterEscape: STOPPED });
+  const watcher = watcherOn(uncovered);
+  watcher.tick(NEW_STOP);
+  assert.equal(watcher.sent.length, 0);
+});
+
+test('비서가 풀어 준 뒤라도 새 지시·완료·다른 종류·60분 경과·못 보낸 시도 뒤의 멈춤은 지금처럼 다룬다', () => {
+  const allowed = { '새 지시': [...releasedBefore(10), said(5)], 완료: [...releasedBefore(10), { kind: 'done', role: 'aid-test', taskId: 'x', result: 'failed', t: at(5) }],
+    '60분 경과': releasedBefore(60), '다른 종류': releasedBefore(10, LIMIT),
+    '못 보낸 시도': releasedBefore(10, STOPPED, { push: () => { throw Object.assign(new Error('막힘'), { delivery: 'not-sent' }); } }),
+    '이전 세대': [...releasedBefore(10), { kind: 'stop', session: SESSION }, start({ t: at(8) })] };
+  for (const [name, entries] of Object.entries(allowed)) {
+    const w = world([...entries], NEW_STOP);
+    assert.equal(runNudge(w.args)[0].outcome, 'nudged', name);
+    if (name === '이전 세대') continue; // 감시기 화면 관찰의 시작 시각은 watcherOn이 고정한다
+    const watcher = watcherOn([...entries]);
+    watcher.tick(NEW_STOP);
+    assert.equal(watcher.sent.length, 1, name);
+  }
+  // 60분에 두 번 상한은 그대로다: 새 지시가 있어도 세 번째는 보내지 않는다.
+  const capped = [...releasedBefore(30), ...releasedBefore(20, LIMIT).slice(1), said(5)];
+  assert.match(runNudge(world(capped, NEW_STOP).args)[0].reason, /재개 시도 2번\(재발\)/u);
+});
+
 // 실제 원장 판독기(readRecoveryLedger)로 키 직전 재확인을 본다.
 test('키 직전 재확인: 실제 원장에 감시기 줄이 끼면 거절하고, 내 줄을 못 읽어도 보내지 않는다', () => {
   const read = home => readRecoveryLedger(home, ['auto-continue-resume']);
@@ -405,6 +466,46 @@ test('키 직전 재확인: 실제 원장에 감시기 줄이 끼면 거절하�
   const [blind, blindSends] = run(() => []);
   assert.match(blind.reason, /다시 읽지 못함/u);
   assert.equal(blindSends, 0);
+});
+
+// KDN-TODO-526: 명령(src/commands/claude.mjs)과 같은 두 판독기로 본다. 멈춤 종류 칸이 원장을 거쳐도 남고,
+// 키 직전 재확인은 이 종류의 줄만 읽지만 claim이 허용한 새 지시 뒤 재시도를 되막지 않는다.
+test('비서가 풀어 준 뒤 다시 뜬 멈춤: 실제 원장 판독기에서도 새 지시가 없으면 거절하고 있으면 보낸다', () => {
+  for (const [name, more, outcome] of [['새 지시 없음', [], 'skipped'], ['새 지시', [said(5)], 'nudged']]) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-release-'));
+    for (const row of [...releasedBefore(10), ...more]) appendLedger(row, home);
+    const kinds = readRecoveryLedger(home, ['auto-continue-resume']).map(row => row.stopKind);
+    assert.deepEqual(kinds, ['auto-continue', 'auto-continue'], name);
+    const { readEntries } = createReadAhead(home);
+    const w = world([], NEW_STOP, { guard: secretaryGuard({ by: 'fixture-sec',
+      readRows: () => readRecoveryLedger(home, ['auto-continue-resume']), record: row => appendLedger(row, home) }) });
+    const [result] = runNudge({ ...w.args, entriesOf: readEntries,
+      send: ({ floor, session, message }) => floor.send(session, message, {}) });
+    assert.deepEqual([result.outcome, w.sends.length], [outcome, outcome === 'nudged' ? 1 : 0], `${name}: ${result.reason}`);
+  }
+});
+
+// 070290e3-4: 한도 메뉴를 Escape로 닫아 드러난 멈춤도 그 종류로 앞선 비서 시도를 다시 본다.
+test('메뉴를 닫자 드러난 멈춤이 비서가 이미 풀어 준 종류면 붙여넣지 않고, 다른 종류거나 새 지시 뒤면 보낸다', () => {
+  const again = /이번 멈춤에 이미 재개 시도 있음\(감시기 또는 비서\) — 비서는 보내지 않음\. 안 풀렸으면 kyle에게 보고$/u;
+  const cases = [['menu-auto', NEW_STOP, [], again], ['menu-auto 우편함 보관만', NEW_STOP, [said(5, { transport: 'mailbox' })], again],
+    ['menu-exact', STOPPED, [], /다른 재개 시도가 기록됨/u], ['menu-limit', LIMIT, [], null], ['menu-auto 새 지시 뒤', NEW_STOP, [said(5)], null]];
+  for (const [name, afterEscape, more, refusal] of cases) {
+    const entries = [...releasedBefore(10), ...more];
+    // 명령처럼 키 직전 재확인은 재개 줄만 읽는다(발령·완료는 claim이 받은 원장에서 본다).
+    const guard = secretaryGuard({ by: 'fixture-sec', record: row => entries.push(row),
+      readRows: () => entries.filter(row => row.kind === 'auto-continue-resume') });
+    const w = world(entries, LIMIT_MENU, { afterEscape, guard });
+    const [result] = runNudge(w.args);
+    assert.deepEqual(w.keys, ['Escape'], name);
+    assert.deepEqual([result.outcome, w.sends.length], refusal ? ['skipped', 0] : ['nudged', 1], `${name}: ${result.reason}`);
+    if (!refusal) continue;
+    assert.match(result.reason, refusal, name);
+    assert.deepEqual([resultsIn(entries).at(-1).result, resultsIn(entries).at(-1).delivery], ['failed', 'not-sent'], name);
+    const watcher = watcherOn(entries);
+    watcher.tick(afterEscape);
+    assert.equal(watcher.sent.length, 0, `${name}: 감시기도 이어 보내지 않는다`);
+  }
 });
 
 // ee73824c-6 = 05ea52ba-5

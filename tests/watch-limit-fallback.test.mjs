@@ -148,6 +148,9 @@ test('일시적 429 경보(자동 재개 대상)에는 붙이지 않고, 재개�
   assert.equal(limitFallbackLine({alert: {...plain, id: 'disconnect:kadan-w:x'}, entries, settings: s, ocx: null}), null);
   for (const reason of ['429 제한 재개 3회 소진', '명시 한도/재시도 시각 확인 필요 — 자동 재개 제외', '재개 전달 실패 — 중복 전송하지 않음'])
     assert.match(limitFallbackLine({alert: {...alertOf('w', reason), id: 'rate-limit:kadan-w:1:2:no-success'}, entries, settings: s, ocx: null}), /^대체 후보 1번 있음/, reason);
+  // 읽지 못한 Retry-After는 실제 한도인지 몰라 교대를 권하지 않는다(KDN-TODO-035).
+  const unread = {...alertOf('w', '다시 시도할 시각을 읽지 못함 — 사용 한도인지는 모름. 자동 재개하지 않으니 창을 확인하세요'), id: 'rate-limit-unread:kadan-w:1:2:no-success'};
+  assert.equal(limitFallbackLine({alert: unread, entries, settings: s, ocx: null}), null);
 });
 
 test('이 모듈은 읽기 함수를 받지 않고 같은 입력에 같은 답을 준다(새 원장 읽기 없음)', () => {

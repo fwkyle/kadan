@@ -7,6 +7,10 @@ import path from 'node:path';
 import {runWatch} from '../src/watch-runner.mjs';
 import {taskIdentity} from '../src/task-identity.mjs';
 import {createOcxRefresher, ocxAlertLine, parseUsage} from '../src/ocx-refresh.mjs';
+import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
+import {watchLedgerQueryStats} from '../src/watch-ledger-query.mjs';
+import {appendLedger} from '../src/ledger.mjs';
+import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 
 const epoch=Date.parse('2026-10-18T00:00:00Z');
 const stamp=m=>new Date(epoch+m*60_000).toISOString();
@@ -290,4 +294,42 @@ test('R3: 시간 초과 뒤 자식 프로세스까지 끝나고 시험이 띄운
   for(let i=0;i<20&&alive();i++)Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,50);
   assert.equal(alive(),false,'자식 sleep이 남아 있으면 안 된다');
  }finally{if(alive())process.kill(kid,'SIGKILL');}
+});
+
+// 5e5f5dcd-1: 429 경보가 대신 나가는 세션의 화면 낱말 경보(disconnect:)는 보내지 않으므로 ocx·교대 안내도 만들지 않는다.
+// 실제 감시 판독기로 35분을 돌려 첫 경보 문구, 주기마다 원장 조회, ocx 호출 수를 본다.
+test('codex 429 경보: 첫 경보는 방금 받은 결과이고, 열려 있는 동안 원장 조회와 ocx 호출이 늘지 않는다',async()=>{
+ const F='■ Exceeded retry limit, last status: 429 Too Many Requests',END='\n\n›';
+ const play=async(name,screen)=>{
+  const home=fs.mkdtempSync(path.join(os.tmpdir(),'kadan-ocx-ledger-')),ocx=fakeOcx('echo "weekly: 98%"'),prev=process.env.KADAN_OCX_BIN;
+  createDatabase(home);writeStorageMarker(home,'sqlite');
+  let minute=0,mark=0;const sent=[],opens=[],controller=new AbortController(),role='p-작업자';
+  const add=row=>appendLedger({...row,t:stamp(minute)},home);
+  add({kind:'start',role,session:'kadan-'+role,harness:'codex',model:'gpt-6.1-sol',panePid:1});
+  add({kind:'start',role:'p-감독',session:'kadan-p-감독',panePid:99});add({kind:'send',role,session:'kadan-'+role,taskId:'t0',executionKey:'repo/t0',by:'p-감독'});
+  const cards=[{id:'t0',key:'repo/t0',role,board:'p',status:'assigned',activity:'running',workType:'execution'}],works=[];
+  const readCards=()=>cards,readWorks=()=>works; // 감시 판독기는 같은 목록 객체일 때만 저장한 조회를 쓴다
+  const reader=createWatchMailReader(home,null,{readCards,readWorks});
+  process.env.KADAN_OCX_BIN=ocx.bin;mark=watchLedgerQueryStats.opens;
+  try{
+   await runWatch({signal:controller.signal,intervalMs:60_000,stallN:100,parents:new Map([[role,'p-감독'],['p-감독','@user']]),routes:new Map(),superRole:'p-감독',
+    now:()=>epoch+minute*60_000,floor:{list:()=>[{session:'kadan-'+role,pid:1},{session:'kadan-p-감독',pid:99}],
+     read:s=>s==='kadan-'+role?screen:'감독 화면',alive:()=>true},
+    readEntries:reader.readEntries,projectEntries:reader.project,readCards,readWorks,resume429:()=>assert.fail('자동 재개 없음'),
+    sendAlert:(to,text)=>sent.push([minute,to,text]),record:add,print:()=>{},notifyLog:null,spawn:()=>({status:0,stdout:''}),
+    sleep:async()=>{opens.push(watchLedgerQueryStats.opens-mark);mark=watchLedgerQueryStats.opens;if(++minute>=35)controller.abort();}});
+  }finally{if(prev===undefined)delete process.env.KADAN_OCX_BIN;else process.env.KADAN_OCX_BIN=prev;}
+  return {name,opens,calls:ocx.calls().length,alerts:limitMsgs(sent).map(([m,,text])=>[m,text])};
+ };
+ const idle=await play('경보 없음','›');
+ for(const [name,screen,line] of [['들여쓴 Retry-After',`${F}\n  └ Retry-After: soon${END}`,'다시 시도할 시각을 읽지 못함'],
+  ['한 줄 Retry-After',`${F}; Retry-After: soon${END}`,'다시 시도할 시각을 읽지 못함'],
+  ['명시 한도',`${F}\n  └ insufficient_quota${END}`,'명시 한도/재시도 시각 확인 필요']]) {
+  const r=await play(name,screen);
+  assert.equal(r.alerts.length,1,`${name} ${JSON.stringify(r.alerts)}`);
+  assert.ok(r.alerts[0][1].includes(line),name);
+  const extra=r.opens.map((count,at)=>count-idle.opens[at]).slice(3);
+  assert.deepEqual({방금받음:/새로 받아도 한도\(주간 98%\)/u.test(r.alerts[0][1]),옛결과문구:/분 전 새로 받음/u.test(r.alerts[0][1]),
+   ocx호출:r.calls,주기당추가조회:[...new Set(extra)]},{방금받음:true,옛결과문구:false,ocx호출:1,주기당추가조회:[0]},name);
+ }
 });

@@ -214,3 +214,123 @@ test('TODO-879 감시 루프: 429 예약 중 선택 창이 한 순회 뜨면 취
   if(dialog)assert.deepEqual(told.filter(([,,text])=>/exceeded retry limit/u.test(text)).map(([minute,to])=>[minute,to]),[[2,'boss']],name+JSON.stringify(told));
  }
 });
+
+// ---- 429 뒤에 AI가 다시 답한 화면(KDN-TODO-034)과 읽지 못한 Retry-After(KDN-TODO-035). 모두 합성 화면 ----
+const QUOTA=`${failure}\n  insufficient_quota`,REPLY='• 다시 시도해 확인을 끝냈습니다.\n  시험 12개가 통과했습니다.';
+const after429=(between,error=failure)=>`• Ran npm test\n  └ 12 passed\n\n${error}\n\n${between}\n\n› Ask Codex to do anything\n\n  gpt-6.1-sol high · ~/Dev/demo`;
+const tickOnce=screen=>{
+ const f=fixture();f.seen.screen=screen;const watch=new RateLimitRetry(f.opts);
+ watch.tick({entries:f.entries,now:0,tasks:[{role:'worker',taskId:'task'}],observations:new Map([['kadan-worker',f.seen]]),fresh:()=>true});
+ return {actions:f.entries.map(e=>e.action),alerts:watch.alerts};
+};
+test('429 뒤에 AI의 새 응답이 있으면 회복된 화면이다: 재개 예약도 한도 경보도 없다',()=>{
+ for(const [name,between] of Object.entries({한국어:REPLY,영어문장:'• All 12 tests passed.',
+  'You로 시작하는 영어 문장':'• You can now safely close the window.','도구 뒤 응답':`• Ran npm test\n  └ ok\n\n${REPLY}`,
+  '응답 뒤 도구':`${REPLY}\n\n• Ran git status\n  └ clean`,'우편 안내 뒤 응답':`[감시sh] 미확인 우편 1건\n  본문\n원 작업과 별개입니다.\n\n${REPLY}`}))
+  for(const error of [failure,QUOTA]) {
+   assert.equal(terminal429(after429(between,error),0),null,name);
+   assert.deepEqual(tickOnce(after429(between,error)),{actions:[],alerts:[]},name);
+  }
+});
+// 새 응답인지 확실하지 않은 줄은 지금처럼 429로 멈춘 화면이다.
+const UNSURE={없음:'','가로선':'─'.repeat(40),'도구 실행':'• Ran npm test\n  └ • 통과했습니다.','모르는 도구':'• Fetched 문서 3개.\n  └ 결과',
+ '편집':'• Edited src/a.mjs (+1 -0)\n    12 +한 줄.','작업 정리':'• Updated Plan\n  └ □ 시험을 돌린다.','모델 변경':'• Model changed to gpt-6.1-sol high',
+ '권한 안내':'• You canceled the request to run npm test.','허용 안내':'• You approved codex to run npm test this time.',
+ '직접 실행 안내':'• You ran npm test.','거절 안내':'• You did not approve codex to run rg TODO .','네트워크 거절 안내':'• You denied codex network access to a.b.','도구 출력 표시(⎿)':'• Fetched 3 files.\n  ⎿  done',
+ '응답 뒤 ⓘ 오류':`${REPLY}\n\nⓘ This content can't be shown`,'문장 아닌 영어':'• Investigating the watcher','들여쓴 점':'  • 다시 시도해 끝냈습니다.',
+ '처음 보는 표시':'∷ 다시 시도해 끝냈습니다.','Claude 표시':'⏺ 다시 시도해 끝냈습니다.','우편 안내':'[감시sh] 미확인 우편 1건\n• 앞 일을 끝냈습니다.\n원 작업과 별개입니다.',
+ '끝을 모르는 안내':'[감시sh] 미확인 우편 1건\n• 앞 일을 끝냈습니다.','응답 뒤 다른 오류':`${REPLY}\n\n■ stream error: insufficient_quota`};
+test('429 뒤 줄이 새 응답인지 확실하지 않으면 지금처럼 재개를 예약하거나 한도로 막는다',()=>{
+ for(const [name,between] of Object.entries(UNSURE)) {
+  const blocked=name==='응답 뒤 다른 오류';
+  assert.equal(terminal429(after429(between),0)?.blocked,blocked,name);
+  assert.equal(terminal429(after429(between,QUOTA),0)?.blocked,true,name);
+ }
+});
+// cbebeb53-1: 창이 좁으면 codex가 답변을 접고 이어지는 줄을 2칸 들여쓴다. 판정은 창 너비와 무관해야 한다.
+const LONG='• You can now safely close the window because all twelve integration tests completed successfully.';
+const folded=(text,width)=>text.slice(2).split(' ').reduce((lines,word)=>{
+ if(lines.at(-1).length+word.length+1>width)lines.push(`  ${word}`);else lines[lines.length-1]+=` ${word}`;
+ return lines;
+},['•']).join('\n');
+test('접힌 영어 답변도 회복된 화면이다: 창 너비가 바뀌어도 예약·재개·한도 경보가 없다',()=>{
+ assert.deepEqual([100,80,60].map(width=>folded(LONG,width).split('\n').length),[1,2,2]);
+ for(const text of [LONG,'• All tests passed. The remaining work is listed in the result file'])
+  for(let width=30;width<=100;width++) for(const error of [failure,QUOTA])
+   assert.deepEqual(tickOnce(after429(folded(text,width),error)),{actions:[],alerts:[]},`${width}칸 ${text}`);
+ // 폭만 바뀌는 순서: 한 번(100→80, 뒤에 작업 중), 되풀이(100→80→60→100→60). 새 429가 없으므로 전송도 없다.
+ const working=`${failure}\n\n• Working (4s • esc to interrupt)\n\n›`;
+ for(const frames of [[100,80,80,null,null],[100,80,60,100,60,60,60]]) {
+  const f=fixture();
+  frames.forEach((width,at)=>{f.seen.screen=width?after429(folded(LONG,width)):working;f.setTime(at*60000);f.tick();});
+  assert.deepEqual([f.entries.map(e=>e.action),f.sent.length],[[],0],String(frames));
+ }
+ // 회복 뒤 실제로 새로 난 429는 지금처럼 한 번 재개한다.
+ const f=fixture();
+ for(let at=0;at<4;at++) {
+  f.seen.screen=at?`${failure}\n\n${folded(LONG,80)}\n\n${failure}\n\n›`:after429(folded(LONG,80));
+  f.setTime(at*60000);f.tick();
+ }
+ assert.equal(f.sent.length,1);
+});
+test('이어지는 줄은 2칸 들여쓴 글만 잇는다: 도구 출력·오류·우편 안내·깊은 출력·빈 줄·다음 항목에서 끊는다',()=>{
+ const head='• Fetched the project page',tail='and every check passed.';
+ assert.equal(terminal429(after429(`${head}\n  ${tail}`),0),null,'대조군: 이어지는 줄');
+ const cut={'└':`  └ ${tail}`,'│':`  │ ${tail}`,'⎿':`  ⎿  ${tail}`,'3칸':`   ${tail}`,'4칸':`    ${tail}`,'1칸':` ${tail}`,'0칸':tail,
+  '빈 줄':`\n  ${tail}`,'안쪽 점':`  • ${tail}`,'❯':`  ❯ ${tail}`,'우편 안내':`  [감시sh] 미확인 우편 1건\n  ${tail}\n  원 작업과 별개입니다.`,
+  '이어진 줄 뒤 └':`  ${tail}\n  └ done`,'이어진 줄 뒤 │':`  ${tail}\n  │ done`,'이어진 줄 뒤 ⎿':`  ${tail}\n  ⎿  done`};
+ for(const mark of ['■','✕','×','ⓘ']) {cut[mark]=`  ${mark} ${tail}`;cut[`이어진 줄 뒤 ${mark}`]=`  ${tail}\n  ${mark} stream error`;}
+ for(const [name,rest] of Object.entries(cut)) assert.equal(terminal429(after429(`${head}\n${rest}`,QUOTA),0)?.blocked,true,name);
+ // 접힌 codex 안내는 이어 붙여도 안내다.
+ for(const text of ['• You did not approve codex to run rg TODO .','• Ran a very long command that ends with a dot .'])
+  for(const width of [12,20,30]) assert.equal(terminal429(after429(folded(text,width),QUOTA),0)?.blocked,true,`${width}칸 ${text}`);
+});
+test('예약 뒤 회복된 화면이 보이면 취소하고, 같은 429 화면이 다시 보여도 예전처럼 다시 예약하지 않는다',()=>{
+ const f=fixture();f.tick();
+ f.seen.screen=after429(REPLY);f.setTime(1000);f.tick();
+ assert.deepEqual(f.entries.map(e=>e.action),['scheduled','cancelled']);
+ f.seen.screen=screen(1);f.setTime(2000);f.tick();f.setTime(90000);f.tick();
+ assert.deepEqual(f.entries.map(e=>e.action),['scheduled','cancelled']);assert.equal(f.sent.length,0);
+ // 회복 뒤 새로 난 429는 지금처럼 예약한다.
+ f.seen.screen=`${failure}\n\n${REPLY}\n\n${failure}\n\n›`;f.tick();
+ assert.equal(f.entries.at(-1).action,'scheduled');
+});
+const UNREAD='다시 시도할 시각을 읽지 못함 — 사용 한도인지는 모름. 자동 재개하지 않으니 창을 확인하세요';
+test('읽지 못한 Retry-After는 실제 한도와 다른 문구·다른 경보 id이고, 명시 한도가 함께 있으면 실제 한도다',()=>{
+ for(const value of ['soon','','7 minutes']) {
+  const text=`${failure}\nRetry-After: ${value}\n›`;
+  assert.equal(terminal429(text,0).blocked,true,value);
+  const r=tickOnce(text);
+  assert.deepEqual(r.actions,[],value);
+  assert.deepEqual(r.alerts.map(a=>[a.id,a.kind,a.line]),[['rate-limit-unread:kadan-worker:start:1:no-success','한도',UNREAD]],value);
+  const hard=tickOnce(`${failure}\ninsufficient_quota\nRetry-After: ${value}\n›`);
+  assert.deepEqual(hard.alerts.map(a=>[a.id,a.line]),
+   [['rate-limit:kadan-worker:start:1:no-success','명시 한도/재시도 시각 확인 필요 — 자동 재개 제외']],value);
+ }
+});
+test('감시기: 읽지 못한 Retry-After 경보 뒤 같은 세대에 실제 한도가 뜨면 두 번째 경보도 간다. 교대 명령은 실제 한도에만 붙는다',async()=>{
+ const {runWatch}=await import('../src/watch-runner.mjs');
+ const {settingsPath}=await import('../src/runner-settings.mjs');
+ const {ledgerHome}=await import('../src/ledger.mjs');
+ const fs=await import('node:fs');
+ fs.writeFileSync(settingsPath(ledgerHome()),JSON.stringify({version:1,revision:4,activePreset:'main',
+  runners:{claude:{spawn:'claude --model {model} --effort {effort}'},codex:{spawn:'codex --model {model}'}},
+  presets:{main:{roles:{worker:{runner:'claude',model:'claude-sonnet-5-5',effort:'high'}},fallback:{worker:[{runner:'codex',model:'gpt-6-astra'}]}}}}));
+ const controller=new AbortController();let minute=0;const role='p-worker',alerts=[],resumes=[];
+ const at=m=>new Date(m*60000).toISOString();
+ const entries=[{kind:'start',role,session:`kadan-${role}`,panePid:1,harness:'claude',roleProfile:'worker',
+  cmd:'claude --model claude-sonnet-5-5 --effort high',t:at(0)},{kind:'send',role,taskId:'task',t:at(0)},
+  {kind:'start',role:'p-boss',session:'kadan-p-boss',panePid:99,t:at(0)}];
+ await runWatch({floor:{list:()=>[{session:`kadan-${role}`,pid:1,alive:true},{session:'kadan-p-boss',pid:99,alive:true}],alive:()=>true,
+   read:session=>session==='kadan-p-boss'?'감독 화면':minute<3?`${failure}\nRetry-After: soon\n\n›`:`${failure}\ninsufficient_quota\n\n›`},
+  readEntries:()=>entries,readCards:()=>[{id:'task',key:'repo/task',role,status:'assigned',workType:'execution',activity:'running'}],readWorks:()=>[],
+  record:e=>{entries.push({...e,t:at(minute)});},resume429:(...args)=>resumes.push(args),sendAlert:(to,message)=>alerts.push(message),
+  intervalMs:60000,stallN:100,routes:new Map(),parents:new Map([[role,'p-boss'],['p-boss','@user']]),superRole:'p-boss',now:()=>minute*60000,
+  spawn:()=>({status:0,stdout:''}),signal:controller.signal,print:()=>{},notifyLog:null,
+  sleep:async()=>{if(++minute===6)controller.abort();}});
+ const limits=alerts.filter(m=>m.includes('한도')&&!m.includes('해소'));
+ assert.equal(limits.length,2,JSON.stringify([alerts,entries.slice(3)]));
+ assert.ok(limits[0].includes(UNREAD));assert.ok(!limits[0].includes('kadan start'));assert.ok(!limits[0].includes('대체 후보'));
+ assert.match(limits[1],/명시 한도.*대체 후보 1번 있음.*kadan start/su);
+ assert.equal(resumes.length,0);
+});

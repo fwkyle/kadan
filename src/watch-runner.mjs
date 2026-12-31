@@ -1508,7 +1508,9 @@ export async function runWatch({
         return {outcome:found.outcome,exitCode:found.exitCode??null,usage:found.usage??{},cached:true,
           ageMs:Math.max(0,cycleAt-sinceMs(found))};
       };
-      for(const a of [...roleAlerts,...(!observationError?rateLimitRetry.alerts??[]:[])]){
+      // 429 경보가 대신 나가는 세션의 화면 낱말 경보는 아래 nextAlerts에서 빠지므로 여기서도 ocx·교대 안내를 만들지 않는다.
+      for(const a of [...roleAlerts.filter(a=>!rateLimitRetry.alerts?.some(r=>r.session===a.session)),
+        ...(!observationError?rateLimitRetry.alerts??[]:[])]){
         const held=known.has(a.id)?pendingAlerts.get(a.id):null;
         if(a.kind!=='한도'||a.ocx||(known.has(a.id)&&!held)||retrySessions.has(a.session))continue;
         // 이 감시기가 처음 보는 보류 경보(재시작 뒤)만 원장에서 되살린다. 읽기가 실패하면 표시하지 않아 다음 주기에 다시 본다.
