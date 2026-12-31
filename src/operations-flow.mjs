@@ -199,6 +199,8 @@ function readSupervisorFollowups(home,works,automaticByWork,transfers){
   if(!rows||rows instanceof Error||!rows.length)continue;
   const {automatic,terminalAt}=terminalAtOf(rows);
   if(!automatic||!AUTOMATIC_STOPS.includes(automatic.status)||!terminalAt)continue;
+  // 관문은 열린 업무가 답을 기다리는 동안이라, 요약을 수집할 때마다 이력을 통째로 읽지 않는다. 처리 시간은 이력을 든 상세에서만 잰다.
+  if(automatic.status==='gate'&&!work.history)continue;
   try{
    const history=work.history??readStream(home,`works/${work.key}/events.jsonl`);
    found.set(work.key,history.find(handledBySupervisor(work,terminalAt,transfers))?.at);
