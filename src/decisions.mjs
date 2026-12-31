@@ -317,11 +317,11 @@ export class DecisionStore {
    // 새 영역의 손상은 kadan send가 보내기 전에 거절하므로 여기서 원장 전체를 다시 읽지 않는다(예외: docs/sqlite-storage.md).
    if(readStream(this.home,'ledger.jsonl',{optional:true}).some(e=>e?.broken))throw new Error('원장 손상');
    const moved=readRecoveryLedger(this.home,['handover']);
-   // 시작·종료 줄은 --reply-to 이름이 새 대화로 다시 쓰였는지 볼 때만, 확정 인계가 있을 때만 읽는다.
+   // 시작·종료 줄은 요청자·--reply-to 이름이 새 대화로 다시 쓰였는지 보려고, 확정 인계가 있을 때만 읽는다(KDN-TODO-1165).
    // 인계와의 앞뒤를 봐야 하므로 세 종류를 원장 순서대로 한 번에 읽는다.
    // 필요한 읽기가 모두 끝난 뒤에만 handovers에 넣는다: 인계만 남으면 새 대화를 모른 채 옛 후임에게 보낸다.
-   handovers=d.replyTo&&moved.some(isMailTransfer)?readRecoveryLedger(this.home,['handover','start','stop']):moved;
-   role=currentHolder(d.requestedBy,d.at,handovers);
+   handovers=moved.some(isMailTransfer)?readRecoveryLedger(this.home,['handover','start','stop']):moved;
+   role=currentHolder(d.requestedBy,d.at,handoverTrail(d.requestedBy,handovers));
    // 두 통지의 지금 담당이 같으면 한 통만 보내므로, 답을 기다리던 원래 이름도 이 글에 함께 적는다.
    receipt=this.notify(role,message+movedNote('요청한',d.requestedBy,role)+(replyRole()===role?movedNote('답을 기다리던',d.replyTo,role):''));
    delivery={status:'sent',role};

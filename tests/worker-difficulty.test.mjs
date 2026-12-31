@@ -20,6 +20,7 @@ import {guardedSend} from '../src/cli-guarded-send.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {createWallServer} from '../src/wall.mjs';
+import {handoverStartEnv} from '../src/commands/handover.mjs';
 
 const CLI = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
 const choice = (model, effort = 'high') => ({runner: 'codex', model, effort});
@@ -241,6 +242,124 @@ test('start --difficulty: normal은 옵션 없음과 같고, 재사용·다른 �
     for (const role of ['hw1', 'hw2', 'hw3', 'hw4', 'hw5']) assert.equal(startsOf(f.home, role).length, 0, role);
     r.run('stop', 'nw');
   } finally { r.cleanup(); }
+});
+
+// ── KDN-TODO-426: 인계로 띄운 후임도 어려운 일 작업자다. 실제 kadan swap·kadan start를 격리 소켓에서 돌린다 ──
+function swapRig(name, difficulty) {
+  const f = makeHome(), r = cliRig(name, f.home);
+  const started = r.start('hw', ...(difficulty ? ['--difficulty', difficulty] : []));
+  assert.equal(started.status, 0, started.stderr);
+  const hierarchy = path.join(f.home, 'swap-parents.json'), context = path.join(f.home, 'context.md');
+  fs.writeFileSync(hierarchy, JSON.stringify({hw: '@user'})); fs.writeFileSync(context, '승인된 범위');
+  const swap = (to, ...extra) => r.run('swap', 'hw', '--to', to, '--at-boundary', '--manual',
+    '--hierarchy', hierarchy, '--context', context, ...extra);
+  // 후임에게 구현 카드를 --allow-old-runner 없이 보낸다(바닥만 가짜).
+  const dispatch = (role, more = {}) => {
+    const start = startsOf(f.home, role).at(-1), store = new CardStore(f.home);
+    const card = store.create({repo: 'test', id: `${role}-card`, repoPath: f.home, body: '# 시험', ...more});
+    store.update(card.key, {status: 'assigned', role, board: 'test', scope: '시험', rallyId: 'test',
+      rallyTitle: '난이도', rallyRound: '1', rallyStep: 'implementation'}, {revision: 1, note: '시험 배정'});
+    return guardedSend({floor: {name: 'tmux', alive: () => true, pid: () => String(start.panePid), send: () => ({})},
+      session: start.session, role, message: '시험', taskId: card.id, recordedPid: String(start.panePid),
+      env: r.env, readEntries: () => readLedger(f.home), record: e => appendLedger(e, f.home), saveBody: () => {}});
+  };
+  return {...f, ...r, swap, dispatch};
+}
+test('426: 어려운 일 작업자의 새 후임은 시작 기록에 난이도를 잇고, 카드가 예외 없이 간다', {skip: !hasTmux}, () => {
+  const r = swapRig('swap', 'hard');
+  try {
+    const out = r.swap('hw-2');
+    assert.equal(out.status, 0, out.stderr);
+    const [start] = startsOf(r.home, 'hw-2');
+    assert.match(start.cmd, /--model gpt-hard/);
+    assert.equal(start.difficulty, 'hard');
+    assert.ok(r.dispatch('hw-2', {difficulty: 'hard'}), '발령이 거절되지 않았다');
+    const sent = readLedger(r.home).findLast(e => e.kind === 'send' && e.taskId?.endsWith('hw-2-card'));
+    assert.equal(sent.difficulty, 'hard'); assert.equal('difficultyMismatch' in sent, false);
+    // 인계 ID는 후임 세션 환경에도 tmux 서버 전역 환경에도 남지 않는다.
+    for (const args of [['show-environment', '-g'], ['show-environment', '-t', '=kadan-hw-2']]) {
+      const shown = spawnSync('tmux', ['-L', r.env.KADAN_SOCKET, ...args], {env: r.env, encoding: 'utf8'});
+      assert.equal(shown.status, 0, shown.stderr);
+      assert.ok(!shown.stdout.includes('KADAN_HANDOVER_ID'), args.join(' '));
+    }
+    r.run('stop', 'hw-2'); r.run('stop', 'hw');
+  } finally { r.cleanup(); }
+});
+test('426: 보통 작업자의 후임에는 난이도를 붙이지 않는다', {skip: !hasTmux}, () => {
+  const r = swapRig('swapnorm');
+  try {
+    const out = r.swap('hw-2');
+    assert.equal(out.status, 0, out.stderr);
+    assert.equal('difficulty' in startsOf(r.home, 'hw-2')[0], false);
+    assert.ok(r.dispatch('hw-2'));
+    r.run('stop', 'hw-2'); r.run('stop', 'hw');
+  } finally { r.cleanup(); }
+});
+test('426: 이미 떠 있는 후임의 시작 기록은 그대로다', {skip: !hasTmux}, () => {
+  const r = swapRig('swapexist', 'hard');
+  try {
+    assert.equal(r.start('hw-2').status, 0);
+    const before = startsOf(r.home, 'hw-2');
+    const out = r.swap('hw-2', '--existing');
+    assert.equal(out.status, 0, out.stderr);
+    assert.deepEqual(startsOf(r.home, 'hw-2'), before);
+    assert.equal(JSON.parse(out.stdout).difficulty, undefined);
+    r.run('stop', 'hw-2'); r.run('stop', 'hw');
+  } finally { r.cleanup(); }
+});
+test('426: 인계 ID가 있어도 지금 띄우는 바로 그 후임(이름·명령·단계)이 아니면 난이도를 붙이지 않는다', {skip: !hasTmux}, () => {
+  const f = makeHome(), r = cliRig('forged', f.home), id = '00000000-0000-4000-8000-000000000001';
+  // 어려운 일 자리와 보통 자리의 명령. 상태 파일의 명령은 늘 어려운 일 자리다.
+  const settings = readSettings(f.home), cmd = launchForHard(settings).cmd, other = launchFor(settings, 'worker').cmd;
+  const state = (more = {}) => {
+    fs.mkdirSync(path.join(f.home, 'handovers'), {recursive: true});
+    fs.writeFileSync(path.join(f.home, 'handovers', `${id}.json`),
+      JSON.stringify({id, phase: 'preparing', from: 'hw', to: 'x', command: cmd, difficulty: 'hard', ...more}));
+  };
+  const byCmd = given => ['--cmd', given, '--reason', '시험'];
+  const start = (role, args = byCmd(cmd), given = id) => spawnSync(process.execPath, [CLI, 'start', role, '--hidden',
+    '--no-prompt', '--profile', 'worker', ...args],
+  {env: {...r.env, KADAN_HANDOVER_ID: given}, encoding: 'utf8', timeout: 15000});
+  const difficultyOf = (role, more, ...rest) => {
+    state({to: role, ...more});
+    const out = start(role, ...rest);
+    assert.equal(out.status, 0, `${role}: ${out.stderr}`);
+    const [record] = startsOf(f.home, role);
+    // 첫 start가 tmux 서버를 만든다: 그 환경이 서버 전역으로 복사되므로 인계 ID가 남으면 여기서 보인다.
+    const shown = spawnSync('tmux', ['-L', r.env.KADAN_SOCKET, 'show-environment', '-g'],
+      {env: r.env, encoding: 'utf8'});
+    assert.equal(shown.status, 0, shown.stderr); assert.match(shown.stdout, /KADAN_HOME=/);
+    assert.ok(!shown.stdout.includes('KADAN_HANDOVER_ID'), role);
+    r.run('stop', role);
+    return record.difficulty;
+  };
+  try {
+    // 대조군: 모두 맞으면 붙는다. 아래는 여기서 하나씩만 어긋난다.
+    assert.equal(difficultyOf('w0', {}), 'hard');
+    const cases = {
+      '다른 후임 이름': ['w1', {to: 'other'}], '준비가 끝난 인계': ['w2', {phase: 'prepared'}],
+      '기존 세션 후임': ['w3', {existing: true}], '보통 작업자의 인계': ['w4', {difficulty: undefined}],
+      '잘못된 인계 ID': ['w5', {}, byCmd(cmd), '../../x'],
+      '후임 띄우기에 실패한 인계': ['w6', {error: '후임 생성 실패'}], '이미 후임을 띄운 인계': ['w7', {newPid: '1'}],
+      '다른 모델 명령': ['w8', {}, byCmd(other)], '난이도를 보통으로 고름': ['w9', {}, ['--difficulty', 'normal']],
+      '같은 명령에 난이도를 보통으로 고름': ['w10', {}, [...byCmd(cmd), '--difficulty', 'normal']],
+      '설정값으로 시작': ['w11', {}, []],
+    };
+    for (const [name, args] of Object.entries(cases)) assert.equal(difficultyOf(...args), undefined, name);
+    setFallback(f.home, {role: 'worker', items: [choice('gpt-hard')], ...f.meta()});
+    assert.equal(difficultyOf('w12', {}, ['--fallback', '1', '--reason', '시험']), undefined, '대체 후보로 시작');
+    // 준비 중인 바로 그 후임이어도 명령줄의 --cmd + --difficulty hard는 거절한다.
+    state({to: 'w13'});
+    const refused = start('w13', [...byCmd(cmd), '--difficulty', 'hard']);
+    assert.equal(refused.status, 2); assert.match(refused.stderr, /함께 쓸 수 없다/);
+    assert.equal(startsOf(f.home, 'w13').length, 0);
+  } finally { r.cleanup(); }
+});
+test('426: --as로 띄우는 후임에게는 바깥에서 물려받은 인계 ID도 넘기지 않고, 보통 후임에게는 이 인계의 ID를 넘긴다', () => {
+  assert.equal(handoverStartEnv({env: {KADAN_HANDOVER_ID: '옛것', A: '1'}, window: 'none', asSpec: 'codex:m', id: 'new'})
+    .KADAN_HANDOVER_ID, undefined);
+  assert.deepEqual(handoverStartEnv({env: {KADAN_HANDOVER_ID: '옛것', A: '1'}, window: 'none', id: 'new'}),
+    {A: '1', KADAN_WINDOW: 'none', KADAN_HANDOVER_ID: 'new'});
 });
 
 test('대시보드: 프리셋 저장이 worker-hard 값을 지우지 않고, 실행 모델 화면이 그대로 그려진다', async () => {

@@ -277,10 +277,10 @@ test('다른 대화 번호로 재개하면 저장된 보기도 새 세대로 가
   assert.deepEqual(['conv-a', 'conv-b', 'conv-c'].map(id => scenario(`claude --resume ${id}`, moved)), [1, 1, 0]);
 });
 
-const STALE = [['TODO-917 판 3이', 3, null], ['TODO-1116 판 4가', 4, ['r/x', 's/x']]];
+const STALE = [['TODO-917 판 3이', 3, null], ['TODO-1116 판 4가', 4, ['r/x', 's/x']], ['TODO-117 판 5가', 5, null]];
 for (const [name, old, moved] of STALE) {
-  test(`${name} 답 대기로 저장한 질문은 새 사건이 없어도 판 5가 한 번 다시 만들어 answered로 읽는다`, () => {
-    assert.equal(MAIL_VIEW_VERSION, 5);
+  test(`${name} 답 대기로 저장한 질문은 새 사건이 없어도 판 6이 한 번 다시 만들어 answered로 읽는다`, () => {
+    assert.equal(MAIL_VIEW_VERSION, 6);
     const home = homeOf(), address = {taskId:'r/x', executionKey:'r/x'};
     const scope = {domain:'watch', cards:[{key:'r/x', id:'x'}]};
     const done = {kind:'done', role:'fixture-b', result:'ok', ...address};
@@ -293,7 +293,7 @@ for (const [name, old, moved] of STALE) {
     const read = () => withMailboxView(home, (store, info) => [info.mailRebuilt, store.metadata().version,
       store.prepare('SELECT reply_status FROM mail_current WHERE domain=? ORDER BY position')
         .get(store.scope).reply_status], scope);
-    assert.deepEqual(read(), [true, 5, 'answered']);
+    assert.deepEqual(read(), [true, 6, 'answered']);
     // 옛 판정이 남긴 저장 상태: 완료까지 다 읽은 위치에서 답 대기로 멈춰 있다.
     const saveAs = version => {
       const db = new DatabaseSync(ledgerViewPath(home));
@@ -304,11 +304,11 @@ for (const [name, old, moved] of STALE) {
           WHERE domain='watch' AND reply_status='answered'`);
       } finally { db.close(); }
     };
-    saveAs(5);
-    assert.deepEqual(read(), [false, 5, 'waiting'], '같은 판이면 저장된 상태를 믿는다 — 판을 올려야 하는 이유');
+    saveAs(6);
+    assert.deepEqual(read(), [false, 6, 'waiting'], '같은 판이면 저장된 상태를 믿는다 — 판을 올려야 하는 이유');
     saveAs(old);
-    assert.deepEqual(read(), [true, 5, 'answered']);
-    assert.deepEqual(read(), [false, 5, 'answered'], '다시 만드는 것은 한 번뿐이다');
+    assert.deepEqual(read(), [true, 6, 'answered']);
+    assert.deepEqual(read(), [false, 6, 'answered'], '다시 만드는 것은 한 번뿐이다');
   });
 }
 

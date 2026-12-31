@@ -3,7 +3,7 @@ import { notifyUser } from "../watch-system.mjs";
 import { SecretaryMailbox } from "../secretary-mailbox.mjs";
 import { Mailbox } from "../mailbox.mjs";
 import { isNotificationHold } from "../notification-guard.mjs";
-import { Handover } from "../handover.mjs";
+import { Handover, HANDOVER_ID_ENV } from "../handover.mjs";
 import { HandoverRunner } from "../handover-runner.mjs";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -26,6 +26,11 @@ export function handoverStartArgs({ role, command, roleProfile, asSpec, reason }
   return ['start', role, '--as', asSpec, ...profile, '--reason', reason];
 }
 
+// 후임을 띄우는 kadan start의 환경. 인계 ID는 후임 시작 기록에 선임의 난이도를 잇게 한다(handover.mjs successorDifficulty).
+// --as 후임은 어려운 일 자리로 뜨지 않아 넘기지 않는다. 바깥에서 물려받은 값도 뺀다(undefined는 자식에게 가지 않는다).
+export const handoverStartEnv = ({ env = process.env, window, asSpec, id }) =>
+  ({ ...env, KADAN_WINDOW: window, [HANDOVER_ID_ENV]: asSpec === undefined ? id : undefined });
+
 // asSpec·reason: 후임을 그날만 다른 등록 모델로 띄우기(교대 앞단 refresh-plan.mjs가 검사한 값). 없으면 기존 동작 그대로다.
 export function createHandoverRunner({ asSpec, reason } = {}) {
   const filled = value => typeof value === 'string' && value.trim() !== '';
@@ -33,7 +38,7 @@ export function createHandoverRunner({ asSpec, reason } = {}) {
     throw new Error('후임을 --as로 띄우려면 실행기:모델[:강도]와 --reason <이유>가 함께 필요하다');
   const operation = new Handover({ home: ledgerHome(), floor, readEntries: readLedger,
     record: entry => appendLedger({ ...entry, by: resolveLedgerBy({env:operation.env}) }),
-    start: (role, command, cwd, roleProfile) => {
+    start: (role, command, cwd, roleProfile, id) => {
       // 아래에서 창을 추정해 하위 start에 명시로 넘기므로, 손상 설정은 여기서 먼저 막는다.
       const blocked = windowSettingBlock();
       if (blocked) throw new Error(blocked);
@@ -43,7 +48,7 @@ export function createHandoverRunner({ asSpec, reason } = {}) {
         fileURLToPath(new URL("../cli.mjs", import.meta.url)),
         ...handoverStartArgs({role, command, roleProfile, asSpec, reason})
       ],
-        {cwd, env:{...process.env,KADAN_WINDOW:window},encoding:"utf8"});
+        {cwd, env:handoverStartEnv({window, asSpec, id}), encoding:"utf8"});
       if (result.status !== 0) throw new Error(`후임 생성 실패: ${result.stderr || result.stdout}`);
     },
     send: (role,message,expectedPid) => guardedSend({floor,session:sessionName(role),role,message,env:operation.env,
