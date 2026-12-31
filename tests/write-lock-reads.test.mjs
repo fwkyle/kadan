@@ -224,6 +224,8 @@ const dispatch = (f, mailId, extra = {}) => f.say({kind: 'send', by: BOSS, role:
   digest: mailId, mailId, ...extra});
 const handover = (f, from, to) => f.say({kind: 'handover', phase: 'transferred', handoverId: `${from}-${to}`, from, to,
   taskIds: ['r/loose'], by: BOSS});
+const farHandover = f => f.say({kind: 'handover', phase: 'transferred', handoverId: '무관', from: 'q-갑', to: 'q-을',
+  taskIds: ['q/far'], by: 'q'});
 const finish = {
   prepare: f => { dispatch(f, 'first'); return {role: WORKER}; },
   run: f => f.say({kind: 'done', role: f.role, by: f.role, taskId: 'loose', executionKey: 'r/loose', result: 'ok'}),
@@ -246,8 +248,55 @@ for (const [name, gap, check, role = WORKER] of [
   ['인계하고 다시 발령', f => { handover(f, WORKER, HEIR); dispatch(f, 'second', {role: HEIR}); }, repliedTo('second'), HEIR],
   ['같은 완료가 먼저 저장됨', f => finish.run(f), (out, f) => ok(out, f)],
   ['널 문자가 든 줄', f => dispatch(f, 'second', {taskId: 'x\u0000/loose', executionKey: undefined}), (out, f) => ok(out, f)],
+  ['무관한 카드의 확정 인계', f => farHandover(f), repliedTo('first')],
+  ['무관한 인계와 다시 발령', f => { farHandover(f); dispatch(f, 'second'); }, repliedTo('second')],
 ]) test(`완료 저장 사이에 끼어든 기록: ${name}`, t =>
-  sameAsBefore(t, {...finish, prepare: f => ({...finish.prepare(f), role})}, gap, check));
+  sameAsBefore(t, {...finish, prepare: f => ({...finish.prepare(f), role})}, gap, (out, f) => {
+    check(out, f);
+    assert.deepEqual(out.scans, [], '잠금 안에서는 새로 붙은 줄만 읽는다');
+  }));
+
+// 마지막 번호를 읽은 뒤 후보를 찾기 전에 붙은 줄은 미리 찾은 후보와 새 줄 양쪽에 나온다. 한 번만 세야 한다.
+test('완료 저장: 번호를 읽고 후보를 찾는 사이에 붙은 줄을 두 번 세지 않는다', t => {
+  const f = fixture(), {prepare, close} = DatabaseSync.prototype, {all} = StatementSync.prototype, found = [];
+  Object.assign(f, finish.prepare(f));
+  let state = 'idle';
+  t.mock.method(DatabaseSync.prototype, 'prepare', function (sql, ...rest) {
+    if (state === 'idle' && /max\(rowid\)/.test(sql)) state = 'armed';
+    return prepare.call(this, sql, ...rest);
+  });
+  t.mock.method(DatabaseSync.prototype, 'close', function () {
+    close.call(this);
+    if (state === 'armed') { state = 'done'; farHandover(f); dispatch(f, 'second'); }
+  });
+  t.mock.method(StatementSync.prototype, 'all', function (...args) {
+    const rows = all.apply(this, args);
+    if (/ORDER BY stream,seq/.test(this.sourceSQL) && this.sourceSQL.includes('$.phase')) found.push(rows.length);
+    return rows;
+  });
+  const parsed = new Map(), {parse} = JSON;
+  t.mock.method(JSON, 'parse', (text, ...rest) => {
+    if (found.length === 2 && /"mailId":"second"/.test(text)) parsed.set(text, (parsed.get(text) ?? 0) + 1);
+    return parse(text, ...rest);
+  });
+  finish.run(f);
+  t.mock.restoreAll();
+  assert.equal(state, 'done');
+  assert.equal(found.length, 2, '잠금 밖에서 한 번, 잠금 안에서 새 줄만 한 번');
+  assert.ok(found[1] > 0, '새 줄 조회에도 같은 줄이 나온다');
+  assert.ok(parsed.size > 0 && [...parsed.values()].every(count => count === 1), '같은 줄을 한 번만 센다');
+  repliedTo('second')({}, f);
+});
+
+// 옛 원장(ledger.jsonl)에 줄이 붙었으면 합치지 않고 잠금 안에서 처음부터 찾는다.
+test('완료 저장 사이에 옛 원장에 줄이 붙으면 후보를 처음부터 다시 찾는다', t => {
+  const legacy = f => appendStream(f.home, 'ledger.jsonl', {t: new Date().toISOString(), kind: 'handover',
+    phase: 'transferred', handoverId: '옛', from: 'q-갑', to: 'q-을', taskIds: ['q/far'], by: 'q'});
+  sameAsBefore(t, finish, legacy, (out, f) => {
+    repliedTo('first')(out, f);
+    assert.equal(out.scans.length, 1);
+  });
+});
 
 // ── 잠금 안에서 읽는 양 ──────────────────────────────────────────────────────
 for (const [name, action] of Object.entries({

@@ -244,16 +244,18 @@ export class AutomaticReview {
   return this.save(s,{status:'ready',links:next.executions,report:null,current:{key:card.key,role,stamp:cardStamp(card),path:card.path},claim:null});
  }
  // 화면에서 완료를 처음 본 걸음은 아무것도 쓰지 않고 잠금을 놓는다. 원발령 후보는 원장 전체에서 찾으므로 잠금 밖에서 찾고,
- // 다시 잡은 잠금에서 모든 조건을 처음부터 다시 본다. 화면은 한 번만 읽는다.
+ // 다시 잡은 잠금에서 모든 조건을 처음부터 다시 본다. 화면은 실행마다 한 번만 읽는다.
  step(key){
   // 전달 중이거나 끝난 업무의 걸음은 원장을 보지 않으므로 읽지 않는다.
   if(['ready','waiting'].includes(this.get(key)?.status))this.readAhead();
   let action=this.advance(key);
-  if(action.seen){
+  // 후보를 찾는 사이 다른 걸음이 다음 실행으로 넘겼으면 그 실행의 후보를 밖에서 다시 찾는다. 두 번까지만 한다.
+  for(let tries=0;action.seen&&tries<2;tries++){
    const seen={...action.seen,candidates:prepareCandidates(action.seen.entry,this.home)};
    this.readAhead();
    action=this.advance(key,seen);
   }
+  if(action.seen)return this.get(key); // 아직 아무것도 기록하지 않았다. 다음 걸음이 다시 본다.
   if(!action.kind)return action.state;
   const delivered=this.deliver(action);
   if(terminal.includes(delivered.status)&&!delivered.notification){
@@ -284,7 +286,7 @@ export class AutomaticReview {
       if(result){
        if(!['ok','failed'].includes(result))throw new Error('완료 마커 판정 불명확');
        const entry={kind:'done',role:s.current.role,...address,result,by:this.by};
-       if(!seen)return {seen:{execution:s.current.key,entry}};
+       if(!known)return {seen:{execution:s.current.key,entry}};
        appendDomainLedger(entry,this.home,seen.candidates);done={result};
       }
      }

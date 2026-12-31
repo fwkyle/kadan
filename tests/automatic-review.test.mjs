@@ -823,8 +823,13 @@ for(const [name,between,check] of [
  ['같은 실행을 다시 발령',f=>{const {key}=f.auto.get(f.key).current;
   appendElsewhere(f,{kind:'send',role:'test-worker',session:'kadan-test-worker',by:'test-super',
    taskId:key.split('/')[1],executionKey:key,mailId:'again',digest:'again'});},
- ({state,mails})=>{
-  assert.equal(state.phase,'review',state.reason);assert.deepEqual(mails.map(m=>m.replyTo),['again']);}],
+ ({state,whole,mails})=>{
+  assert.equal(state.phase,'review',state.reason);assert.equal(whole,0);
+  assert.deepEqual(mails.map(m=>m.replyTo),['again']);}],
+ ['무관한 카드의 확정 인계',f=>appendElsewhere(f,{kind:'handover',phase:'transferred',handoverId:'far',from:'q-old',to:'q-new',
+  taskIds:['q/far'],by:'test-super'}),
+ ({state,whole,mails})=>{
+  assert.equal(state.phase,'review',state.reason);assert.equal(mails.length,1);assert.equal(whole,0);}],
  ['인계',f=>appendElsewhere(f,{kind:'handover',phase:'transferred',handoverId:'h1',from:'test-worker',to:'test-heir',
   taskIds:[f.auto.get(f.key).current.key],by:'test-super'}),
  ({state,dones})=>{assert.match(state.reason,/현재 실행 보류·취소·범위·담당 변경/);assert.equal(dones.length,0);}],
@@ -837,6 +842,37 @@ for(const [name,between,check] of [
   assert.equal(state.phase,'review',state.reason);assert.equal(whole,0);assert.equal(mails.length,1);}],
 ])test(`화면 완료를 본 뒤 저장하기 전에 끼어든 기록을 놓치지 않는다: ${name}`,t=>{
  const f=waiting();f.report();check(screenStep(t,f,()=>between(f)));
+});
+
+// 후보를 찾는 사이 다른 걸음이 완료를 기록하고 다음 실행까지 발령했고, 그 화면에도 이미 완료가 보인다.
+for(const result of ['ok','failed'])test(`화면 완료를 본 뒤 다른 걸음이 다음 실행으로 넘겨도 잠금 안에서 후보를 처음부터 찾지 않는다: ${result}`,t=>{
+ const f=waiting();f.report();
+ const looks=[],advance=f.auto.advance.bind(f.auto);let raced=null;
+ f.auto.observeDone=s=>{looks.push(s.phase);return s.phase==='review'?result:'ok';};
+ f.auto.advance=(key,seen)=>{
+  if(seen&&!raced){
+   raced=new AutomaticReview({...f.context,observeDone:()=>'ok'}).step(key);
+   assert.equal(raced.phase,'review',raced.reason);
+  }
+  return advance(key,seen);
+ };
+ const {state,whole}=atLock(t,()=>f.auto.step(f.key));
+ assert.ok(raced);assert.equal(whole,0);
+ assert.deepEqual(looks,['implementation','review'],'화면은 실행마다 한 번만 읽는다');
+ const rows=readLedger(f.home),dones=rows.filter(e=>e.kind==='done');
+ assert.deepEqual(dones.map(e=>[e.role,e.result]),[['test-worker','ok'],['test-reviewer',result]]);
+ const send=done=>rows.find(e=>e.kind==='send'&&e.role===done.role&&e.taskId===done.taskId).mailId;
+ assert.deepEqual(rows.filter(e=>e.systemGenerated==='task-completion').map(e=>e.replyTo),dones.map(send));
+ if(result==='ok')assert.deepEqual([state.status,state.phase],['waiting','review'],state.reason);
+ else assert.match(state.reason,/실행 자체 실패/);
+});
+test('화면 완료를 저장하려 할 때마다 실행이 바뀌면 두 번까지만 다시 하고 아무것도 기록하지 않는다',()=>{
+ const f=waiting(),before=f.auto.get(f.key),count=readLedger(f.home).length;let calls=0;
+ f.auto.advance=()=>({seen:{execution:`test/run-${++calls}`,
+  entry:{kind:'done',role:'test-worker',taskId:`run-${calls}`,executionKey:`test/run-${calls}`,result:'ok',
+   by:'test-super'}}});
+ assert.deepEqual(f.auto.step(f.key),before);
+ assert.equal(calls,3);assert.equal(readLedger(f.home).length,count);
 });
 
 test('카드 이력만 남고 현재값 저장이 실패해 멈춘 실행의 본문은 제자리에 있다',()=>{

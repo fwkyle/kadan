@@ -299,7 +299,7 @@ export function mailIdExists(db, mailId, before = null) {
 // after: 이 저장 번호(rowid) 뒤에 붙은 줄만 본다. 새 줄 수만큼만 읽는다.
 function completionCandidates(db,value,after=null) {
   const address=value.executionKey || value.taskId,shortId=value.taskId.split('/').at(-1);
-  return db.prepare(`SELECT stream,payload FROM events ${after===null?'WHERE':'NOT INDEXED WHERE rowid>? AND'} (
+  return db.prepare(`SELECT stream,seq,payload FROM events ${after===null?'WHERE':'NOT INDEXED WHERE rowid>? AND'} (
     (stream IN ('ledger.jsonl','system/events.jsonl') AND json_extract(payload,'$.kind')='handover' AND json_extract(payload,'$.phase')='transferred')
     OR (stream IN ('ledger.jsonl','tasks/events.jsonl','mail/events.jsonl')
       AND json_extract(payload,'$.kind') IN (${COMPLETION_KINDS.map(kind=>`'${kind}'`).join(',')})
@@ -309,15 +309,29 @@ function completionCandidates(db,value,after=null) {
     .all(...(after===null?[]:[after]),value.taskId,address,shortId,address,shortId,shortId);
 }
 // 후보 줄은 작업·우편 영역 전체를 훑어 찾으므로 쓰기 잠금을 잡기 전에 찾아 둔다. 원장 줄은 고치거나 지울 수 없어,
-// 그 뒤에 같은 조건의 줄이 붙지 않았으면 잠금 안에서 처음부터 찾은 것과 같다. 붙었으면 잠금 안에서 다시 찾는다.
+// 잠금 안에서는 그 뒤에 붙은 줄에서만 후보를 더 찾아 같은 순서(stream·seq)로 합친다. 처음부터 찾은 것과 같다.
+// 이어 볼 수 없거나(DB 교체·번호 역전·너무 많은 새 줄) 옛 원장(ledger.jsonl)에 줄이 붙었으면 잠금 안에서 처음부터 다시 찾는다.
 // 원장이 10배면 잠금 밖의 찾기가 10배고, 잠금 안은 그 사이 붙은 줄 수에 비례한다.
 // 이미 연 쓰기 거래 안에서 완료를 저장할 쪽은 거래를 열기 전에 이것을 불러 appendDomainLedger에 넘긴다(automatic-review.mjs).
 export function prepareCandidates(entry,home) {
   if (entry?.kind !== 'done') return null;
   const value=JSON.parse(JSON.stringify({...entry}));
   if (!value.role || !validTask(value)) return null;
-  const read=prepareOutsideLock(home,()=>transaction(home,db=>completionCandidates(db,value),{readOnly:true}),
-    {affects:(rows,{db,version})=>completionCandidates(db,value,version).length>0});
+  let added=[];
+  const find=prepareOutsideLock(home,()=>transaction(home,db=>completionCandidates(db,value),{readOnly:true}),
+    {affects:(rows,{db,version})=>{
+      if(rows.some(row=>row.stream==='ledger.jsonl'))return true;
+      added=completionCandidates(db,value,version);
+      return false;
+    }});
+  const read=()=>{
+    added=[];
+    const early=find();
+    if(!added.length)return early;
+    // 번호를 읽고 후보를 찾는 사이에 붙은 줄은 양쪽에 다 있다. 한 번만 센다.
+    const rows=new Map([...early,...added].map(row=>[`${row.stream} ${row.seq}`,row]));
+    return [...rows.values()].sort((a,b)=>a.stream===b.stream?a.seq-b.seq:a.stream<b.stream?-1:1);
+  };
   return {read,taskId:value.taskId,executionKey:value.executionKey};
 }
 
