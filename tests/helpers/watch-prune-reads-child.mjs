@@ -156,7 +156,13 @@ async function execute(current) {
     plan:detail ? canonical(detail) : null,
     backup:backup ? {content:fs.readFileSync(backup, 'utf8'), mode:fs.statSync(backup).mode & 0o777} : null,
     table:JSON.parse(fs.readFileSync(file, 'utf8')), pruneMetric:metrics.snapshot().replay.prune,
-    warmError:!!warmError, ...(scenario === 'broken' ? {attempts, nextCycle} : {})};
+    warmError:!!warmError};
+  // canonical은 file을 덮고 빈 backup을 null로 바꾼다. 손상 경우는 다듬기 전 값과 홈에 실제로 생긴 백업 파일을 본다.
+  if (scenario === 'broken') {
+    const backups = fs.readdirSync(home, {recursive:true})
+      .filter(name => path.basename(name).startsWith('parents.json.before-prune-'));
+    Object.assign(output, {attempts, nextCycle, raw:{file, result, records, backups}});
+  }
   // runDaily returns the same event shape; full plan comparison lives in the pure fixture tests.
   return output;
 }
@@ -184,23 +190,23 @@ if (scenario === 'connection') {
   } else if (scenario === 'broken') {
     // 안전 칸은 정해 둔 값으로 본다: 기록 만들기(runDailyHierarchyPrune)는 두 길이 함께 쓰므로 서로 비교만 하면
     // 그쪽이 틀려도 둘이 똑같이 틀려 통과한다. 오류 문구만 두 길이 달라도 된다(문구로 갈라지는 코드 없음).
-    const failed = {kind:'hierarchy-prune', by:'watch', file:'fixture', applied:false,
-      removeCount:null, retainCount:null, backup:null};
     for (const [name, value] of Object.entries({legacy, current})) {
+      const failed = {kind:'hierarchy-prune', by:'watch', file:value.raw.file, applied:false,
+        removeCount:null, retainCount:null, backup:null};
       const safe = ({error, ...rest}) => {
         assert.ok(typeof error === 'string' && error, `broken error: ${name}`);
         return rest;
       };
-      assert.deepEqual(value.records.map(safe), [failed], `broken safe record: ${name}`);
-      assert.deepEqual(safe(value.result), failed, `broken safe result: ${name}`);
+      assert.deepEqual(value.raw.records.map(safe), [failed], `broken safe record: ${name}`);
+      assert.deepEqual(safe(value.raw.result), failed, `broken safe result: ${name}`);
+      assert.deepEqual(value.raw.backups, [], `broken backup files: ${name}`);
       assert.equal(value.plan, null, `broken plan: ${name}`);
-      assert.equal(value.backup, null, `broken backup: ${name}`);
       assert.deepEqual(value.table, table, `broken table: ${name}`);
       assert.equal(value.attempts, 1, `broken retry: ${name}`);
       assert.equal(value.nextCycle, null, `broken next cycle: ${name}`);
     }
     // 위에 적지 않은 칸도 비용·오류 문구를 빼고 두 길이 같아야 한다.
-    const comparable = ({reads, scans, seen, pruneMetric, result, records, ...rest}) => rest;
+    const comparable = ({reads, scans, seen, pruneMetric, result, records, raw, ...rest}) => rest;
     assert.deepEqual(comparable(current), comparable(legacy), 'broken equivalent outcome');
     assert.ok(legacy.reads >= 1);
     assert.equal(current.reads, 0);
