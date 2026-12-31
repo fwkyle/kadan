@@ -157,8 +157,12 @@ for(const [name,damage] of [
 
 test('3라운드 경계는 한번 통지, 4라운드는 새 두 세션 확인 후에만 시작',()=>{
  const f=fixture();f.configure();f.auto.step(f.key);
- for(let i=1;i<=3;i++){f.finish('implemented');const s=f.finish('changes');assert.equal(s.status,i===3?'boundary':'waiting');}
- assert.equal(f.works.get(f.key).executions.length,6);f.auto.step(f.key);assert.equal(f.sent.length,7);
+ for(let i=1;i<=3;i++){
+  f.finish('implemented');const s=f.finish('changes');assert.equal(s.status,['waiting','gate','boundary'][i-1]);
+  if(i===2){f.configure();f.auto.step(f.key);}
+ }
+ // 발령 6건 + 2라운드 관문 통지 1건 + 경계 통지 1건.
+ assert.equal(f.works.get(f.key).executions.length,6);f.auto.step(f.key);assert.equal(f.sent.length,8);
  assert.throws(()=>f.configure({nextBlock:true}),/교대/);
  f.start('test-worker-2','20001');assert.throws(()=>f.configure({nextBlock:true,worker:'test-worker-2'}),/교대/);
  f.start('test-reviewer-2','20002');f.configure({nextBlock:true,worker:'test-worker-2',reviewer:'test-reviewer-2'});
@@ -173,8 +177,118 @@ test('업무 전체 18라운드까지만 허용, 6블록 세션 교대로 상한
    f.start(`test-w-${round}`,String(30000+round));f.start(`test-r-${round}`,String(40000+round));
    f.configure({nextBlock:true,worker:`test-w-${round}`,reviewer:`test-r-${round}`});f.auto.step(f.key);
   }else if(round===18)assert.equal(s.status,'limit');
+  else if(round===2){assert.equal(s.status,'gate');f.configure();f.auto.step(f.key);}
+  else assert.equal(s.status,'waiting',`${round}라운드`); // 관문은 2라운드에만 있다
  }
  assert.equal(f.works.get(f.key).executions.length,36);assert.throws(()=>f.configure({nextBlock:true}),/블록 경계/);assert.equal(f.works.get(f.key).status,'open');
+});
+
+// 2라운드 관문(KDN-TODO-534): 2라운드 검수도 수정 필요면 감독이 확인할 때까지 3라운드 수정을 보내지 않는다.
+const toRound2Review=(f,extra)=>{f.configure(extra);f.auto.step(f.key);f.finish('implemented');f.finish('changes');return f.finish('implemented');};
+const toGate=(f,extra)=>{toRound2Review(f,extra);return f.finish('changes');};
+const superSent=f=>f.sent.filter(e=>e.name==='kadan-test-super');
+
+test('2라운드 검수가 수정 필요면 관문에서 멈춰 감독에게 한 번만 알리고, 감독이 같은 두 세션으로 다시 설정해야 3라운드가 간다',()=>{
+ const f=fixture();let s=toGate(f);
+ assert.deepEqual([s.status,s.phase,s.round,s.block],['gate','review',2,1]);assert.equal(s.notification.status,'sent');
+ assert.equal(f.works.get(f.key).executions.length,4,'3라운드 실행을 만들지 않는다');
+ assert.equal(f.sent.filter(e=>e.name==='kadan-test-worker').length,2);
+ for(let i=0;i<3;i++)f.auto.step(f.key);
+ new AutomaticReview(f.context).step(f.key);
+ assert.equal(superSent(f).length,1);
+ for(const part of ['/ gate /','범위 잠금','경고선','auto-configure','auto-run'])assert.ok(superSent(f)[0].message.includes(part),part);
+ // 문서의 순서대로: 감독이 업무에 범위를 적으면(revision이 오른다) 새 작업자가 읽는 work show에 보이고, 그 뒤 이어 갈 수 있다.
+ const review=s.report,command=(args,flags={})=>workCommand([...args,f.key],flags,{home:f.home,by:'test-super'});
+ command(['update'],{revision:f.works.get(f.key).revision,note:'2라운드 관문 확인',progress:'3라운드 범위: 크래시·직전 수정 회귀만'});
+ assert.equal(command(['show']).progress,'3라운드 범위: 크래시·직전 수정 회귀만');
+ s=f.configure();
+ assert.deepEqual([s.status,s.phase,s.round,s.block,s.current,s.notification],['ready','fix',3,1,null,null]);
+ assert.equal(s.previous.sha256,review.sha256,'2라운드 검수 결과를 직전 결과로 넘긴다');
+ s=f.auto.step(f.key);
+ assert.deepEqual([s.status,s.phase,s.round,s.current.role],['waiting','fix',3,'test-worker']);
+ assert.ok(f.cards.get(s.current.key).body.includes(review.resultFile));
+ f.finish('implemented');s=f.finish('changes');
+ assert.deepEqual([s.status,s.round],['boundary',3]);assert.equal(superSent(f).length,2);
+});
+
+test('관문을 넘긴 3라운드 검수가 합격이면 그대로 PASS로 끝난다',()=>{
+ const f=fixture();toGate(f);f.configure();f.auto.step(f.key);f.finish('implemented');
+ const s=f.finish('pass');assert.deepEqual([s.status,s.round],['pass',3]);
+});
+
+const REFUSED=[
+ ['--next-block',f=>f.configure({nextBlock:true}),/--next-block 없이/],
+ ['작업자 교체',f=>{f.start('test-worker-2','20001');f.configure({worker:'test-worker-2'});},/같은 작업자·검수자 세션/],
+ ['검수자 교체',f=>{f.start('test-reviewer-2','20002');f.configure({reviewer:'test-reviewer-2'});},/같은 작업자·검수자 세션/],
+ ['두 담당 맞바꿈',f=>f.configure({worker:'test-reviewer',reviewer:'test-worker'}),/같은 작업자·검수자 세션/],
+ ['같은 이름의 새 세션',f=>{f.start('test-worker','20003');f.configure();},/같은 작업자·검수자 세션/],
+ ['책임 감독이 아닌 호출',f=>new AutomaticReview({...f.context,by:'test-worker'}).configure(f.key,{revision:f.works.get(f.key).revision,implementation:'test/implementation',review:'test/review',worker:'test-worker',reviewer:'test-reviewer'}),/책임 감독/],
+ ['지난 revision',f=>f.configure({revision:1}),/최신 revision/],
+ ['다른 원본',f=>f.configure({implementation:'test/review'}),/원본·시한을 변경할 수 없습니다/],
+ ['시한 추가',f=>f.configure({deadline:'2099-01-01T00:00:00Z'}),/원본·시한을 변경할 수 없습니다/],
+ ['원본 본문 변경',f=>{fs.appendFileSync(f.cards.get('test/implementation').path,'\n범위 추가');f.configure();},/원본 범위 변경/],
+ ['업무 범위 변경',f=>{f.works.change(f.key,'update',{scope:'새 범위'},{revision:f.works.get(f.key).revision,by:'test-super',note:'변경'});f.configure();},/업무 범위 또는 실행 연결 변경/],
+];
+for(const [name,act,message] of REFUSED)test(`2라운드 관문에서 거절하고 관문에 그대로 둔다: ${name}`,()=>{
+ const f=fixture(),before=toGate(f),sent=f.sent.length;
+ assert.throws(()=>act(f),message);
+ assert.deepEqual(f.auto.get(f.key),before);assert.equal(f.sent.length,sent);assert.equal(f.works.get(f.key).executions.length,4);
+});
+
+test('관문·블록 경계가 아닌 상태는 다시 설정해 덮을 수 없다',()=>{
+ const refuse=(f,status,message=/덮을 수 없습니다/)=>{
+  assert.equal(f.auto.get(f.key).status,status);assert.throws(()=>f.configure(),message);assert.equal(f.auto.get(f.key).status,status);
+ };
+ let f=fixture();f.configure();refuse(f,'ready');f.auto.step(f.key);refuse(f,'waiting');
+ f.finish('implemented');f.finish('pass');refuse(f,'pass');
+ f=fixture();f.configure();f.auto.step(f.key);f.report('exception');f.done();f.auto.step(f.key);refuse(f,'exception');
+ f=fixture();toGate(f);f.configure();refuse(f,'ready');f.auto.step(f.key);refuse(f,'waiting');
+ f.finish('implemented');f.finish('changes');refuse(f,'boundary');
+});
+
+// 업데이트 전 프로그램은 2라운드 검수 뒤 바로 3라운드 수정을 보냈다. 그때 저장된 상태를 같은 순서로 만든다.
+class BeforeGate extends AutomaticReview{
+ stop(s,reason,status){return status==='gate'?this.save(s,{phase:'fix',round:s.round+1,status:'ready'}):super.stop(s,reason,status);}
+ reserveNotice(s){
+  if(s.status!=='ready')return super.reserveNotice(s);
+  const next=this.prepare(s);this.guard(next,{target:next.current.role});
+  return {state:this.save(next,{status:'sending',claim:'before',claimOwner:process.pid,baseline:''}),kind:'execution'};
+ }
+}
+for(const [name,reach,rest] of [
+ ['1라운드 구현 중',f=>{f.configure();f.auto.step(f.key);},[['implemented','review',1],['changes','fix',2],['implemented','review',2],['changes','gate',2]]],
+ ['1라운드 검수 중',f=>{f.configure();f.auto.step(f.key);f.finish('implemented');},[['changes','fix',2],['implemented','review',2],['pass','pass',2]]],
+ ['2라운드 수정 중',f=>{f.configure();f.auto.step(f.key);f.finish('implemented');f.finish('changes');},[['implemented','review',2],['changes','gate',2]]],
+ ['2라운드 검수 중',f=>toRound2Review(f),[['changes','gate',2]]],
+ ['3라운드 수정 중',f=>toGate(f),[['implemented','review',3],['changes','boundary',3]]],
+ ['3라운드 검수 중',f=>{toGate(f);f.finish('implemented');},[['pass','pass',3]]],
+ ['블록 경계',f=>{toGate(f);f.finish('implemented');f.finish('changes');},[]],
+])test(`업데이트 전에 돌던 자동 전달이 이어진다: ${name}`,()=>{
+ const f=fixture();const auto=f.auto,step=auto.step;
+ // 앞부분만 옛 순서로 돌린다. 저장된 줄은 그대로 두고 새 프로그램이 이어받는다.
+ const old=new BeforeGate(f.context);auto.step=key=>old.step(key);reach(f);
+ const history=new DatabaseSync(path.join(f.home,'kadan.sqlite'),{readOnly:true});
+ try{assert.equal(history.prepare("SELECT count(*) n FROM events WHERE stream=? AND json_extract(payload,'$.status')='gate'").get(`automatic-review/${f.key}/events.jsonl`).n,0);}
+ finally{history.close();}
+ auto.step=step;
+ for(const [outcome,want,round] of rest){
+  const s=f.finish(outcome);
+  assert.deepEqual([['review','fix'].includes(want)?s.phase:s.status,s.round],[want,round],s.reason);
+ }
+ if(name==='블록 경계'){
+  assert.equal(f.auto.get(f.key).status,'boundary');
+  f.start('test-worker-2','20001');f.start('test-reviewer-2','20002');
+  f.configure({nextBlock:true,worker:'test-worker-2',reviewer:'test-reviewer-2'});
+  const s=f.auto.step(f.key);assert.deepEqual([s.status,s.phase,s.round,s.block],['waiting','fix',4,2]);
+ }
+});
+
+test('관문 통지가 나간 뒤 프로그램이 죽어도 다시 보내지 않고, 관문에서 이어 갈 수 있다',()=>{
+ const f=fixture();toRound2Review(f);const original=f.context.send;
+ f.auto.send=()=>{throw Object.assign(new Error('응답 유실'),{delivery:'unknown'});};
+ const s=f.finish('changes');assert.deepEqual([s.status,s.notification.status],['gate','unknown']);
+ f.auto.send=original;f.auto.step(f.key);assert.equal(superSent(f).length,0);
+ f.configure();assert.equal(f.auto.step(f.key).round,3);
 });
 
 for(const order of ['report-first','done-first','missing-file'])test(`완료·보고 도착순서와 결과 저장 전 마커: ${order}`,()=>{
@@ -539,8 +653,8 @@ test('첫 설정 전에 제3자가 차례를 쥐고 있으면 저장소 오류�
 test('다음 블록의 새 통지 수신자가 설정 전에 했던 인계로는 제3자의 차례 점유가 풀리지 않는다(a31cf522-1)',()=>{
  const f=fixture();f.start('top1','20011');f.start('old-top','20012');
  handover(f,'top1','old-top','transferred');
- f.configure();f.auto.step(f.key);
- for(const outcome of ['implemented','changes','implemented','changes','implemented','changes'])f.finish(outcome);
+ toGate(f);f.configure();f.auto.step(f.key);
+ for(const outcome of ['implemented','changes'])f.finish(outcome);
  assert.equal(f.auto.get(f.key).status,'boundary');
  f.start('test-worker-2','20001');f.start('test-reviewer-2','20002');
  const next=()=>f.configure({nextBlock:true,worker:'test-worker-2',reviewer:'test-reviewer-2',notify:'top1'});

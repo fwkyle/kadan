@@ -85,7 +85,7 @@ Chat getting foggy, or hitting a rate limit mid-project? Because cards, ledger, 
 
 ## Independent cross-model review & human merge gate
 
-A supervisor pairs a **worker** and an **independent reviewer** from a different model family (for example, Codex writes and Claude audits). After one setup (`kadan work auto-configure` + `kadan work auto-run`), implementation and review hand off automatically until a pass, an exception, or round 3.
+A supervisor pairs a **worker** and an **independent reviewer** from a different model family (for example, Codex writes and Claude audits). After one setup (`kadan work auto-configure` + `kadan work auto-run`), implementation and review hand off automatically until a pass, an exception, or the end of round 3. If the round 2 review still asks for changes, the handoff pauses, and round 3 starts once the supervisor has checked and set it up again.
 
 Merging to `main` waits for your approval by default, with commit-SHA verification (`kadan merge-check`) between the reviewed commit and the PR head. When you step away, optional [Autopilot levels](docs/autopilot-levels.md) let the tech lead merge PRs that pass the merge gate while keeping destructive actions locked.
 

@@ -10,6 +10,7 @@ import {CardStore} from '../src/card-store.mjs';
 import {appendLedger, readLedger, readRecoveryLedger} from '../src/ledger.mjs';
 import {recoveryLockPath, startDigest} from '../src/secretary-resume.mjs';
 import {sessionName} from '../src/cli-basics.mjs';
+import {Mailbox} from '../src/mailbox.mjs';
 
 const env = {...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null'};
 function git(cwd, ...args) {
@@ -18,9 +19,9 @@ function git(cwd, ...args) {
   return result.stdout.trim();
 }
 // 시험마다 새 카단 폴더와 새 저장소. 실사용 카단 폴더·실제 저장소는 쓰지 않는다.
-function fixture() {
+function fixture(name = 'app') {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-slot-')));
-  const home = path.join(base, 'home'), repo = path.join(base, 'app');
+  const home = path.join(base, 'home'), repo = path.join(base, name);
   fs.mkdirSync(home); fs.mkdirSync(repo);
   git(repo, 'init', '-q', '-b', 'main');
   fs.writeFileSync(path.join(repo, '.gitignore'), 'node_modules\n');
@@ -522,6 +523,122 @@ for (const [name, how] of RELEASED) {
     assert.deepEqual(leaseFiles(f), []);
   });
 }
+
+// 회수 알림(KDN-TODO-070): 앞서 빌린 역할이 살아 있거나 나중에 돌아와도 자리가 바뀐 것을 우편함에서 안다.
+// 저장은 cli.mjs와 같은 길(진짜 Mailbox, 격리 홈)로 하고, 세션에 키를 넣는 함수는 부르면 실패하게 둔다.
+const mails = f => readLedger(f.home).filter(e => e.kind === 'send');
+function mailWorld(f, options) {
+  const w = roleWorld(f, options);
+  w.extra.floor.send = () => { throw new Error('시험: 세션에 키를 넣으면 안 된다'); };
+  w.extra.storeMail = ({role, message}) => new Mailbox(f.home, role).sendUnlinked({by: 'r-새', message});
+  return w;
+}
+const RECLAIMS = [
+  ['시간이 지난 살아 있는 역할', /12시간 초과/, () => ({now: () => Date.now() + 13 * 3600_000})],
+  ['세션이 사라진 역할', /세션 없음\(kadan-r-앞\)/, w => { w.stop('r-앞'); return {}; }],
+  ['꺼졌다가 다시 열려 PID가 바뀐 역할', /세션 PID 바뀜\(kadan-r-앞\)/, w => { w.stop('r-앞'); w.start('r-앞', 42); return {}; }],
+];
+for (const [name, reason, how] of RECLAIMS) {
+  test(`자리를 회수하면 앞서 빌린 역할의 우편함에 한 통만 저장한다: ${name}`, async () => {
+    const f = fixture(), w = mailWorld(f, {slots: 1});
+    w.start('r-앞', 41); w.start('r-새', 51);
+    const old = await w.acquire('card-a', {role: 'r-앞'});
+    assert.deepEqual(mails(f), [], '빌리기만 하면 우편은 없다');
+    const extra = {...w.extra, ...how(w)};
+    const now = await run(f, ['acquire', f.repo], {for: 'card-b', role: 'r-새', 'no-wait': true}, extra);
+    assert.deepEqual([now.path, now.reclaimed.length], [old.path, 1]);
+    const [mail, ...rest] = mails(f);
+    assert.deepEqual(rest, []);
+    assert.deepEqual([mail.role, mail.by, mail.transport, mail.keyDelivery, mail.taskId], ['r-앞', 'r-새', 'mailbox', undefined, undefined]);
+    const [letter] = new Mailbox(f.home, 'r-앞').list();
+    const {body} = new Mailbox(f.home, 'r-앞').read(letter.mailId);
+    assert.match(body, reason);
+    for (const part of ['card-a', old.path, old.sha, `kadan slot acquire '${f.repo}' --for 'card-a' --ref ${old.sha}`]) assert.ok(body.includes(part), part);
+    // 새로 빌린 쪽이 그대로 쓰는 동안 다시 빌리려 해도 우편은 늘지 않는다.
+    await assert.rejects(w.acquire('card-c', {role: 'r-새'}), e => e.exitCode === 3);
+    assert.equal(mails(f).length, 1);
+  });
+}
+
+test('회수 알림의 다시 빌리기 명령은 공백·$·따옴표가 든 경로와 이름도 그대로 넘긴다', async () => {
+  const f = fixture("내 앱 $HOME it's"), w = mailWorld(f, {slots: 1}), held = "card a; $(echo x) 'b'";
+  w.start('r-앞', 41);
+  const old = await w.acquire(held, {role: 'r-앞'});
+  w.stop('r-앞');
+  await w.acquire('card-b', {role: 'r-새'});
+  const {body} = new Mailbox(f.home, 'r-앞').read(mails(f)[0].mailId);
+  const command = body.split('다시 빌립니다: ')[1].split('\n')[0];
+  // 우편에서 복사해 셸에 붙인 것과 같게 돌리되, kadan은 받은 인자만 찍는 가짜 함수다.
+  const shell = spawnSync('/bin/sh', ['-c', `kadan() { printf '%s\\n' "$@"; }\n${command}`], {encoding: 'utf8', env});
+  assert.equal(shell.status, 0, shell.stderr);
+  assert.deepEqual(shell.stdout.trimEnd().split('\n'), ['slot', 'acquire', f.repo, '--for', held, '--ref', old.sha]);
+});
+
+test('회수 알림을 보내지 않는 경우: 같은 역할이 자기 임차를 다시 빌림, 역할 없이 빌린 임차, restart로 이어진 임차', async () => {
+  const f = fixture(), w = mailWorld(f, {slots: 1});
+  const later = {...w.extra, now: () => Date.now() + 13 * 3600_000};
+  const take = (name, flags, extra = w.extra) => run(f, ['acquire', f.repo], {for: name, 'no-wait': true, ...flags}, extra);
+  w.start('r-앞', 41);
+  await take('card-a', {role: 'r-앞'});
+  assert.equal((await take('card-a2', {role: ' r-앞 '}, later)).reclaimed.length, 1);
+  w.restart('r-앞', 42);
+  await assert.rejects(take('card-b', {role: 'r-새'}), e => e.exitCode === 3);
+  await run(f, ['release'], {for: 'card-a2'}, w.extra);
+  await take('card-c', {});
+  assert.equal((await take('card-d', {role: 'r-새'}, later)).reclaimed.length, 1);
+  assert.deepEqual(mails(f), []);
+});
+
+test('회수한 자리가 더러워 빌리지 못해도 앞서 빌린 역할에게는 한 번 알린다', async () => {
+  const f = fixture(), w = mailWorld(f, {slots: 1});
+  w.start('r-앞', 41);
+  const old = await w.acquire('card-a', {role: 'r-앞'});
+  w.stop('r-앞');
+  fs.writeFileSync(path.join(old.path, 'left.txt'), '남은 변경');
+  for (let i = 0; i < 2; i++) await assert.rejects(w.acquire('card-b', {role: 'r-새'}), e => e.exitCode === 3);
+  assert.deepEqual(mails(f).map(e => e.role), ['r-앞']);
+});
+
+// 알림은 부가 기능이다. 저장이 어떤 이유로 실패해도 회수와 대여는 그대로 끝나고, 이유만 표준 오류에 남는다.
+const BROKEN = [
+  ['저장 함수가 던짐', (f, w) => { w.extra.storeMail = () => { throw new Error('시험: 저장 실패'); }; }, /시험: 저장 실패/],
+  ['SQLite 파일이 손상됨', f => fs.writeFileSync(path.join(f.home, 'kadan.sqlite'), '손상'), /저장하지 못함/],
+  ['우편 폴더에 쓸 수 없음', f => { fs.rmSync(path.join(f.home, 'mail'), {recursive: true, force: true}); fs.writeFileSync(path.join(f.home, 'mail'), ''); }, /저장하지 못함/],
+  ['임차에 적힌 역할 이름이 부적합', f => {
+    const [file] = leaseFiles(f);
+    fs.writeFileSync(file, JSON.stringify({...JSON.parse(fs.readFileSync(file, 'utf8')), role: '이름 아님'}));
+  }, /저장하지 못함/],
+];
+for (const [name, breakIt, said] of BROKEN) {
+  test(`회수 알림 저장이 실패해도 회수와 대여는 끝난다: ${name}`, async () => {
+    const f = fixture(), w = mailWorld(f, {slots: 1});
+    w.start('r-앞', 41);
+    const old = await w.acquire('card-a', {role: 'r-앞'});
+    w.sessions.delete('kadan-r-앞');
+    breakIt(f, w);
+    const now = await w.acquire('card-b', {role: 'r-새'});
+    assert.deepEqual([now.path, now.for, now.reclaimed.length], [old.path, 'card-b', 1]);
+    assert.equal(JSON.parse(leaseBytes(f)[0]).for, 'card-b');
+    assert.equal(f.logs.length, 1);
+    assert.match(f.logs[0], said);
+  });
+}
+
+test('kadan slot acquire 명령이 회수 알림을 앞 역할의 우편함에 저장한다', () => {
+  const f = fixture();
+  fs.writeFileSync(path.join(f.home, 'resource-limits.json'), JSON.stringify({reviewSlots: 1}));
+  const cli = (role, ...args) => {
+    const result = spawnSync(process.execPath, [path.resolve(import.meta.dirname, '../src/cli.mjs'), 'slot', ...args],
+      {encoding: 'utf8', env: {...env, KADAN_HOME: f.home, KADAN_ROLE: role}});
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  cli('r-앞', 'acquire', f.repo, '--for', 'card-a', '--no-wait');
+  const [file] = leaseFiles(f), lease = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify({...lease, at: new Date(Date.now() - 13 * 3600_000).toISOString()}));
+  assert.equal(cli('r-새', 'acquire', f.repo, '--for', 'card-b', '--no-wait').reclaimed.length, 1);
+  assert.deepEqual(mails(f).map(e => [e.role, e.by, e.transport]), [['r-앞', 'r-새', 'mailbox']]);
+});
 
 // 비었거나 부적합한 역할 이름(2026-12-28 검수). 실제 sessionName은 이런 이름에서 process.exit를 부르므로, 부르면 시험이 실패하게 한다.
 const boom = () => { throw new Error('시험: sessionName 실패'); };

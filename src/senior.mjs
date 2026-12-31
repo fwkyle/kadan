@@ -10,12 +10,12 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash, randomBytes, randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
-import {spawnSync} from 'node:child_process';
 import {CardStore} from './card-store.mjs';
 import {SENIOR_SCRIPT_RUNNER, assertSeniorCallable, assertSeniorRunner, readSettings, runnerChoices, seniorList} from './runner-settings.mjs';
 import {activeSlotHome, homeCells, settingsCells} from './runner-slots.mjs';
 import {scrubForAI} from './explain-input.mjs';
 import {isReadDirValue} from './exec-agent.mjs';
+import {repoToplevel} from './repo-toplevel.mjs';
 import {runJudgeProcess} from './watch-ai-process.mjs';
 import {appendLedger} from './ledger.mjs';
 import {assertWritable} from './storage.mjs';
@@ -108,9 +108,7 @@ export function checkAttachment(file) {
 export function resolveRepoReadDir(repoPath) {
   try {
     const real = fs.realpathSync(repoPath);
-    const git = spawnSync('git', ['-C', real, 'rev-parse', '--show-toplevel'], {encoding: 'utf8', timeout: 10_000});
-    if (git.status !== 0) return null;
-    if (fs.realpathSync(git.stdout.trim()) !== real) return null;
+    if (!repoToplevel(real, {timeout: 10_000}).isTop) return null;
     if (real === path.parse(real).root || real === fs.realpathSync(os.homedir())) return null;
     return isReadDirValue(real) ? real : null;
   } catch { return null; }

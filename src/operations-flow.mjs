@@ -185,12 +185,14 @@ const ownerWhen=(work,at,transfers=[])=>withEffectiveOwner(work,
  transfers.filter(e=>!(Date.parse(e.t)>Date.parse(at)))).owner;
 const handledBySupervisor=(work,terminalAt,transfers)=>h=>Date.parse(h.at)>Date.parse(terminalAt)&&
  ['update','complete','cancel'].includes(h.action)&&h.by===ownerWhen(work,h.at,transfers);
+// 자동 전달이 멈추고 감독의 판단을 기다리는 상태.
+const AUTOMATIC_STOPS=['pass','gate','boundary','limit','exception'];
 // 자동 왕복이 끝난 뒤 담당 감독이 처음 남긴 갱신·완료·취소 시각. 종결 시각과 현재 담당에 따라 달라지는 조회라
 // 사실로 들 수 없어, 읽기 snapshot 안에서 그 업무 이력만 흘려 읽어 시각 하나만 남긴다(이력은 보관하지 않는다).
 function terminalAtOf(rows){
  const automatic=rows.at(-1)||null;
  return {automatic,terminalAt:rows.find(e=>e.current?.key===automatic?.current?.key&&
-  ['pass','boundary','limit','exception'].includes(e.status))?.at||null};
+  AUTOMATIC_STOPS.includes(e.status))?.at||null};
 }
 function readSupervisorFollowups(home,works,automaticByWork,transfers){
  const found=new Map();
@@ -198,7 +200,9 @@ function readSupervisorFollowups(home,works,automaticByWork,transfers){
   const rows=automaticByWork.get(work.key);
   if(!rows||rows instanceof Error||!rows.length)continue;
   const {automatic,terminalAt}=terminalAtOf(rows);
-  if(!automatic||!['pass','boundary','limit','exception'].includes(automatic.status)||!terminalAt)continue;
+  if(!automatic||!AUTOMATIC_STOPS.includes(automatic.status)||!terminalAt)continue;
+  // 관문은 열린 업무가 답을 기다리는 동안이라, 요약을 수집할 때마다 이력을 통째로 읽지 않는다. 처리 시간은 이력을 든 상세에서만 잰다.
+  if(automatic.status==='gate'&&!work.history)continue;
   try{
    const history=work.history??readStream(home,`works/${work.key}/events.jsonl`);
    found.set(work.key,history.find(handledBySupervisor(work,terminalAt,transfers))?.at);
@@ -261,7 +265,7 @@ function followupFor(home,work,executions,context,now=stamp()){
   if(rows instanceof Error)throw rows;
   automatic=rows.at(-1)||null;
   terminalAt=rows.find(e=>e.current?.key===automatic?.current?.key&&
-   ['pass','boundary','limit','exception'].includes(e.status))?.at||null;
+   AUTOMATIC_STOPS.includes(e.status))?.at||null;
  }
  catch{error='자동 왕복 기록 조회 실패';}
  // 목록은 문맥에서 한 번 묶은 표로 고른다. 표가 없는 문맥(상세·시험·원장을 못 읽은 목록)은 예전처럼 직접 거른다.
@@ -281,7 +285,7 @@ function followupFor(home,work,executions,context,now=stamp()){
  return {followup,decisions,automatic:automatic?fields(automatic,['status','terminal','round','at','reason','notification']):null,
   timing:{openedAt:opened?.at||null,closedAt:terminal?ended?.at||null:null,elapsedMs:elapsed(opened?.at,terminal?ended?.at:now),
    pending:!terminal,cycles,linkedWatchCalls,watchCost:null,completionConfirmationMs:null,actualWorkMs:null,
-   supervisorFollowupMs:automatic&&['pass','boundary','limit','exception'].includes(automatic.status)?elapsed(terminalAt,supervisorFollowupAt(work,terminalAt,context)):null}};
+   supervisorFollowupMs:automatic&&AUTOMATIC_STOPS.includes(automatic.status)?elapsed(terminalAt,supervisorFollowupAt(work,terminalAt,context)):null}};
 }
 
 // 목록도 본문을 열지 않고 같은 실행·결정 기록을 한 번만 읽는다.
