@@ -763,6 +763,11 @@ test('TODO-059: 따옴표 섞인 claude 시작 기록도 계정 창을 자동 �
     ['claude --model m && echo x', 'claude', false],
     ["'/opt/bin/claude' --model m && echo x", "claude'", false],
     ["claude --model 'm", 'claude', false],
+    // 2라운드(54347237-1·2): 대소문자가 다른 이름과, 표시 이름만 읽히는 셸 확장 명령에는 누르지 않는다.
+    ["'/opt/bin/CLAUDE' --model m", "CLAUDE'", false],
+    ["'/opt/bin/kadan-CLAUDE' --model m", "kadan-CLAUDE'", false],
+    ['"/opt/my tools/claude" --settings "$HOME/s.json" --model opus', 'my', false],
+    ['"/opt/my tools/claude" --settings "$HOME/s.json" --model opus', 'claude', false],
   ];
   for (const [cmd, harness, pressed] of cases) {
     const claude = fakeClaude([W1]);

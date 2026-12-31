@@ -64,7 +64,13 @@ export function executableNameOf(cmd) {
 export function shownHarnessOf(cmd) {
   const sure = executableNameOf(cmd);
   if (sure) return sure;
-  const tokens = splitEnvPrefix(`${String(cmd ?? "").trim()} `).rest.trim().split(/\s+/);
+  const rest = splitEnvPrefix(`${String(cmd ?? "").trim()} `).rest.trim();
+  // 따옴표로 감싼 첫 낱말은 빈칸까지 한 낱말로 읽는다(`"/opt/my tools/claude" --settings "$HOME/s.json"`).
+  // 이름에 빈칸이 남으면 명령 전체를 감싼 글이라 쓰지 않는다.
+  const quoted = rest.match(/^(?:'([^']*)'|"([^"]*)")(?=\s|$)/);
+  const quotedName = (quoted?.[1] ?? quoted?.[2] ?? "").split("/").pop();
+  if (quotedName && !/\s/.test(quotedName)) return quotedName;
+  const tokens = rest.split(/\s+/);
   const first = tokens.find(token => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) ?? "";
   return first.replace(/^(['"])(.*)\1$/, "$2").split("/").pop() || undefined;
 }

@@ -3,7 +3,7 @@
 // 우편함도 handover.mjs를 불러오므로 이 파일은 바닥(floor)까지 이어지는 모듈을 부르지 않는다(tests/module-solo-import.test.mjs).
 import { shellArg } from './adopt-permissions.mjs';
 import { commandWords, launchIdentityOf, normalizeAiCommand } from './ai-identity.mjs';
-import { CODEX_VALUE_OPTIONS, conversationDesignations, conversationOf, walkKnownOptions } from './conversation-ref.mjs';
+import { CODEX_FLAG_OPTIONS, CODEX_VALUE_OPTIONS, conversationDesignations, conversationOf, walkKnownOptions } from './conversation-ref.mjs';
 
 export const REFRESH_USAGE = 'KADAN_REFRESH_USAGE';
 const fail = message => Object.assign(new Error(message), { code: REFRESH_USAGE, exitCode: 2 });
@@ -37,7 +37,13 @@ const omoDesignations = (words, offset) => {
 // 앞에서부터 이어진 아는 옵션과 그 값(`--profile resume`의 resume 등)을 뺀 나머지. 아는 옵션이 끊긴 뒤는 추측하지 않고 모두 남긴다.
 const afterKnownCodexOptions = words => {
   let at = 0;
-  while (at < words.length && walkKnownOptions(`codex ${quoteWord(words[at])}`).ok) at += CODEX_VALUE_OPTIONS.has(words[at]) ? 2 : 1;
+  while (at < words.length) {
+    const word = words[at], eq = word.indexOf('=');
+    const inline = word.startsWith('--') && eq > 0 && CODEX_VALUE_OPTIONS.has(word.slice(0, eq));
+    if (inline || CODEX_FLAG_OPTIONS.has(word)) at += 1; // --opt=값·값 없는 옵션
+    else if (CODEX_VALUE_OPTIONS.has(word)) at += 2; // --opt 값
+    else break;
+  }
   return words.slice(at);
 };
 const freshStop = (why) => fail(`선임 실행 명령의 대화 지정을 떼지 못했다(${why}) — 후임이 선임 대화를 이어 열 수 있어 멈춘다. `

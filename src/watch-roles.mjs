@@ -51,6 +51,8 @@ function latestStarts(entries) {
 function harnessOf(start) {
   if (!hasLaunchCmd(start)) return start.harness || null;
   const name = executableNameOf(start.cmd);
+  // 키를 넣는 쪽은 대소문자를 가리지 않고 비교한다. 정확한 이름이 아닌 CLAUDE·kadan-CLAUDE는 여기서 모름으로 둔다.
+  if (/^(?:kadan-)?claude$/iu.test(name ?? '') && !['claude', 'kadan-claude'].includes(name)) return null;
   if (name) return start.harness || launchIdentityOf(start.cmd).reason !== 'not-ai' ? name : null;
   return !start.harness || /claude/iu.test(start.harness) ? null : start.harness;
 }

@@ -560,3 +560,12 @@ test('TODO-564: codex 아는 옵션의 값이 resume·fork여도 대화 지정�
   for (const word of ['resume', 'fork'])
     assert.deepEqual(freshSessionCommand(`codex -p resume ${word} id --model gpt-6`), {cmd: 'codex -p resume --model gpt-6', dropped: [word, 'id']});
 });
+
+test('e4a4fa6f-1: 작은따옴표가 든 아는 옵션 값 뒤의 --profile resume도 교대를 멈추지 않는다', () => {
+  for (const cmd of [`codex "--cd=/tmp/o'neil" --profile resume`, `codex --config="k='v'" --profile resume`,
+    `codex --cd "/tmp/o'neil" --search -p fork`])
+    assert.equal(freshSessionCommand(cmd), null, cmd);
+  for (const cmd of ['codex -cfoo=bar resume abc', `codex "--cd=/tmp/o'neil" -cfoo=bar resume abc`, 'codex --search=x resume abc',
+    'codex --unknown=x -p resume', 'codex -p=x resume abc'])
+    refused(() => freshSessionCommand(cmd), /codex 대화 지정 위치를 안전하게 확인할 수 없음/);
+});

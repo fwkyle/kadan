@@ -346,3 +346,28 @@ test('TODO-287: 따옴표가 일부만 붙은 명령의 모델도 새 기록과 
   assert.equal(describeStartCmd(cmd).model, 'gpt-x');
   assert.deepEqual(startDisplay({harness: "codex'", cmd}), {harness: 'codex', model: 'gpt-x', family: 'gpt'});
 });
+
+test('54347237-1: 대소문자만 다른 CLAUDE는 정확한 claude가 아니라 감시가 실행기로 읽지 않는다', () => {
+  for (const [cmd, recorded] of [["'/opt/bin/CLAUDE' --model m", "CLAUDE'"], ["'/opt/bin/kadan-CLAUDE' --model m", "kadan-CLAUDE'"],
+    ['CLAUDE --model m', 'CLAUDE'], ['kadan-CLAUDE --model m', 'kadan-CLAUDE'], ['Claude --model m', 'Claude']]) {
+    for (const harness of [recorded, recorded.replace("'", ''), undefined]) {
+      const entries = [L(1, null, {harness, cmd})];
+      assert.equal(collectRoles(floorOf(entries), entries).observations.get(SESSION).harness, null, `${harness}: ${cmd}`);
+    }
+  }
+});
+
+test('54347237-2: 빈칸 든 경로를 따옴표로 감싸고 옵션에 셸 확장이 있어도 표시 이름은 읽고, 감시는 claude로 읽지 않는다', () => {
+  for (const cmd of ['"/opt/my tools/claude" --settings "$HOME/s.json" --model opus', "'/opt/my tools/claude' --settings ~/s.json --model opus",
+    'KT_DIR=/a "/opt/my tools/claude" --settings "$HOME/s.json" --model opus']) {
+    assert.equal(describeStartCmd(cmd).harness, 'claude', cmd);
+    assert.equal(startDisplay({harness: 'my', cmd}).harness, 'claude', cmd);
+    for (const harness of ['my', 'claude']) {
+      const entries = [L(1, null, {harness, cmd})];
+      assert.notEqual(collectRoles(floorOf(entries), entries).observations.get(SESSION).harness, 'claude', `${harness}: ${cmd}`);
+    }
+  }
+  // 명령 전체를 감싼 낱말은 이름이 아니라 옵션 글자를 옮기지 않는다.
+  assert.equal(describeStartCmd("'/opt/bin/claude --model secret' $X").harness, 'claude');
+  assert.equal(describeStartCmd("'claude --model secret' $X").harness, "'claude");
+});
