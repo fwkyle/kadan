@@ -91,14 +91,17 @@ export function currentHolder(name,at,handovers){
 }
 // currentHolder에 넘길 줄: 인계와, 같은 이름으로 새 대화가 시작됐다는 표시만 원장 순서대로 남긴다. 같은 인계의 재등장은 뺀다.
 // 새 대화인지는 kadan send의 successorOf와 같은 기준(mail-generation.mjs)으로 본다.
-// 세대는 name과 인계에 나온 이름만 따라간다: 무관한 역할의 시작·종료가 쌓여도 그 줄은 이름만 보고 넘긴다.
+// 세대는 name과 인계에 나온 이름만 따라간다: 무관한 역할의 시작·종료가 쌓여도 그 줄은 이름과 시각만 보고 넘긴다.
+// after: 새 대화 줄보다 앞선 줄들의 가장 늦은 시각. 시각이 없는 과거 start가 언제 뒤의 것인지 가늠하는 데 쓴다.
 function handoverTrail(name,rows){
  const moves=rows.filter(isMailTransfer);
  if(!moves.length)return moves;
  const involved=new Set([name,...moves.flatMap(e=>[e.from,e.to])].map(nameKey)),keys=new Map();
  const isInvolved=role=>{if(!keys.has(role))keys.set(role,involved.has(nameKey(role)));return keys.get(role);};
- const generations=createMailGenerations(),seen=new Set(),trail=[];
+ const generations=createMailGenerations(),seen=new Set(),trail=[];let after=-Infinity;
  for(const [index,e] of rows.entries()){
+  // request는 원장 전체를, answer는 이 세 종류만 준다. 같은 답이 나오도록 세 종류의 시각만 본다.
+  if(['handover','start','stop'].includes(e?.kind)&&Date.parse(e.t)>after)after=Date.parse(e.t);
   if(isMailTransfer(e)){
    const id=JSON.stringify([e.handoverId||e.t,e.from,e.to]);
    if(!seen.has(id)){seen.add(id);trail.push(e);}
@@ -109,7 +112,7 @@ function handoverTrail(name,rows){
   if(!isInvolved(role))continue;
   const before=generations.generationOf(role);
   generations.apply(e,index);
-  if(generations.generationOf(role)!==before)trail.push({newConversation:true,role,t:e.t});
+  if(generations.generationOf(role)!==before)trail.push({newConversation:true,role,t:e.t,after});
  }
  return trail;
 }
@@ -117,11 +120,13 @@ function handoverTrail(name,rows){
 // 그래서 물은 시각(at) 전의 인계도 따라간다. 다만 묻기 전에 같은 이름으로 새 대화가 시작됐으면 그 앞의 인계는 옛 대화의 것이다.
 // successorOf를 그대로 쓰지 않는 이유: 두 갈래 인계에서 첫 갈래를 고른다. 여기서는 정하지 못하면 던져야 한다(currentHolder).
 // rows: handover·start·stop 줄. at이 Infinity면 지금까지의 모든 줄이 묻기 전이다(시각이 없는 과거 줄도).
+// 저장한 뒤 at으로 다시 볼 때도 같은 답이 나와야 하므로, 시각이 없는 start는 앞선 줄이 모두 at까지의 것이면 묻기 전으로 본다.
 export function replyHolder(name,at,rows){
  const trail=handoverTrail(name,rows);
  if(!trail.length)return name;
  const own=nameKey(name),all=at===Infinity,asked=all?at:Date.parse(at);
- const born=trail.findLastIndex(e=>e.newConversation&&nameKey(e.role)===own&&(all||Date.parse(e.t)<=asked));
+ const beforeAsk=e=>all||(Number.isFinite(asked)&&e.t==null&&!(e.after>asked))||Date.parse(e.t)<=asked;
+ const born=trail.findLastIndex(e=>e.newConversation&&nameKey(e.role)===own&&beforeAsk(e));
  const holder=currentHolder(name,Number.isNaN(asked)?at:new Date(0).toISOString(),trail.slice(born+1));
  return nameKey(holder)===own?name:holder;
 }
@@ -311,10 +316,11 @@ export class DecisionStore {
    // 과거 원문의 깨진 줄은 여기서 막는다: 살아 있는 세션으로 바로 가는 kadan send는 그 줄을 보지 않는다.
    // 새 영역의 손상은 kadan send가 보내기 전에 거절하므로 여기서 원장 전체를 다시 읽지 않는다(예외: docs/sqlite-storage.md).
    if(readStream(this.home,'ledger.jsonl',{optional:true}).some(e=>e?.broken))throw new Error('원장 손상');
-   handovers=readRecoveryLedger(this.home,['handover']);
+   const moved=readRecoveryLedger(this.home,['handover']);
    // 시작·종료 줄은 --reply-to 이름이 새 대화로 다시 쓰였는지 볼 때만, 확정 인계가 있을 때만 읽는다.
    // 인계와의 앞뒤를 봐야 하므로 세 종류를 원장 순서대로 한 번에 읽는다.
-   if(d.replyTo&&handovers.some(isMailTransfer))handovers=readRecoveryLedger(this.home,['handover','start','stop']);
+   // 필요한 읽기가 모두 끝난 뒤에만 handovers에 넣는다: 인계만 남으면 새 대화를 모른 채 옛 후임에게 보낸다.
+   handovers=d.replyTo&&moved.some(isMailTransfer)?readRecoveryLedger(this.home,['handover','start','stop']):moved;
    role=currentHolder(d.requestedBy,d.at,handovers);
    // 두 통지의 지금 담당이 같으면 한 통만 보내므로, 답을 기다리던 원래 이름도 이 글에 함께 적는다.
    receipt=this.notify(role,message+movedNote('요청한',d.requestedBy,role)+(replyRole()===role?movedNote('답을 기다리던',d.replyTo,role):''));

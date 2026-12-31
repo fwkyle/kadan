@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
 import {appendStream, createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {CardStore} from '../src/card-store.mjs';
@@ -305,4 +306,60 @@ test('1160: 시각이 없는 과거 start도 요청할 때는 새 대화로 본�
   assert.equal(successorOf(rows, 'old-a'), null);
   assert.equal(replyHolder('old-a', Infinity, rows), 'old-a');
   assert.equal(f.chat('시각 없는 새 대화', 'old-a').replyTo, 'old-a');
+});
+
+// ── 1160 3라운드: 2라운드 수정이 만든 오배송 2건 ──
+test('1160: 인계·시작 기록을 다 읽지 못하면 옛 후임에게 보내지 않고 두 통지 모두 실패로 남긴다(실제 kadan send)', t => {
+  for (const [fault, sent] of [['없음', [SUPER, ASKER]], ['인계 조회', []], ['시작·종료를 더한 조회', []]]) {
+    const f = fixture(t, 'real');
+    f.reborn(ASKER); f.hand(ASKER, HEIR, -60); f.reborn(ASKER);
+    const d = f.chat('새 대화가 기다림', ASKER);
+    assert.equal(d.replyTo, ASKER);
+    const {prepare} = DatabaseSync.prototype;
+    let failed = 0;
+    t.mock.method(DatabaseSync.prototype, 'prepare', function (sql, ...rest) {
+      if (/^SELECT seq,payload FROM events WHERE stream IN .* AND stream=\? AND .*kind/s.test(sql)
+        && fault === (sql.includes('UNION ALL') ? '시작·종료를 더한 조회' : '인계 조회')) { failed++; throw new Error('조회 실패'); }
+      return prepare.call(this, sql, ...rest);
+    });
+    const saved = f.answer(d);
+    t.mock.restoreAll();
+    assert.equal(failed, fault === '없음' ? 0 : 1, fault);
+    assert.deepEqual(readLedger(f.home).filter(e => e.kind === 'send').map(e => e.role), sent, fault);
+    assert.equal(saved.status, 'answered', fault);
+    if (fault === '없음') continue;
+    assert.deepEqual([saved.delivery.status, saved.replyDelivery.status, saved.replyDelivery.role], ['failed', 'failed', ASKER], fault);
+    assert.match(saved.replyDelivery.error, /인계 기록을 읽지 못해/, fault);
+  }
+});
+
+test('1160: 시각이 없는 과거 start 뒤의 요청·재요청·답이 모두 같은 이름을 고른다', t => {
+  for (const dated of [true, false]) {
+    const f = fixture(t), legacy = entry => appendStream(f.home, 'ledger.jsonl', entry);
+    const start = (pid, day) => legacy({kind: 'start', role: 'old-a', session: 'kadan-old-a', cmd: 'claude', panePid: pid,
+      ...(day ? {t: `2025-01-0${day}T00:00:00Z`} : {})});
+    start('1', 1);
+    legacy({kind: 'handover', phase: 'transferred', from: 'old-a', to: HEIR, taskIds: [], handoverId: 'h', t: '2025-01-02T00:00:00Z'});
+    start('2', dated ? 3 : 0);
+    assert.equal(successorOf(readLedger(f.home), 'old-a'), null);
+    const d = f.chat('누가 받나', 'old-a');
+    assert.equal(d.replyTo, 'old-a');
+    assert.equal(f.chat('누가 받나', 'old-a').id, d.id, `재요청, 시각 있음=${dated}`);
+    assert.equal(f.answer(d).replyDelivery.role, 'old-a', `답, 시각 있음=${dated}`);
+    assert.deepEqual(f.calls.map(call => call.role), [SUPER, 'old-a']);
+  }
+});
+
+test('1160: 시각이 없는 start는 앞줄이 물은 시각보다 뒤면 묻기 전의 새 대화로 보지 않는다', () => {
+  const at = '2026-01-01T00:05:00Z', day = minute => `2026-01-01T00:0${minute}:00Z`;
+  const start = (panePid, t, role = 'a') => ({kind: 'start', role, session: `kadan-${role}`, cmd: 'claude', panePid, ...(t ? {t} : {})});
+  const hand = (from, to, t) => ({kind: 'handover', phase: 'transferred', from, to, handoverId: from + to, t});
+  const early = [start(1, day(1)), hand('a', 'b', day(2))];
+  assert.equal(replyHolder('a', at, [...early, start(2)]), 'a', '물은 시각 뒤의 줄이 없다');
+  assert.equal(replyHolder('a', at, [...early, start(2), start(9, day(6), 'c')]), 'a', '뒤따르는 줄의 시각은 보지 않는다');
+  assert.equal(replyHolder('a', at, [start(1, day(1)), hand('a', 'b', day(6)), start(2)]), 'b', '물은 뒤 넘긴 일은 후임이 받는다');
+  assert.equal(replyHolder('a', at, [...early, start(9, day(6), 'c'), start(2)]), 'b', '무관한 역할의 줄도 앞선 시각으로 친다');
+  assert.equal(replyHolder('a', at, [...early, start(9, day(6), 'c'), start(8, day(3), 'd'), start(2)]), 'b', '시각이 뒤섞이면 가장 늦은 것');
+  // 물은 시각이 없으면 인계가 있을 때 정하지 않고 던진다(538).
+  for (const missing of [undefined, null, '']) assert.throws(() => replyHolder('a', missing, [...early, start(2)]), /요청 시각 없음/);
 });
