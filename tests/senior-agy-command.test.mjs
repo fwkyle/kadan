@@ -216,7 +216,7 @@ test('혼합 등록(codex + agy) 정상: 두 칸 모두 답하고 각자 자기 
   assert.equal(readRecord(r.answers[0].evidencePath).runner, 'codex');
   assert.ok(fs.existsSync(path.join(r.answers[0].evidencePath, 'out', 'result.txt')), 'codex 칸은 답 파일로 회수한다');
   assert.equal(fs.existsSync(path.join(r.answers[1].evidencePath, 'out')), false, 'agy 칸에는 답 파일 폴더가 없다');
-  assert.deepEqual(f.advices().map(e => [e.model, e.reason, e.runner]), [['gpt-6-astra', 'ok', undefined], [ARGON.model, 'ok', 'agy']]);
+  assert.deepEqual(f.advices().map(e => [e.model, e.reason, e.runner]), [['gpt-6-astra', 'ok', 'codex'], [ARGON.model, 'ok', 'agy']]);
   assert.deepEqual(f.sessions().sort(), r.answers.map(a => readRecord(a.evidencePath).session).sort(), '두 세션 모두 남는다');
   assert.deepEqual(f.asks(), [`${r.askId}-2.txt`]);
   const picked = await f.run({timeout: '60', model: ARGON.model});

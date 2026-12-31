@@ -135,6 +135,7 @@ test('대화형 성공: 등록된 두 명에게 동시에 묻고 표지 뗀 답�
   for (const [index, a] of r.answers.entries()) {
     assert.equal(a.answer, '결론: 가짜 답이다\n근거: input.txt를 읽었다');
     const entry = advices.find(e => e.adviceId === a.adviceId);
+    assert.deepEqual([entry.runner, entry.source], ['codex', undefined], '지정 없이 불러도 실제 실행기를 적는다');
     assert.deepEqual([entry.reason, entry.mode, entry.bytes, entry.digest, entry.tab, entry.tabReason],
       ['ok', 'interactive', Buffer.byteLength(a.answer), digest(a.answer), 'skipped', 'window-none']);
     assert.equal(fs.readFileSync(path.join(a.evidencePath, 'result.txt'), 'utf8'), a.answer);

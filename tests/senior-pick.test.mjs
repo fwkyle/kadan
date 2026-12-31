@@ -8,7 +8,8 @@ import {execFileSync} from 'node:child_process';
 import {seniorCommand, composeAdvicePrompt, resolveRepoReadDir} from '../src/senior.mjs';
 import {SENIOR_SAFE_RUNNERS, initSettings, setFallback, setRole, setRunner, setRunnerModel, setSeniors} from '../src/runner-settings.mjs';
 import {CardStore} from '../src/card-store.mjs';
-import {readLedger} from '../src/ledger.mjs';
+import {appendLedger, readLedger} from '../src/ledger.mjs';
+import {eventLabel, renderLedgerTable} from '../src/ledger-table.mjs';
 
 // 시니어 등록 목록 + 호출 때 등록된 시니어 중 고르기(2026-10-20·22 [kyle]). 헤드리스 길(senior-mode headless)에서 가짜 spawn으로 본다.
 // 헤드리스 길은 codex 스크립트만 부른다: agy가 등록돼 있으면 아무도 부르지 않는다(2026-11-18 [kyle] — agy는 대화창으로만).
@@ -66,8 +67,24 @@ test('지정이 없고 한 명만 등록돼 있으면 설정값 그대로: 영�
   assert.equal(f.calls.length, 1);
   assert.equal(f.calls[0].env.KADAN_SENIOR_MODEL, 'gpt-6-sol'); assert.equal(f.calls[0].env.KADAN_SENIOR_EFFORT, 'high');
   const [entry] = f.advices();
-  assert.equal(entry.source, undefined); assert.equal(entry.runner, undefined); assert.equal(entry.settingsModel, undefined);
+  assert.equal(entry.source, undefined); assert.equal(entry.runner, 'codex'); assert.equal(entry.settingsModel, undefined);
   assert.equal(entry.model, 'gpt-6-sol');
+});
+
+// KDN-TODO-341: 기본 설정으로 부른 codex 줄에는 runner 칸이 없었다. 옛 줄은 고치지 않고 칸이 없는 채로 읽는다(모름).
+test('runner 칸이 없는 옛 advice 줄이 있어도 새 호출은 실제 runner를 적고, 옛 줄은 그대로 남아 읽힌다', async () => {
+  const f = fixture();
+  const old = {kind: 'advice', by: 'qa-감독', role: 'qa-감독', card: 'qa/card-a', askId: 'old-ask', adviceId: 'old-advice',
+    model: 'gpt-old', effort: 'high', reason: 'ok', t: '2026-10-22T00:00:00.000Z'};
+  appendLedger(old, f.home);
+  const [before] = f.advices();
+  await f.run();
+  const [kept, ...rows] = f.advices();
+  assert.deepEqual(kept, before); assert.ok(!('runner' in kept));
+  assert.deepEqual(rows.map(e => [e.model, e.runner, e.source]).sort(), [['gpt-6-luna', 'codex', undefined], ['gpt-6-sol', 'codex', undefined]]);
+  // 기록 화면도 칸이 있든 없든 같은 '자문' 줄로 그린다.
+  assert.deepEqual(f.advices().map(eventLabel), ['자문', '자문', '자문']);
+  assert.doesNotThrow(() => renderLedgerTable(f.advices()));
 });
 
 test('--model만: 등록된 시니어를 모델로 찾아 그 한 명만 부르고 기록에 flag가 남는다', async () => {
