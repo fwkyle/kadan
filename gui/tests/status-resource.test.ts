@@ -6,6 +6,7 @@ import { loadGui } from "./helpers/fake-react.ts";
 
 // 대시보드를 열면 마지막으로 받은 현황을 먼저 보인다(KDN-TODO-1126). 보관·버리기는 진짜 코드로, 화면은 react-dom으로 그려 본다.
 type State = { data?: object; stored?: boolean };
+const ROLES_AT = 1, STATUS_AT = 2; // 받은 시각. 현황이 역할 목록보다 새것이다.
 let state: State = {};
 const session: { data?: object } = { data: { token: "t" } }, asked = new Map<string, unknown>(); // 주소마다 마지막으로 받은 조회 설정
 let roles: { data?: object; error?: string | null } = {}; // 역할 창구가 돌려줄 결과
@@ -17,7 +18,8 @@ const gui = loadGui({
   resource: {
     useResource: (path: string, options: unknown) => {
       asked.set(path, options);
-      return { error: null, refreshing: false, refresh: async () => {},
+      return { error: null, refreshing: false, timedOut: false, refresh: async () => {},
+        updatedAt: path === "roles" ? ROLES_AT : STATUS_AT,
         ...(path === "status" ? state : path === "session" ? session : path === "roles" ? roles : { data: answers.get(path) }) };
     },
     prime: () => {},

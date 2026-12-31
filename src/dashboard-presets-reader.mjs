@@ -39,8 +39,11 @@ function pick(value, where) {
 
 function presetView(name, preset, activePreset) {
   if (!isGroup(preset)) throw damaged(`프리셋 ${name}의 값이 { } 꼴이 아닙니다`);
-  if (!isGroup(preset.roles ?? {})) throw damaged(`프리셋 ${name}의 역할 값(roles)이 { } 꼴이 아닙니다`);
-  if (!isGroup(preset.fallback ?? {})) {
+  // 묶음은 칸을 뺐을 때만 빈 것으로 본다. null이라고 적은 묶음은 틀린 모양이다.
+  if (preset.roles !== undefined && !isGroup(preset.roles)) {
+    throw damaged(`프리셋 ${name}의 역할 값(roles)이 { } 꼴이 아닙니다`);
+  }
+  if (preset.fallback !== undefined && !isGroup(preset.fallback)) {
     throw damaged(`프리셋 ${name}의 대체 후보(fallback)가 { } 꼴이 아닙니다`);
   }
   // 역할 자리만 비어 있을 수 있다(없음·null). 대체 후보 목록 안의 값은 모두 채워져 있어야 한다.

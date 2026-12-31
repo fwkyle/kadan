@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { invalidateResources, save, useResource } from "../resource";
 import { useStatus } from "../status-resource";
 import type { Stamp } from "../types";
@@ -261,24 +261,38 @@ export default function Runners({ ready = true }: { ready?: boolean }) {
 }
 // 살아 있는 세션 목록을 읽어 부모에 넘긴다. 이 화면의 첫 표시가 아니라 표를 그린 뒤에 마운트된다.
 // 가벼운 역할 창구(roles)를 먼저 읽는다. 현황(status)은 전체 수집이라 원장이 클수록 늦다(KDN-TODO-143).
-// 역할 창구를 쓸 수 없을 때만 현황으로 읽는다: 오류(원격 보기는 이 창구가 늘 403이다), 세션 목록을 모름(live가 null),
+// 역할 창구를 쓸 수 없을 때만 현황으로 읽는다: 오류·시간 초과, 세션 목록을 모름(live가 null),
 // 세션에 launch 칸이 없는 옛 서버(칸이 있고 null이면 시작 기록이 없는 세션이다).
+// 원격 보기는 역할 창구가 늘 403이라 부르지 않고 처음부터 현황으로 읽는다.
 type LiveSessions = { live?: OriginSession[] | null };
 type OnLive = (live: OriginSession[] | null) => void;
+// 역할 창구에서 마지막으로 제대로 받은 목록과 그 시각.
+type LastRoles = { live: OriginSession[]; at: number };
 export function OriginFeed({ onLive }: { onLive: OnLive }) {
-  const { data, error } = useResource<LiveSessions>("roles");
-  const live = data?.live?.every((session) => session.launch !== undefined) ? data.live : null;
-  const failed = Boolean(error || (data && !live));
-  useEffect(() => { if (!failed) onLive(live); }, [failed, live, onLive]);
-  return failed ? <StatusOriginFeed before={live} onLive={onLive} /> : null;
+  const { readOnly } = useContext(AppContext);
+  return readOnly ? <StatusOriginFeed before={null} onLive={onLive} /> : <RolesOriginFeed onLive={onLive} />;
 }
-// before: 역할 창구가 끊기기 전에 받은 목록. 현황이 올 때까지 두어 줄이 사라졌다 다시 나타나지 않게 한다.
-function StatusOriginFeed({ before, onLive }: { before: OriginSession[] | null; onLive: OnLive }) {
-  const status = useStatus<LiveSessions>();
-  // 받아 둔 현황의 세션은 지금 떠 있는 것이 아닐 수 있어, 새 응답이 올 때까지 쓰지 않는다.
-  const fresh = status.stored ? undefined : status.data;
-  const live = fresh ? fresh.live ?? null : before;
-  useEffect(() => { onLive(live); }, [live, onLive]);
+function RolesOriginFeed({ onLive }: { onLive: OnLive }) {
+  const { data, error, timedOut, updatedAt } = useResource<LiveSessions>("roles");
+  const live = data?.live?.every((session) => session.launch !== undefined) ? data.live : null;
+  const failed = Boolean(error || timedOut || (data && !live));
+  const last = useRef<LastRoles | null>(null);
+  // 저장 뒤 모두 다시 읽는 동안에는 자료가 그대로인 채 updatedAt만 0이 된다. 그때 받은 시각을 되돌리지 않는다.
+  if (live && (live !== last.current?.live || updatedAt > last.current.at))
+    last.current = { live, at: updatedAt };
+  useEffect(() => { if (!failed) onLive(live); }, [failed, live, onLive]);
+  return failed ? <StatusOriginFeed before={last.current} onLive={onLive} /> : null;
+}
+// before: 역할 창구가 끊기기 전에 받은 목록. 그보다 새 현황이 올 때까지 두어, 줄이 사라졌다 나타나거나 옛 값으로 바뀌지 않게 한다.
+function StatusOriginFeed({ before, onLive }: { before: LastRoles | null; onLive: OnLive }) {
+  const { data, stored, updatedAt, refresh } = useStatus<LiveSessions>();
+  // 브라우저에 받아 둔 현황(stored)은 쓰지 않는다. 다른 화면에서 먼저 읽은 현황은 before보다 새것일 때만 쓴다.
+  const newer = data && !stored && updatedAt > (before?.at ?? 0) ? data : null;
+  useEffect(() => { onLive(before?.live ?? null); }, [before, onLive]);
+  // 새 현황이 없는 동안에는 부르지 않는다. 부모가 마지막에 받은 목록을 그대로 들고 있다.
+  useEffect(() => { if (newer) onLive(newer.live ?? null); }, [newer, onLive]);
+  // 방금 읽은 현황은 구독해도 바로 다시 읽지 않는다. before보다 오래된 것이면 한 번 새로 읽는다.
+  useEffect(() => { if (!newer) void refresh(); }, [before, refresh]);
   return null;
 }
 // 즐겨찾기 관리: 목록 보기와 삭제. 추가는 각 역할의 '이 조합 즐겨찾기' 버튼으로 한다.

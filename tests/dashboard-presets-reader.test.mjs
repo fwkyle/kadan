@@ -296,16 +296,24 @@ test('틀린 모양의 강도·대체 후보·역할 묶음은 설정 손상이�
   } finally { app.close(); }
 });
 
-test('묶음 자체가 없거나 null이면 빈 자리로 읽는다', () => {
-  for (const empty of [undefined, null]) {
+test('묶음 칸을 빼면 빈 자리로 읽고, null이라고 적으면 설정 손상으로 알린다', () => {
+  const omitted = baseSettings();
+  delete omitted.presets.B.fallback;
+  delete omitted.presets['B-agy'].roles;
+  const result = createDashboardPresetsReader(makeHome(omitted))(urlOf());
+  assert.equal('settingsError' in result, false, result.settingsError);
+  const [first, second] = result.settings.presets;
+  assert.deepEqual(first.fallback, {});
+  assert.deepEqual(Object.values(second.roles), [null, null, null, null]);
+  for (const [group, message] of [
+    ['roles', '프리셋 B-agy의 역할 값(roles)이 { } 꼴이 아닙니다'],
+    ['fallback', '프리셋 B-agy의 대체 후보(fallback)가 { } 꼴이 아닙니다'],
+  ]) {
     const settings = baseSettings();
-    settings.presets.B.fallback = empty;
-    settings.presets['B-agy'].roles = empty;
-    const result = createDashboardPresetsReader(makeHome(settings))(urlOf());
-    assert.equal('settingsError' in result, false, result.settingsError);
-    const [first, second] = result.settings.presets;
-    assert.deepEqual(first.fallback, {});
-    assert.deepEqual(Object.values(second.roles), [null, null, null, null]);
+    settings.presets['B-agy'][group] = null;
+    const {settings: view, settingsError} = createDashboardPresetsReader(makeHome(settings))(urlOf());
+    assert.equal(view, null, group);
+    assert.equal(settingsError, `실행 모델 설정 손상: ${message}`);
   }
 });
 
