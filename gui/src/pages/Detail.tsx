@@ -16,6 +16,7 @@ import {
 } from "../ui";
 import { navigate, patchLocation, workFlowUrl } from "../navigation";
 import { ReviewFlow } from "../ReviewFlow";
+import { screenText } from "../screen-text";
 
 export function MailBody({ mail }: { mail: Mail }) {
   const resource = useResource<{ body: string | null; error?: string }>(
@@ -142,7 +143,7 @@ export default function Detail({ card, url, onDraft }: {
           </div>
           <h2>{data.title}</h2>
           <Health row={data.row} />{data.row.difficulty === "hard" && <> <span className="kb-mark">어려움</span></>}
-          <p>{data.row.healthReason}</p>
+          <p>{screenText(data.row.healthReason)}</p>
           <Freshness collectedAt={data.collectedAt} {...resource} footer={false} />
           {data.reviewFlow && <ReviewFlow key={data.reviewFlow.id} flow={data.reviewFlow} selected={data.key} />}
           {data.kind === "execution" && data.row.workType !== "coordination" && !data.reviewFlow && <p className="muted">티키타카 연결 전 · 다른 구현·검수 카드와의 연결이 없어 전체 왕복 횟수는 알 수 없습니다.</p>}

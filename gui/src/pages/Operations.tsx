@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useResource } from "../resource";
 import { cardUrl, patchLocation } from "../navigation";
 import type { Stamp } from "../types";
+import { screenText } from "../screen-text";
 import {
   CardLink,
   ErrorMessage,
@@ -97,7 +98,7 @@ export default function Operations({ url }: { url: URL }) {
             >
               {data.works.map((w) => (
                 <option key={w.key} value={w.key}>
-                  {w.title} · {w.followup.label}
+                  {w.title} · {screenText(w.followup.label)}
                 </option>
               ))}
             </select>

@@ -6,6 +6,7 @@ import { save } from "./resource";
 import { radioChecked } from "./form-state";
 import { lastReadLabel } from "./freshness-label";
 import { saveNotice } from "./save-notice";
+import { screenText } from "./screen-text";
 import type { SaveResult } from "./resource";
 import type { Field, FormSpec, Row } from "./types";
 
@@ -51,8 +52,8 @@ export function Health({
   row: Pick<Row, "healthKind" | "healthLabel" | "healthReason">;
 }) {
   return (
-    <span className={"health " + row.healthKind} title={row.healthReason}>
-      {row.healthLabel || "모름"}
+    <span className={"health " + row.healthKind} title={screenText(row.healthReason)}>
+      {screenText(row.healthLabel) || "모름"}
     </span>
   );
 }
@@ -136,8 +137,8 @@ export function Facts({
     <dl className="facts">
       {items.map(([label, value], i) => (
         <div key={label + i}>
-          <dt>{label}</dt>
-          <dd>{value || "미기록"}</dd>
+          <dt>{screenText(label)}</dt>
+          <dd>{screenText(value ?? undefined) || "미기록"}</dd>
         </div>
       ))}
     </dl>

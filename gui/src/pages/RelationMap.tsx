@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Row } from "../types";
 import { CardLink, Health } from "../ui";
+import { screenText } from "../screen-text";
 function Cards({ rows }: { rows: Row[] }) {
   const [limit, setLimit] = useState(40);
   return (
@@ -12,7 +13,7 @@ function Cards({ rows }: { rows: Row[] }) {
             <h3>
               <CardLink row={row} />
             </h3>
-            <p>{row.flowLabel || row.purpose}</p>
+            <p>{screenText(row.flowLabel) || row.purpose}</p>
             <small>
               {row.turnLabel} · {row.model}
             </small>
@@ -59,7 +60,7 @@ export default function RelationMap({
           .map((w) => (
             <details key={w.key} open>
               <summary>
-                <CardLink row={w} /> · {w.flowPhase}
+                <CardLink row={w} /> · {screenText(w.flowPhase)}
               </summary>
               <Cards rows={linked.get(w.key) || []} />
             </details>

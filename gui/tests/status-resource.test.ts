@@ -331,7 +331,7 @@ test("전략 맵: 둔 현황을 보이는 동안은 안내가 있고 보기만 �
   state = { data: status(), stored: false };
   await draw(screen, StrategyMap, "strategy-map");
   assert.ok(!screen.container.textContent.includes(NOTICE));
-  assert.ok(buttons().filter((text) => text.includes("다시 띄우기")).length >= 2, "역할과 기반 세션의 단추");
+  assert.equal(buttons().filter((text) => text.includes("다시 띄우기")).length, 1, "고른 역할의 단추 하나");
   assert.equal(screen.container.all("textarea").length, 1);
 });
 

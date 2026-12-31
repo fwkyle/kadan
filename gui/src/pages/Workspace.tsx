@@ -18,6 +18,7 @@ import { durationLabel, workTitle } from "../worktime";
 import { usePaneScroll } from "../scroll";
 import { shortenTurn } from "../stopped";
 import { roundLine } from "../round-line";
+import { screenText } from "../screen-text";
 import { collectionHint, collectionSwitchPatch, columnLabel, filterResetPatch, showDoneButOpen } from "../workspace-labels";
 const Detail = lazy(() => import("./Detail"));
 // 상태 필터 이름. 서버 status-labels.mjs의 exactStatusLabel과 같게 둔다(2026-10-05 [kyle]).
@@ -73,7 +74,7 @@ const baseColumns: Column[] = [
     label: "최근 실행 신호",
     render: (row) => <span title={row.signalLabel}><Pulse at={row.signalAt} />{time(row.signalAt)}</span>,
   },
-  { key: "flowLabel", label: "티키타카", render: (row) => <span title={row.flowTitle}>{row.reviewLabel || row.flowLabel}{row.reviewLabel && <small>{row.flowLabel}</small>}</span> },
+  { key: "flowLabel", label: "티키타카", render: (row) => <span title={row.flowTitle}>{row.reviewLabel || screenText(row.flowLabel)}{row.reviewLabel && <small>{screenText(row.flowLabel)}</small>}</span> },
   {
     key: "turnLabel",
     label: "현재 차례",
@@ -83,8 +84,8 @@ const baseColumns: Column[] = [
         <span
           title={
             short.rest
-              ? [row.turnLabel, row.turnReason].filter(Boolean).join("\n")
-              : row.turnReason
+              ? [row.turnLabel, screenText(row.turnReason)].filter(Boolean).join("\n")
+              : screenText(row.turnReason)
           }
         >
           {short.text}
@@ -219,7 +220,7 @@ export default function Workspace({ url }: { url: URL }) {
             ? {
                 key: "stateLabel",
                 label: "워크 상태",
-                render: (r: Row) => r.stateLabel,
+                render: (r: Row) => screenText(r.stateLabel),
               }
             : { ...c, label: columnLabel(c.key, c.label, collection) },
         )
@@ -320,7 +321,7 @@ export default function Workspace({ url }: { url: URL }) {
               <option value="">전체</option>
               {key === "health" && <option value="stuck">지금 막힌 것</option>}
               {data?.facets[facet]?.map((value) => (
-                <option key={value}>{value}</option>
+                <option key={value} value={value}>{key === "health" ? screenText(value) : value}</option>
               ))}
             </select>
           </label>
@@ -739,7 +740,7 @@ function Grouped({
       {[...groups].map(([key, group]) => (
         <section key={key} className="board-column">
           <h2>
-            {key} <small>{group.length}</small>
+            {screenText(key)} <small>{group.length}</small>
           </h2>
           {group.map((row) => (
             <article className="work-tile" key={row.key} data-fresh={`tile:${row.key}:${row.state}:${row.healthKind ?? ""}`}>
@@ -749,7 +750,7 @@ function Grouped({
               </h3>
               {row.roundNow && <p>{roundLine(row.roundNow)}</p>}
               <p>{row.turnLabel}</p>
-              <small>{row.reviewLabel || row.flowLabel}</small>
+              <small>{row.reviewLabel || screenText(row.flowLabel)}</small>
               {row.model && <small className="tile-model" title={row.modelTitle}>{row.owner ? row.owner + " · " : ""}{row.model}{row.effort ? " · " + row.effort : ""}</small>}
             </article>
           ))}

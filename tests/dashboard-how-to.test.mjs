@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { dashboardFixture } from "./helpers/dashboard-fixture.mjs";
 import { howToData } from "../src/dashboard-how-to.mjs";
 import { createWallServer } from "../src/wall.mjs";
@@ -84,7 +86,7 @@ test("길잡이 문서가 가리키는 문서와 절이 모두 있다", () => {
   }
 });
 
-test("길잡이 재료: 문서의 HTML은 글자로만 보이고 문서 링크는 저장소 경로 글자로 보인다", () => {
+test("길잡이 재료: 문서의 HTML은 글자로만 보이고, 공개 저장소에 있는 문서는 GitHub 링크로 열린다", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kadan-how-to-"));
   const file = path.join(dir, "how-to.md");
   fs.writeFileSync(
@@ -96,6 +98,7 @@ test("길잡이 재료: 문서의 HTML은 글자로만 보이고 문서 링크�
       "",
       '- **주의**: <img src=x onerror="bad()"> 그리고 `kadan restart <역할>`',
       "- **자세한 문서**: [안내](adopt.md#정상-흐름), [위](../README.md), [밖](https://example.com/a)",
+      "- **글자로 둘 문서**: [없음](no-such-file.md), [기록](daily/TODO.md), [기록2](x/../daily/a.md), [지침](../AGENTS.md), [코드](../src/cli.mjs), [폴더 밖](../../README.md), [꾸러미](../gui/node_modules/react/README.md)",
       "- **나쁜 링크**: [x](javascript:alert(1))",
     ].join("\n"),
   );
@@ -104,13 +107,39 @@ test("길잡이 재료: 문서의 HTML은 글자로만 보이고 문서 링크�
   assert.equal(data.error, null);
   assert.doesNotMatch(data.html, /<script|<img|onerror="|href="javascript:/i);
   assert.match(data.html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
-  assert.match(data.html, /<code>kadan restart &lt;역할&gt;<\/code>/);
-  // 문서 사이 링크는 대시보드에서 죽은 링크가 되지 않게 a 태그 없이 경로 글자로 보인다.
-  assert.match(data.html, /안내 <code>docs\/adopt\.md#정상-흐름<\/code>/);
-  assert.match(data.html, /위 <code>README\.md<\/code>/);
-  assert.doesNotMatch(data.html, /href="[^"]*\.md/);
+  assert.match(data.html, /<code><span class="w">kadan<\/span> <span class="w">restart<\/span> <span class="w">&lt;역할&gt;<\/span><\/code>/);
+  const repoUrl = JSON.parse(read("site/site.config.json")).repoUrl; // 공개 사이트와 같은 주소
+  const links = [...data.html.matchAll(/<a href="([^"]+)" target="_blank" rel="noopener noreferrer">([^<]+)<\/a>/g)].map((m) => [m[2], m[1]]);
+  assert.deepEqual(links, [
+    ["안내", `${repoUrl}/blob/main/docs/adopt.md#${encodeURIComponent("정상-흐름")}`],
+    ["위", `${repoUrl}/blob/main/README.md`],
+    ["밖", "https://example.com/a"],
+  ]);
+  // 없는 파일과 공개 저장소에 없는 경로는 대시보드에서 죽은 링크가 되지 않게 경로 글자로 보인다.
+  const plain = [...data.html.matchAll(/<span class="dw-document-reference"[^>]*>(.*?) <code>(.*?)<\/code>/g)]
+    .map((m) => [m[1], m[2].replace(/<[^>]+>/g, "")]);
+  assert.deepEqual(plain, [["없음", "docs/no-such-file.md"], ["기록", "docs/daily/TODO.md"], ["기록2", "docs/daily/a.md"], ["지침", "AGENTS.md"],
+    ["코드", "src/cli.mjs"], ["폴더 밖", "../README.md"], ["꾸러미", "gui/node_modules/react/README.md"]]);
   assert.match(data.html, /<a href="https:\/\/example\.com\/a" target="_blank" rel="noopener noreferrer">밖<\/a>/);
   assert.doesNotMatch(data.html, new RegExp(dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), "설치 경로 노출");
+});
+
+test("실제 길잡이의 문서 링크는 모두 공개 저장소가 추적하는 파일을 연다", () => {
+  const { repoUrl } = JSON.parse(read("site/site.config.json"));
+  const tracked = new Set(execFileSync("git", ["ls-files", "-z", "*.md"], { cwd: fileURLToPath(root), encoding: "utf8" }).split("\0"));
+  const { html } = howToData();
+  const files = [...html.matchAll(/<a href="([^"#]+)/g)].map((m) => decodeURI(m[1]).replace(repoUrl + "/blob/main/", ""));
+  assert.ok(files.length >= 9);
+  assert.deepEqual(files.filter((file) => !tracked.has(file)), []);
+  assert.doesNotMatch(html, /dw-document-reference/, "글자로 남은 문서가 없다");
+});
+
+test("길잡이의 명령은 낱말마다 묶고 글자는 그대로 둔다: \"<이유>\"가 기호 자리에서 갈라지지 않는다", () => {
+  const { html } = howToData();
+  assert.match(html, /<span class="w">&quot;&lt;이유&gt;&quot;<\/span>/);
+  const codes = [...html.matchAll(/<code>(.*?)<\/code>/g)].map((m) => m[1].replace(/<[^>]+>/g, ""));
+  const plain = renderCardDocument(read("docs/how-to.md").replace(/^#\s+.+\n/, ""), { link: (label) => label });
+  assert.deepEqual(codes, [...plain.matchAll(/<code>(.*?)<\/code>/g)].map((m) => m[1]));
 });
 
 test("문서 렌더러: 카드 레코드에 함수가 아닌 link 칸이 있어도 기존 링크 표시를 쓴다", () => {
@@ -180,5 +209,5 @@ test("길잡이 API: 기본 위치의 문서를 읽어 화면 재료를 준다",
   // 1번 항목의 세 길은 표 하나(머리줄 + 세 줄)로 그려진다.
   assert.equal((body.html.match(/<div class="dw-document-table">/g) || []).length, 1);
   assert.equal((body.html.match(/<tr>/g) || []).length, 4);
-  assert.match(body.html, /<code>kadan limit set conductor-works &lt;개수&gt;<\/code>/);
+  assert.match(body.html.replace(/<\/?span[^>]*>/g, ""), /<code>kadan limit set conductor-works &lt;개수&gt;<\/code>/);
 });

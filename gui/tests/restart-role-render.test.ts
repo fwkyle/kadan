@@ -41,6 +41,17 @@ test("다시 띄우기: 세대가 있고 쓰기 가능하면 버튼, 원격 읽�
   assert.equal(restart({}, null), "", "세대가 없으면 버튼 없음");
 });
 
+test("기반 세션(감시기·대시보드)에는 다시 띄우기 버튼 대신 터미널 명령이 보인다(KDN-TODO-1158)", () => {
+  const session = (role: string) => ({ role, harness: "node", model: "m", effort: null, pidState: "match", recordedPid: "101" });
+  status.live = [session("watch"), session("대시보드")] as never[];
+  const html = wrap({}, React.createElement(StrategyMap, { url: new URL("https://kadan.example.com/#strategy-map") }));
+  status.live = [];
+  const table = html.match(/<section class="sm-base-sessions"[\s\S]*?<\/section>/)![0];
+  assert.doesNotMatch(table, /<button/, "서버가 늘 거절하는 버튼은 두지 않는다");
+  assert.deepEqual([...table.matchAll(/<code>(.*?)<\/code>/g)].map((m) => m[1].replaceAll("<!-- -->", "")),
+    ["kadan restart watch", "kadan restart 대시보드"]);
+});
+
 test("옛 #sessions 주소로 오면 전략 맵에 옮겼다는 안내 한 줄이 뜬다", () => {
   const map = (hash: string) => wrap({}, React.createElement(StrategyMap, { url: new URL("https://kadan.example.com/" + hash) }));
   assert.match(map("#sessions"), /담당자 상태는 전략 맵으로 옮겼습니다/);
