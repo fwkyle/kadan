@@ -16,7 +16,7 @@ import {appendRow, appendStream, storagePath, transaction} from '../src/storage.
 import {buildTree} from '../src/cli-tree.mjs';
 import {incrementalInfo, resetIncremental} from '../src/ledger-incremental.mjs';
 import {readLedgerViewPage} from '../src/ledger-view.mjs';
-import {canPrewarmSummary, cmdWall, prewarmDashboard} from '../src/commands/tree-wall.mjs';
+import {cmdWall, prewarmDashboard, prewarmReadiness, waitPrewarmReady} from '../src/commands/tree-wall.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
 import {createLedgerArraySweep} from '../src/watch-sweep.mjs';
 
@@ -176,7 +176,7 @@ test('시작 예열: 성공은 걸린 시간, 실패는 기록만 하고 던지�
   assert.equal(calls, 1);
 });
 
-// 출력은 예열이 끝날 때까지(listen 뒤 타이머) 모은다. settle은 예열 결과 줄이 나올 때까지 기다린다.
+// 출력은 예열이 끝날 때까지(listen 뒤 타이머) 모은다. seen은 그 줄이 나올 때까지 기다리고, settle은 기다린 뒤 모으기를 끝낸다.
 async function startWall(home, port) {
   const previous = process.env.KADAN_HOME;
   process.env.KADAN_HOME = home;
@@ -184,17 +184,17 @@ async function startWall(home, port) {
   console.log = (...a) => lines.push(a.join(' '));
   console.error = (...a) => lines.push(a.join(' '));
   const restore = () => { console.log = log; console.error = error; process.env.KADAN_HOME = previous; };
-  const settle = async () => {
-    for (let i = 0; i < 200 && !lines.some(l => /관제 화면 예열/.test(l)); i++) {
+  const seen = async until => {
+    for (let i = 0; i < 3000 && !lines.some(l => until.test(l)); i++) {
       await new Promise(resolve => setTimeout(resolve, 10));
     }
-    restore();
     return lines;
   };
+  const settle = async (until = /관제 화면 예열/) => { await seen(until); restore(); return lines; };
   try {
     const server = cmdWall([], {port: String(port)});
     await new Promise((resolve, reject) => { server.once('listening', resolve); server.once('error', reject); });
-    return {server, lines, settle};
+    return {server, lines, seen, settle};
   } catch (error) { restore(); error.lines = lines; throw error; }
 }
 
@@ -275,26 +275,75 @@ test('쓰는 중인 포트(EADDRINUSE)는 예열 없이 바로 실패한다', as
     assert.equal(process.exitCode, 1);
     assert.ok(Array.isArray(lines));
     assert.equal(lines.some(l => /예열/.test(l)), false, lines.join('\n'));
-    assert.equal(canPrewarmSummary(f.home), true, '예열할 수 있는 홈이었다');
+    assert.equal(prewarmReadiness(f.home), 'ready', '예열할 수 있는 홈이었다');
   } finally {
     process.exitCode = exitCode;
     await new Promise(resolve => holder.close(resolve));
   }
 });
 
-test('예열 조건: 파일 없음·우편함 상태 없음·쓰기 잠금 경합이면 false, 준비된 캐시만 true', () => {
+test('예열 조건: 파일·우편함 상태가 없으면 missing, 다른 프로세스가 쓰는 중이면 busy, 준비된 캐시만 ready', () => {
   const f = dashboardFixture({count: 2});
-  assert.equal(canPrewarmSummary(f.home), false, '파일 없음');
+  assert.equal(prewarmReadiness(f.home), 'missing', '파일 없음');
   readLedgerViewOnly(f.home);
-  assert.equal(canPrewarmSummary(f.home), false, '조회 캐시만 있고 대시보드 우편함 상태 없음');
+  assert.equal(prewarmReadiness(f.home), 'missing', '조회 캐시만 있고 대시보드 우편함 상태 없음');
   readyHome(f);
-  assert.equal(canPrewarmSummary(f.home), true);
+  assert.equal(prewarmReadiness(f.home), 'ready');
   const holder = new DatabaseSync(ledgerViewPath(f.home));
   try {
     holder.exec('PRAGMA busy_timeout=0; BEGIN IMMEDIATE');
-    assert.equal(canPrewarmSummary(f.home), false, '다른 프로세스가 쓰는 중');
+    assert.equal(prewarmReadiness(f.home), 'busy', '다른 프로세스가 쓰는 중');
   } finally { holder.exec('ROLLBACK'); holder.close(); }
-  assert.equal(canPrewarmSummary(f.home), true);
+  assert.equal(prewarmReadiness(f.home), 'ready');
+  fs.writeFileSync(ledgerViewPath(f.home), 'SQLite 파일이 아니다'.repeat(100));
+  assert.equal(prewarmReadiness(f.home), 'missing', '손상은 잠김으로 보지 않는다(기다리지 않는다)');
+});
+
+test('잠겨 있으면 풀릴 때까지만 다시 보고, 한도를 넘거나 서버가 닫히면 그만둔다', async () => {
+  const run = async (states, options = {}) => {
+    let looks = 0, notes = 0;
+    const state = await waitPrewarmReady('/없는/홈', {everyMs: 1, limitMs: 5, onBusy: () => { notes++; },
+      check: () => states[Math.min(looks++, states.length - 1)], ...options});
+    return {state, looks, notes};
+  };
+  assert.deepEqual(await run(['ready']), {state: 'ready', looks: 1, notes: 0});
+  assert.deepEqual(await run(['busy', 'busy', 'ready']), {state: 'ready', looks: 3, notes: 1}, '안내는 한 번만');
+  assert.deepEqual(await run(['missing']), {state: 'missing', looks: 1, notes: 0}, '캐시가 없으면 기다리지 않는다');
+  assert.deepEqual(await run(['busy', 'missing']), {state: 'missing', looks: 2, notes: 1});
+  assert.deepEqual(await run(['busy']), {state: 'busy', looks: 6, notes: 1}, '한도(5ms)까지 1ms마다 보고 그만둔다');
+  let open = 2;
+  assert.deepEqual(await run(['busy'], {stop: () => --open === 0}), {state: 'busy', looks: 2, notes: 1},
+    '서버가 닫히면 더 보지 않는다');
+});
+
+test('기다리는 동안에도 닫힌 서버의 프로세스를 붙잡지 않는다', () => {
+  const file = new URL('../src/commands/tree-wall.mjs', import.meta.url).href;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e',
+    `import {waitPrewarmReady} from ${JSON.stringify(file)};
+     waitPrewarmReady('/없는/홈', {everyMs: 60000, check: () => 'busy'});`], {encoding: 'utf8', timeout: 30_000});
+  assert.equal(child.status, 0, `${child.signal} ${child.stderr}`);
+});
+
+test('감시기가 조회 캐시를 쥔 채 대시보드를 켜도, 그동안 다른 요청에 답하고 풀리면 예열한다', async () => {
+  const f = dashboardFixture({count: 2});
+  readyHome(f);
+  const port = closedPort(f.home), holder = new DatabaseSync(ledgerViewPath(f.home));
+  holder.exec('PRAGMA busy_timeout=0; BEGIN IMMEDIATE');
+  const {server, lines, seen, settle} = await startWall(f.home, port);
+  try {
+    await seen(/예열 미룸/);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/favicon.ico`)).status, 404);
+    assert.equal(lines.some(l => /예열: \d+ms|예열 건너뜀/.test(l)), false, lines.join('\n'));
+    holder.exec('ROLLBACK');
+    await settle(/관제 화면 예열: \d+ms/);
+    assert.ok(lines.some(l => /관제 화면 예열: \d+ms/.test(l)), lines.join('\n'));
+    assert.equal(lines.filter(l => /예열 미룸/.test(l)).length, 1, lines.join('\n'));
+  } finally {
+    await settle(/./);
+    if (holder.isTransaction) holder.exec('ROLLBACK');
+    holder.close();
+    await new Promise(resolve => server.close(resolve));
+  }
 });
 
 test('예열 조건은 지금 사용자 이름 묶음의 우편함 구획을 본다(F04)', () => {
@@ -303,9 +352,9 @@ test('예열 조건은 지금 사용자 이름 묶음의 우편함 구획을 본
     process.env.KADAN_USER_NAMES = 'fixture-human';
     const f = dashboardFixture({count: 2});
     readyHome(f);
-    assert.equal(canPrewarmSummary(f.home), true, '이름을 쓰는 기계도 준비된 캐시면 예열한다');
+    assert.equal(prewarmReadiness(f.home), 'ready', '이름을 쓰는 기계도 준비된 캐시면 예열한다');
     process.env.KADAN_USER_NAMES = 'fixture-other';
-    assert.equal(canPrewarmSummary(f.home), false, '처음 보는 이름 묶음은 새로 만들어야 하므로 예열하지 않는다');
+    assert.equal(prewarmReadiness(f.home), 'missing', '처음 보는 이름 묶음은 새로 만들어야 하므로 예열하지 않는다');
   } finally {
     if (saved === undefined) delete process.env.KADAN_USER_NAMES;else process.env.KADAN_USER_NAMES = saved;
   }
