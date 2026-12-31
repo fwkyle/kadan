@@ -36,8 +36,15 @@ export const OPENAI_MODEL_NAME = /^(?:gpt-|o[134](?:-|$)|codex-)/iu;
 // (`reuseOf`가 그 세대를 띄운 기록을 가리킴)가 붙는데, 이 기록은 세대를 바꾸지 않는다 — ocx 대상 판단(codexBasis)과 교대 안내
 // (watch-limit-fallback.mjs)가 같은 기록을 읽도록 읽는 법을 여기 한 곳에 둔다.
 // 감시 수집 손잡이면 start 기록만 호출 동안 읽는다(한도 경보가 있을 때만 불린다). 원장이 10배면 그 start 건수가 10배다.
-export const generationStart = (entries, role) => (watchEntries(entries, ["start"]) ?? []).findLast(
-  (e) => e?.kind === "start" && e.role === role && !e.reuseOf && !e.reused);
+// upto(배열을 넘길 때만): 그 자리 앞의 기록만 본다. 앞부분을 복사하지 않고 거꾸로 훑어 원장이 10배여도 새 배열이 생기지 않는다.
+export function generationStart(entries, role, upto = Infinity) {
+  const rows = watchEntries(entries, ["start"]) ?? [];
+  for (let i = Math.min(upto, rows.length) - 1; i >= 0; i--) {
+    const e = rows[i];
+    if (e?.kind === "start" && e.role === role && !e.reuseOf && !e.reused) return e;
+  }
+  return undefined;
+}
 
 // 반환: {target:true, basis} | {target:false, reason:'not-codex'} | {target:false, reason:'other-provider'|'unknown-provider', basis}
 export function codexBasis(entries, role) {

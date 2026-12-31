@@ -47,7 +47,8 @@ const put = (file, text) => { fs.mkdirSync(path.dirname(file), {recursive: true}
 const settings = (model, extra = {}) => {
   const slot = {runner: 'claude', model: 'claude-opus-5-5', effort: 'high'}, next = [{runner: 'codex', model}];
   return JSON.stringify({version: 1, revision: 1, activePreset: 'main',
-    runners: {claude: {spawn: 'claude --model {model} --effort {effort}'}, codex: {spawn: 'codex --model {model}'}},
+    runners: {claude: {spawn: 'claude --model {model} --effort {effort}'},
+      codex: {spawn: 'codex --model {model}', models: [{model}]}},
     presets: {main: {roles: {worker: slot, conductor: slot}, fallback: {worker: next, conductor: next}}},
       ...extra});
 };

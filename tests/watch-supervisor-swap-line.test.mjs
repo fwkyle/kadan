@@ -8,13 +8,17 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {limitFallbackLine} from '../src/watch-limit-fallback.mjs';
 import {launchForFallback} from '../src/runner-settings.mjs';
+import {startDigest} from '../src/lifecycle-tail.mjs';
 import {claudeSettingsPath} from '../src/stop-hook-settings.mjs';
 import {formatAlertBody} from '../src/watch-alert-body.mjs';
 
+// 저장된 설정처럼 실행기마다 모델 목록을 둔다: 목록에 없는 후보는 안내하지 않는다(KDN-TODO-089).
+const listed = (efforts, ...models) => models.map(model => ({model, efforts}));
+const EFFORTS = ['low', 'medium', 'high'];
 const RUNNERS = {
-  codex: {spawn: 'codex --model {model} -c model_reasoning_effort="{effort}"'},
-  claude: {spawn: 'claude --model {model} --effort {effort}'},
-  omo: {spawn: 'omo --model {model}'},
+  codex: {spawn: 'codex --model {model} -c model_reasoning_effort="{effort}"', models: listed(EFFORTS, 'gpt-6.1-sol', 'gpt-6-astra')},
+  claude: {spawn: 'claude --model {model} --effort {effort}', models: listed(EFFORTS, 'claude-opus-5-5', 'claude-sonnet-5-5')},
+  omo: {spawn: 'omo --model {model}', models: listed([], 'command-code/deepseek-v4.1-flash')},
 };
 const item = (runner, model, effort = 'high') => ({runner, model, effort});
 const GPT = item('codex', 'gpt-6.1-sol');
@@ -179,7 +183,7 @@ test('2R-1 --cmd 원문: 환경변수 대입·비공개 인자·추가 인자가
     ['개인 경로 인자', `claude --model {model} --effort {effort} --settings ${['', 'Users', 'someone', 'x.json'].join('/')}`, ['someone']],
     ['추가 값 인자', 'codex -p lite --model {model} -c model_reasoning_effort="{effort}"', ['lite']],
   ]) {
-    const s = withRunners({fresh: {spawn}}, {fallback: {conductor: [item('fresh', 'claude-sonnet-5-5', 'high')]}});
+    const s = withRunners({fresh: {spawn, models: RUNNERS.claude.models}}, {fallback: {conductor: [item('fresh', 'claude-sonnet-5-5', 'high')]}});
     const line = conductorLine([start('boss', OPUS, mark)], s);
     assert.ok(line, name);
     assert.match(line, /^대체 후보 1번 있음 /u, name);
@@ -263,7 +267,8 @@ test('3R-1 모델 이름 자체가 개인 경로·토큰 꼴이면 원문뿐 아
   const token = 'sk-' + 'a1b2c3d4e5f6g7h8i9j0k1l2';
   const home = ['', 'Users', 'someone', 'model-1'].join('/');
   for (const model of [home, token]) {
-    const s = settings({fallback: {conductor: [item('claude', model, 'high'), SONNET]}});
+    const s = {...settings({fallback: {conductor: [item('claude', model, 'high'), SONNET]}}),
+      runners: {...RUNNERS, claude: {...RUNNERS.claude, models: listed(EFFORTS, model, 'claude-sonnet-5-5')}}};
     const line = conductorLine([start('boss', OPUS, {roleProfile: 'conductor'})], s);
     assert.match(line ?? '(없음)', /^대체 후보 1번 있음 .*--cmd '<kadan runners show로 확인한 conductor 대체 후보 1번 명령>'$/u, model);
     assert.ok(!line.includes('someone') && !line.includes(token) && !line.includes(model), `${model}: 노출`);
@@ -273,7 +278,7 @@ test('3R-1 모델 이름 자체가 개인 경로·토큰 꼴이면 원문뿐 아
 
 test('3R-2 비활성 고정 프리셋의 일반감독은 kadan runners show 대신 그 프리셋 조회 안내, 활성 프리셋·슈퍼감독은 기존 안내', () => {
   const spawn = 'API_KEY=hidden-value-1 claude --model {model} --effort {effort}';
-  const base = withRunners({fresh: {spawn}}, {});
+  const base = withRunners({fresh: {spawn, models: RUNNERS.claude.models}}, {});
   const list = [item('fresh', 'claude-sonnet-5-5', 'high')];
   const s = {...base, presets: {main: {roles: {conductor: OPUS}, fallback: {conductor: list, super: list}},
     B: {roles: {conductor: OPUS}, fallback: {conductor: list}}}};
@@ -300,4 +305,59 @@ test('강도가 빈 후보는 건너뛰고 그다음 후보의 swap 줄을 낸�
   }
   const machine = settings({machine: {roles: {super: OPUS}, fallback: {super: [bare(SONNET), GPT]}}});
   assert.match(conductorLine([start('boss', OPUS, {roleProfile: 'super'})], machine) ?? '(없음)', /^대체 후보 2번 있음 /u, '기계 공통 목록');
+});
+
+// ── KDN-TODO-089·094·096 ──
+test('KDN-TODO-089 감독·슈퍼감독: 실행기 모델 목록에 없는 후보는 건너뛰고, 남은 후보가 없으면 줄 없음', () => {
+  const gone = item('claude', 'claude-gone-1'), noList = {runner: 'bare', model: 'claude-opus-5-5', effort: 'high'};
+  for (const [profile, slot] of [['conductor', 'conductor'], ['super', 'super']]) {
+    const at = list => conductorLine([start('boss', OPUS, {roleProfile: profile})],
+      withRunners({bare: {spawn: 'claude --model {model} --effort {effort}'}}, {fallback: {[slot]: list}}));
+    assert.equal(at([gone, GPT2]), swapLine('boss', 'codex --model gpt-6-astra -c model_reasoning_effort="high"', 2), profile);
+    assert.equal(at([gone]), null, `${profile}: 남은 후보 없음`);
+    assert.equal(at([{...noList, model: 'claude-sonnet-5-5'}]), null, `${profile}: 모델 목록이 없는 실행기`);
+  }
+  const machine = settings({machine: {roles: {super: OPUS}, fallback: {super: [gone, GPT2]}}});
+  assert.match(conductorLine([start('boss', OPUS, {roleProfile: 'super'})], machine) ?? '(없음)', /^대체 후보 2번 있음 /u, '기계 공통 목록');
+});
+
+test('KDN-TODO-094 비활성 고정 프리셋 감독 안내: 슬래시 이름도 그대로 나오고, 토큰·개인 경로 꼴 이름은 가린다', () => {
+  const fresh = {spawn: 'API_KEY=hidden-value-1 claude --model {model} --effort {effort}', models: RUNNERS.claude.models};
+  const list = [item('fresh', 'claude-sonnet-5-5')], base = withRunners({fresh}, {});
+  const at = preset => conductorLine([start('boss', OPUS, {roleProfile: 'conductor', presetSource: 'preset', settingsPreset: preset})],
+    {...base, presets: {...base.presets, [preset]: {roles: {conductor: OPUS}, fallback: {conductor: list}}}});
+  for (const name of ['B', 'project/B', '실험.2', 'a[1]', 'プリセット'])
+    assert.ok(at(name).includes(`--cmd '<프리셋 ${name} 설정(대시보드 '실행 모델' 또는 runner-settings.json)에서 확인한 conductor 대체 후보 1번 명령>'`), at(name));
+  for (const name of ['sk-' + 'a1b2c3d4e5f6g7h8i9j0k1l2', ['', 'Users', 'someone', 'B'].join('/')]) {
+    const line = at(name);
+    assert.ok(line.includes("--cmd '<프리셋 고정 설정(") && !line.includes(name) && !line.includes('someone'), line);
+  }
+});
+
+test('KDN-TODO-096 고정 프리셋 찾기는 원장 배열을 복사하지 않는다(인계 두 홉)', () => {
+  const s = {...settings(), presets: {main: {roles: {conductor: OPUS}, fallback: {conductor: [DEEP]}},
+    B: {roles: {conductor: OPUS}, fallback: {conductor: [SONNET, GPT2, DEEP]}}}};
+  const mark = {roleProfile: 'conductor'}, hop = (from, to) => ({kind: 'handover', phase: 'complete', from, to});
+  const entries = [start('a', OPUS, {...mark, presetSource: 'preset', settingsPreset: 'B'}), start('b', SONNET, mark), hop('a', 'b'),
+    start('c', GPT2, mark), hop('b', 'c')];
+  entries.slice = () => { throw new Error('원장 배열 복사'); };
+  assert.match(conductorLine(entries, s, 'c') ?? '(없음)', /^대체 후보 3번 있음 .*omo --model/u);
+});
+
+test('KDN-TODO-096 swap→restart: 인계로 이어받은 고정 프리셋은 재시작 뒤에도 이어지고, 새로 뜬 같은 이름·설정값 재시작에는 잇지 않는다', () => {
+  const s = {...settings(), presets: {main: {roles: {conductor: OPUS}, fallback: {conductor: [DEEP]}},
+    B: {roles: {conductor: OPUS}, fallback: {conductor: [SONNET, GPT2]}}}};
+  const mark = {roleProfile: 'conductor'}, stop = role => ({kind: 'stop', role, session: `kadan-${role}`, restart: true});
+  const hop = (from, to) => ({kind: 'handover', phase: 'complete', from, to});
+  const first = start('b', SONNET, mark);
+  const swapped = [start('a', OPUS, {...mark, presetSource: 'preset', settingsPreset: 'B'}), first, hop('a', 'b')];
+  const again = start('b', SONNET, {...mark, restartOf: startDigest(first)});
+  const twice = start('b', SONNET, {...mark, restartOf: startDigest(again)});
+  const pinnedB = /^대체 후보 2번 있음 .*codex --model gpt-6-astra/u, active = /^대체 후보 1번 있음 .*omo --model/u;
+  assert.match(conductorLine(swapped, s, 'b'), pinnedB, '재시작 전');
+  assert.match(conductorLine([...swapped, stop('b'), again], s, 'b'), pinnedB, '재시작 한 번');
+  assert.match(conductorLine([...swapped, stop('b'), again, stop('b'), twice], s, 'b'), pinnedB, '재시작 두 번');
+  assert.match(conductorLine([...swapped, stop('b'), again, start('c', SONNET, mark), hop('b', 'c')], s, 'c'), pinnedB, 'swap→restart→swap');
+  assert.match(conductorLine([...swapped, stop('b'), start('b', SONNET, mark)], s, 'b'), active, '새로 뜬 같은 이름');
+  assert.match(conductorLine([...swapped, stop('b'), {...again, modelFromSettings: true}], s, 'b'), active, '활성 프리셋 값으로 바꾼 재시작');
 });
