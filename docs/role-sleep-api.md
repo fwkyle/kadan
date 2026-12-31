@@ -345,7 +345,7 @@ U+FFFF를 넘는 글자(이모지 등)가 전각 글자(`Ａ` U+FF21)보다 앞�
 - 이름이 없거나 판정 전에 오류가 나면 `results` 없이 `code`가 `usage`·`internal`인 객체 하나다.
 - **종료 코드**: 실패가 하나라도 있으면 1(탭 정리 미완료·보류 저장 오류 포함 — 그 역할은 잠들었다), 없고 거절이 있으면 2, 아니면 0.
   **분기는 종료 코드가 아니라 항목의 `ok`·`result`·`code`로 한다.**
-- `--force`는 `forceable: true`인 거절만 넘긴다. 깨울 수 없음이 확정된 거절은 넘기지 못한다 — 그래도 끄려면 `kadan stop`이다.
+- `--force`는 `forceable: true`인 거절만 넘긴다. 깨울 수 없음이 확정된 거절과 `decision-unreadable`은 넘기지 못한다 — 그래도 끄려면 `kadan stop`이다.
   `--force`로 owner인 열린 업무를 넘기면 세션을 끈 뒤 그 업무를 보류로 돌리고 `heldWorks`에 싣는다.
 - 판정 순서·원장에 남는 칸 등 명령의 나머지 동작은 [명령 문서](commands.md)에 있다.
 
@@ -421,6 +421,7 @@ U+FFFF를 넘는 글자(이모지 등)가 전각 글자(`Ａ` U+FF21)보다 앞�
 | `no-conversation` | 재·깨·목 | false | 재(살아 있는 역할): `reason`에 대화 번호를 못 찾은 이유 — `no-start`·`not-ai-runner`·`unsupported`·`non-tmux`·`pane-changed`·`lookup-failed`·`timeout`·`no-executor`·`undetermined`·`error`, 그리고 `file-missing`(번호는 찾았는데 저장 파일이 없음). `timeout`·`lookup-failed`면 `retryable: true`. 재(세션 없는 역할): `no-stop`·`handover-ended`·`not-recorded`·`other-generation`, 또는 앞 `stop`에 적힌 못 찾은 이유(`session-gone` 등 위 낱말). 깨: `stop-missing` + `missing`(끌 때의 낱말) · `legacy` · `start-missing` · `generation-mismatch`. 목: `not-recorded`·`start-missing` | 다시 열 대화 번호를 정하지 못함 |
 | `conversation-file-missing` | 깨·목 | — | `reason: "file-missing"` | 대화 저장 파일이 없음(확정). 재우기의 짝은 `no-conversation` + `file-missing` |
 | `cwd-missing` | 재·깨·목 | false | `cwd`. 깨: `reason: "inside-home"`(작업 폴더가 카단 홈 안) | 작업 폴더가 없음 |
+| `decision-unreadable` | 재 | false | `lines`(결정 기록에서 읽지 못한 줄 번호, 1부터) | 읽지 못한 결정이 이 역할이 물어 둔 것이거나, 누구 것인지 알 수 없음. 다른 역할의 것으로 읽히면 걸리지 않는다. `--force`로 넘길 수 없으니 결정 기록을 확인한 뒤 다시 부른다 |
 | `wake-check-failed` | 재·깨 | **true** | `check`: `runner`(설정·모델 목록 확인 오류) · `cwd`(재우기만) · `stored`(대화 파일 확인 오류), `error`(깨: 대화 파일·모델 목록 확인 오류면 `EACCES` 같은 오류 코드, 코드가 없으면 `error`) | 깨울 수 있는지 확인하다 오류 — "확인 필요". 목록의 짝은 `unknown` |
 | `unknown` | 목 | — | `check`: `runner`·`cwd`·`stored`, `error` | 목록에서 `wakeable: null`일 때의 코드 |
 | `window-refused` | 깨 | — | `reason: "window-setting"`(기계 창 설정 오류 — 적은 이름마다 같은 항목) | 창 규칙 거절(로티에 연결되지 않음, 프로필 역할의 `--hidden` 등). 세션을 만들기 전이다 |
@@ -437,7 +438,7 @@ U+FFFF를 넘는 글자(이모지 등)가 전각 글자(`Ａ` U+FF21)보다 앞�
 | --- | --- | --- | --- |
 | `handoff-failed` | 재 | — | 자기 세션 끄기를 분리된 프로세스로 넘기지 못함. 바뀐 것 없음 |
 | `stop-failed` | 재 | `error` | 세션을 끄지 못함. 바뀐 것 없음 |
-| `record-failed` | 재 | 세션을 끈 뒤: `sessionStopped: true`·`heldWorks`(보류로 남은 업무, 모양은 같다)·`error`·`conversation`·`cwd`·`recover`(같은 대화로 다시 여는 명령). 이미 꺼져 있던 역할: `sessionStopped: false`·`heldWorks: []` 둘뿐 | 잠재움 기록을 못 씀 — 잠든 것으로 보이지 않는다(목록에 없다). `sessionStopped: true`면 세션은 꺼졌고, `false`면 이번 명령이 끈 것도 바꾼 것도 없다 |
+| `record-failed` | 재 | 세션을 끈 뒤: `sessionStopped: true`·`heldWorks`(보류로 남은 업무, 모양은 같다)·`error`·`conversation`·`cwd`·`recover`(같은 대화로 다시 여는 명령. `--as`로 띄운 역할이면 `--cmd` 대신 같은 `--as` 값과 `--resume`을 싣는다). 이미 꺼져 있던 역할: `sessionStopped: false`·`heldWorks: []` 둘뿐 | 잠재움 기록을 못 씀 — 잠든 것으로 보이지 않는다(목록에 없다). `sessionStopped: true`면 세션은 꺼졌고, `false`면 이번 명령이 끈 것도 바꾼 것도 없다 |
 | `record-failed` | 깨 | `sessionClosed`(닫음 `true` · 닫지 않음 `false` · 확인 못 함 `null`), `error` | 세션은 만들었는데 시작 기록을 못 씀 |
 | `start-failed` | 깨 | `error` | 새 세션을 만들지 못함 |
 | `usage` | 재·깨 | — | 인자 오류. `results` 없이 객체 하나(`kadan sleep --list`에 이름·`--force`를 같이 준 경우 포함) |

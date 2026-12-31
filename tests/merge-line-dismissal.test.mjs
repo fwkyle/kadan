@@ -10,7 +10,7 @@ import {mergeCheck} from '../src/merge-check.mjs';
 import {appendDismissal, dismissalStream} from '../src/review-dismissal.mjs';
 import {mergeContext, mergeLineInfo} from '../src/dashboard/autopilot-view.mjs';
 import {createMergeInfoBuilder} from '../src/today-details.mjs';
-import {createDashboardTodayReader} from '../src/dashboard-today.mjs';
+import {createDashboardTodayReader, kstDayStart} from '../src/dashboard-today.mjs';
 import {createDashboardReaders, createWallSnapshotLoader} from '../src/commands/tree-wall.mjs';
 import {createWallServer} from '../src/wall.mjs';
 
@@ -157,9 +157,14 @@ test('비용: 머지 요청이 없거나 changes가 아니면 홈·세대를 읽
   assert.equal(calls, 1);
 });
 
+// 옮기는 시계의 출발점: 모레 KST 정오. 실제 시각이 언제든 (1) 적힌 기록보다 늘 뒤이고(시계 역행으로 읽히면 기억을 쓰지 않는다)
+// (2) 11분을 옮겨도 같은 KST 날이며(자정을 넘으면 집계를 다시 한다, KDN-TODO-1172) (3) 막힘이 오래됨으로 바뀌는 24시간 경계도 이미 지났다.
+const DAY_MS = 24 * 3_600_000;
+const laterNoon = () => kstDayStart(Date.now()) + 2 * DAY_MS + DAY_MS / 2;
+
 test('오늘 창구 기억: 기각 기록이 붙은 조회만 집계를 다시 하고, 전체 다시 읽기(10분) 사이에 붙은 기각도 놓치지 않는다', () => {
   const f = scene({dismiss: false});
-  let time = Date.now() + 60_000; // 적힌 기록보다 늘 뒤(시계 역행으로 읽히면 기억을 쓰지 않는다)
+  let time = laterNoon();
   const read = createDashboardTodayReader(f.home, {listSessions: () => [], now: () => time});
   const match = () => read(ALL).mine.decisions.items[0].mergeInfo.match;
   assert.equal(match(), 'changes');
@@ -177,13 +182,28 @@ test('오늘 창구 기억: 기각 기록이 붙은 조회만 집계를 다시 �
   assert.equal(read.info().aggregates, aggregates + 1);
   // 새 사건을 훑지 않는 전체 다시 읽기 갈래에서도 그 사이 붙은 기각을 본다.
   const g = scene({dismiss: false});
-  let later = Date.now() + 60_000;
+  let later = laterNoon();
   const readLater = createDashboardTodayReader(g.home, {listSessions: () => [], now: () => later});
   const matchLater = () => readLater(ALL).mine.decisions.items[0].mergeInfo.match;
   assert.equal(matchLater(), 'changes');
   g.dismiss(g.work, g.target);
   later += 10 * 60_000 + 1;
   assert.equal(matchLater(), 'same');
+});
+
+test('오늘 창구 기억: KST 날짜가 바뀐 첫 조회만 집계를 다시 하고 판정은 그대로다(KDN-TODO-1172)', () => {
+  const f = scene(), midnight = kstDayStart(Date.now()) + 3 * DAY_MS;
+  let time = midnight - 60_000;
+  const read = createDashboardTodayReader(f.home, {listSessions: () => [], now: () => time});
+  const look = at => {
+    time = at;
+    const {match} = read(ALL).mine.decisions.items[0].mergeInfo;
+    return [match, read.info().aggregates];
+  };
+  const [, first] = look(midnight - 60_000);
+  assert.deepEqual(look(midnight - 1), ['same', first], '자정 1ms 전은 기억을 쓴다');
+  assert.deepEqual(look(midnight), ['same', first + 1], '자정에 다시 집계한다');
+  assert.deepEqual(look(midnight + 60_000), ['same', first + 1], '새 날짜 안에서는 다시 기억을 쓴다');
 });
 
 test('재현: 기각으로 same이 된 뒤 결과 파일이 바뀌거나 읽히지 않으면 기억한 집계를 쓰지 않고 changes다(0e3e529c-2)', t => {
@@ -196,7 +216,7 @@ test('재현: 기각으로 same이 된 뒤 결과 파일이 바뀌거나 읽히�
   };
   for (const [name, spoil] of Object.entries(damage)) for (const wait of [0, 601_000]) {
     const f = scene();
-    let time = Date.now() + 60_000;
+    let time = laterNoon();
     const read = createDashboardTodayReader(f.home, {listSessions: () => [], now: () => time});
     const match = () => read(ALL).mine.decisions.items[0].mergeInfo.match;
     assert.equal(match(), 'same');
