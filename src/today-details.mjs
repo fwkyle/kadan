@@ -2,11 +2,11 @@
 // 순수 계산과 쿼리 검증을 모아 dashboard-today.mjs 길이를 적정선으로 유지한다.
 import path from 'node:path';
 import {autopilotState, storedDecideAfterMs} from './autopilot.mjs';
-import {ciLineOf, prHeadOf} from './dashboard/autopilot-view.mjs';
+import {ciLineOf, judgeWithDismissal, prHeadOf} from './dashboard/autopilot-view.mjs';
 import {HOLD_REASONS} from './dashboard-band.mjs';
 import {prNumbers} from './dashboard-kanban.mjs';
 import {decisionBodyContent} from './decision-body.mjs';
-import {indexCardsByKey, judgeReviews, reviewsFromCenter} from './merge-check.mjs';
+import {indexCardsByKey, reviewsFromCenter} from './merge-check.mjs';
 import {compareText} from './today-stage.mjs';
 import {cycleStatus} from './watch-cycle.mjs';
 
@@ -55,7 +55,7 @@ export function repoNameOf(key) {
   return head || null;
 }
 
-// judgeReviews의 판정을 읽기만 한다. 통과한 검수가 있는데 커밋 없는 changes가 막는 경우만 따로 부른다.
+// merge-check의 판정을 읽기만 한다. 통과한 검수가 있는데 커밋 없는 changes가 막는 경우만 따로 부른다.
 const CHANGES_NO_SHA = 'changes-no-sha', CHANGES_NO_SHA_LABEL = 'SHA 없는 changes가 막는 중';
 function matchCode({result, review}) {
   if (result === '검수 SHA 없음' && review?.outcome === 'changes') return CHANGES_NO_SHA;
@@ -67,7 +67,8 @@ function matchCode({result, review}) {
 }
 
 // 머지 요청 결정 하나의 검수·CI 요약(GitHub 호출 없음).
-export function createMergeInfoBuilder(center, workByKey) {
+// home·generationRows(세대 줄을 내는 함수)는 changes를 기각한 기록이 유효한지 볼 때만 쓴다. 없으면 기각을 인정하지 않는다.
+export function createMergeInfoBuilder(center, workByKey, {home, generationRows} = {}) {
   let cardsByKey = null;
   return (decision, workKey) => {
     const work = workKey ? workByKey.get(String(workKey).replace(/^work:/, '')) : null;
@@ -86,7 +87,8 @@ export function createMergeInfoBuilder(center, workByKey) {
     const pass = reviews.find(item => item.outcome === 'pass') ?? null;
     const reviewSha = pass?.sha ?? null;
     const review = !pass ? 'no-pass' : reviewSha ? 'pass' : 'no-sha';
-    const match = head ? matchCode(judgeReviews(reviews, head)) : null;
+    const judge = () => judgeWithDismissal({reviews, head, work, cardsByKey, home: () => home, generationRows});
+    const match = head ? matchCode(judge()) : null;
     return {
       ...base,
       reviewSha,
