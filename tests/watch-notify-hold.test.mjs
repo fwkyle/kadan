@@ -298,6 +298,13 @@ test('알림밀림 문구는 강제 전달의 실제 동작(입력 보호·슈�
     '알림이 w 창에 3번 연속 밀림 (사유 KADAN_CHOICE_DIALOG, T부터. 그 창이 사람 선택 창에 멈춰 있어 닫힐 때까지 넣지 않음)');
   assert.equal(body('KADAN_CHOICE_SCREEN_UNREADABLE'),
     '알림이 w 창에 3번 연속 밀림 (사유 KADAN_CHOICE_SCREEN_UNREADABLE, T부터. 그 창의 화면을 읽지 못해 선택 창인지 확인될 때까지 넣지 않음)');
+  // 신뢰 창·질문 창도 강제 차례에 거절된다(tests/trust-prompt-guard·question-dialog-guard·watch-held-trust).
+  for (const code of ['KADAN_TRUST_PROMPT', 'KADAN_HERDR_TRUST_PROMPT']) {
+    assert.equal(body(code), `알림이 w 창에 3번 연속 밀림 (사유 ${code}, T부터. `
+      + '그 창이 신뢰 확인 창에 멈춰 있어 처리될 때까지 넣지 않음)');
+  }
+  assert.equal(body('KADAN_QUESTION_DIALOG'), '알림이 w 창에 3번 연속 밀림 (사유 KADAN_QUESTION_DIALOG, T부터. '
+    + '그 창이 질문 창에 멈춰 있어 답하거나 닫을 때까지 넣지 않음)');
 });
 
 // tmux 복사 모드(2026-10-14): 감시기 알림에서는 실패가 아니라 미룸이고, 5번째 강제 차례에만 해제하고 넣는다.

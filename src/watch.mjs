@@ -7,7 +7,7 @@ import {taskIdentity,taskConnectionError} from './task-identity.mjs';
 import { hierarchyRoute } from "./hierarchy.mjs";
 import { boardFromRole, supervisorForBoard } from "./board.mjs";
 import { holdPosts } from "./notify-policy.mjs";
-import { statusProgress, withoutWorkingResumeStops } from "./watch-status-line.mjs";
+import { nudgeWakes, statusProgress, withoutWorkingResumeStops } from "./watch-status-line.mjs";
 import { TOOL_TIMEOUT_GRACE_MS, readToolTimeout } from "./watch-tool-timeout.mjs";
 import { ACCOUNT_USER_ALERT_ID } from "./watch-choice-dialog.mjs";
 import { chainSuper, bundleSuper, lastKnownSuper, SUPER_FIRST_BASIS } from "./watch-super-first.mjs";
@@ -213,6 +213,9 @@ export function assessRoles(
       previousActiveDisconnect && disconnects.has(previousActiveDisconnect) && !strongerFresh
         ? previousActiveDisconnect
         : strongerFresh ?? null;
+    // 이어가기 안내(`--nudge`)가 실제로는 듣지 않는 멈춤 줄인가. 화면을 못 읽은 순회는 앞 판정을 잇는다.
+    const nudgeMisses = activeDisconnect != null && Boolean(phraseOfLine(disconnects.get(activeDisconnect))?.resume)
+      && (screen != null ? !nudgeWakes(screen) : previous?.nudgeMisses === true);
     // 실행기가 codex일 때만 본다(kimi 등을 codex 경유로 띄워도 harness는 codex). 모르거나 claude면 보지 않는다.
     // 화면만 못 읽은 순회는 앞 판정을 둔다. 시간을 세는 경보가 아니라 잠든 공백과는 무관하다.
     const seenFilter = alive && /^(?:kadan-)?codex$/iu.test(String(current.harness ?? ""))
@@ -297,6 +300,7 @@ export function assessRoles(
       restartGap,
       disconnects: [...disconnects],
       activeDisconnect,
+      nudgeMisses,
       doneMarkerKey: unread ? previous.doneMarkerKey ?? null : doneMarkerKey,
       completionDigest,
       securityFilter,
@@ -319,6 +323,7 @@ export function assessRoles(
         role: current.role,
         session,
         line: disconnects.get(activeDisconnect),
+        ...(nudgeMisses ? { nudgeable: false } : {}),
       });
     } else if (securityFilter && !(blind && openAlertIds && !openAlertIds.has(securityFilterId))) {
       // AI 호출·정체 시간 없이 첫 주기에 낸다. 429 재개·ocx 경로와 무관하다(kind가 '한도'가 아니다).

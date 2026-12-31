@@ -38,7 +38,9 @@ function setup() {
 // 같은 env로 from을 바꿔 다시 부르면 감시기 재시작이다.
 // settings: {key, n, minute} → 그 점검이 읽을 실행 모델 설정(없으면 WatchAI가 격리 홈을 읽어 설정 없음이 된다).
 // spawns에는 점검 프로세스를 부른 대상(key)이 쌓인다.
-async function watch(env, {from = 0, until, outcome = () => 'ok', ai: fakeAI = null, settings = null}) {
+// machineMemory: 감시기가 순회마다 한 번 재는 기기 메모리(가짜 표본).
+async function watch(env, {from = 0, until, outcome = () => 'ok', ai: fakeAI = null, settings = null,
+  machineMemory = null}) {
   const {home, epoch, cards} = env, controller = new AbortController();
   const userNotes = [], roleMessages = [], prints = [], spawns = [], counts = env.counts ??= new Map();
   let minute = from;
@@ -95,7 +97,7 @@ async function watch(env, {from = 0, until, outcome = () => 'ok', ai: fakeAI = n
   try {
     await runWatch({
       signal: controller.signal, intervalMs: 60_000, stallN: 5, stallAfterMs: 300_000, parents, routes: new Map(), superRole: TOP,
-      judgeCmd: 'fake', ai, now: clock, floor,
+      judgeCmd: 'fake', ai, now: clock, floor, machineMemory,
       readEntries: reads.readEntries, readMailLetters: mailReader.letters, projectEntries: mailReader.project, reads,
       rememberObservedRoles: roles => { mailRoles = roles; },
       readCards: reads.readCards, readWorks: reads.readWorks, record,
@@ -295,4 +297,40 @@ test('KDN-TODO-1108: 진행 점검의 호출·경보 줄에는 정식 실행 주
   }};
   const own = (await watch(setup(), {until: 40, ai: broken})).ledger.filter(e => e.kind === 'watch-ai-call');
   assert.deepEqual(own.map(e => [e.reason, e.taskId, e.executionKey]), [['report-error', 'a', 'r/a']]);
+});
+
+// ---- KDN-TODO-484: 보고 누락 알림에는 감시기가 이미 잰 기기 메모리만 싣는다(새로 재지 않는다) ----
+const PRESSED = {known: true, segmentPct: 61.24, pagePct: 40, pressure: 2, swapUsedMb: 3482, recoveryAllowed: true};
+async function missingNote(sample, outcome = failAt(HEALTH_BOSS, 1, 2)) {
+  let ticks = 0;
+  const env = setup(), until = 130;
+  const machineMemory = sample === undefined ? null : {tick: () => { ticks += 1; return sample; }, adopt() {}};
+  const out = await watch(env, {until, outcome, machineMemory});
+  if (machineMemory) assert.equal(ticks, until, '재는 횟수는 순회당 한 번 그대로다');
+  assert.equal(out.userNotes.length, 1, JSON.stringify(out.userNotes));
+  return {text: out.userNotes[0].text, out};
+}
+
+test('보고 누락 알림에 감시기가 이미 잰 압축 공간·스왑·압박 단계를 덧붙이고 원장 줄 모양은 그대로다', async () => {
+  const plain = await missingNote(undefined), pressed = await missingNote(PRESSED);
+  assert.match(plain.text, /점검 결과가 기록되지 않음/u);
+  assert.doesNotMatch(plain.text, /맥 메모리/u);
+  assert.match(pressed.text, / · 할 일: 점검 기록 폴더와 점검 AI 설정 확인 · 알릴 때 맥 메모리: 압축 공간 61\.2% 사용, 스왑 3\.4G, 압박 단계 경고/u);
+  const keys = out => out.alerts.map(row => Object.keys(row).sort());
+  assert.deepEqual(keys(pressed.out), keys(plain.out));
+});
+
+test('잰 값을 못 읽었으면 기존 문구 그대로이고, 일부만 읽었으면 읽은 값만 싣는다', async () => {
+  const strip = text => text.replace(/감시sh \d\d:\d\d/u, '감시sh');
+  const plain = strip((await missingNote(undefined)).text);
+  assert.equal(strip((await missingNote({known: false, reason: 'timeout'})).text), plain);
+  const some = {known: false, segmentPct: null, pagePct: 12, pressure: null, swapUsedMb: null};
+  const partial = (await missingNote(some)).text;
+  assert.match(partial, /알릴 때 맥 메모리: 압축 공간 12\.0% 사용(?!,)/u);
+});
+
+test('보고 누락이 아닌 점검 실패에는 기기 메모리를 싣지 않는다', async () => {
+  const {text} = await missingNote(PRESSED, ({key}) => (key === HEALTH_BOSS ? 'failed' : 'ok'));
+  assert.match(text, /점검 AI를 부르지 못함/u);
+  assert.doesNotMatch(text, /맥 메모리/u);
 });

@@ -918,3 +918,21 @@ test('연결 업무 찾기 결과는 업무 목록을 하나씩 훑은 것과 �
     assert.deepEqual(f.records.filter(e=>e.action==='reserved').map(e=>e.mailId),expected,JSON.stringify(works));
   }
 });
+
+test('runWatch는 코드 없는 우편 알림 오류를 감시기의 출력(print)으로 남긴다', async () => {
+  const f = fixture([question('q', {mailRule: MAIL_RULE, keyDelivery: 'sent'})]);
+  const controller = new AbortController(), prints = [], errors = [];
+  const saved = console.error;
+  console.error = (...args) => errors.push(args.join(' '));
+  try {
+    await runWatch({floor: f.floor, readEntries: () => [...f.entries], readCards: () => [], readWorks: () => [],
+      sendMailReminder: () => { throw Object.assign(new Error('transport failure'), {delivery: 'not-sent'}); },
+      record: f.record, sendAlert: () => {}, intervalMs: 1000, stallN: 100, routes: new Map(), now: () => f.now,
+      spawn: () => ({status: 0, stdout: String(process.pid)}), signal: controller.signal,
+      print: line => prints.push(String(line)), sleep: async () => controller.abort()});
+  } finally { console.error = saved; }
+  const line = text => text.includes('미확인 우편 알림 오류');
+  assert.equal(prints.filter(line).length, 1, prints.join('\n'));
+  assert.match(prints.find(line), /받는 창 worker, not-sent\): transport failure/);
+  assert.deepEqual(errors.filter(line), []);
+});

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import {assessRoles, screenDisconnects, disconnectKind} from '../src/watch.mjs';
 import {changeDigest} from '../src/watch-roles.mjs';
 import {assessWaitingStops} from '../src/watch-waiting-stop.mjs';
-import {formatAlertBody} from '../src/watch-alert-body.mjs';
+import {formatAlertBody, recordAlert} from '../src/watch-alert-body.mjs';
 import {STOP_PHRASES, WORKER_PHRASES, WORKER_SIGNATURES, SUPERVISOR_ERROR_PATTERN, currentUsageLimit, phraseOfLine, anyStopWordInBottom, resumeHint} from '../src/watch-stop-phrases.mjs';
 import {claudeLimitLine} from '../src/claude-limit-line.mjs';
 import {classifyScreen} from '../src/watch-stopped-judge.mjs';
@@ -424,4 +424,55 @@ test('로그인 만료 줄: 목록 항목은 로그인 시간 초과와 같은 �
   assert.equal(SUPERVISOR_ERROR_PATTERN.test(text), false);
   assert.equal(new RegExp(WORKER_SIGNATURES.source, 'iu').test(text), false);
   assert.equal(anyStopWordInBottom(text), false);
+});
+
+// ---- KDN-TODO-1157: 경보의 `--nudge` 안내는 실제 `--nudge`가 깨울 수 있는 화면에만 붙는다 ----
+const mailThen = (body, stop) => screen('❯ qa-boss → qa-worker', '', ...body, '', stop, '', composer());
+const foldedMail = (stop, fence = '  ```text') => mailThen([fence, '  result', '  … +106 lines'], stop);
+
+for (const [name, stop] of Object.entries({'자동 계속 멈춤': STOP_AUTO, '로그인 시간 초과': STOP_LOGIN})) {
+  test(`접힌 우편 아래 ${name}: 경보 1건, --nudge 안내 없음, --nudge 대상·전송 0건`, () => {
+    for (const fence of ['  ```', '  ```text']) {
+      const text = foldedMail(stop, fence);
+      for (const alerts of [alertsOf(text), waitingAlerts(text)]) {
+        assert.equal(alerts.length, 1, fence);
+        assert.doesNotMatch(formatAlertBody(alerts[0]), /--nudge|이어감/u, fence);
+        assert.match(formatAlertBody(alerts[0]), /Automatic continue stopped|Login reached its time limit/u);
+      }
+      assert.notEqual(previewOf(text).verdict, 'target');
+      const {results, sends} = run(text);
+      assert.deepEqual([results[0].outcome, sends.length], ['skipped', 0]);
+    }
+  });
+}
+
+test('--nudge 안내가 붙는 화면과 --nudge 미리보기 대상 화면이 같다', () => {
+  const plain = {...STOP_SCREENS, '울타리 없음': mailThen(['  result', '  … +106 lines'], STOP_AUTO),
+    '울타리가 닫힘': mailThen(['  ```text', '  result', '  ```'], STOP_AUTO)};
+  const folded = {'접힌 우편': foldedMail(STOP_AUTO), '접힌 우편·로그인': foldedMail(STOP_LOGIN)};
+  for (const [name, text] of Object.entries({...plain, ...folded})) {
+    const target = previewOf(text).verdict === 'target';
+    assert.equal(target, Object.hasOwn(plain, name), name);
+    for (const alerts of [alertsOf(text), waitingAlerts(text)]) {
+      assert.equal(alerts.length, 1, name);
+      assert.equal(/--nudge --role qa-worker/u.test(formatAlertBody(alerts[0])), target, name);
+    }
+  }
+});
+
+test('화면을 못 읽은 순회에도 앞 순회의 안내 판정을 잇고, 원장 줄에는 새 칸이 없다', () => {
+  for (const [text, hinted] of [[foldedMail(STOP_AUTO), false], [INCIDENT, true]]) {
+    const first = assessRoles(new Map(), observe(text), 60_000, 60_000, 20);
+    const blind = new Map([[SESSION, {role: ROLE, alive: true, pid: 1, expectedPid: 1, screen: null, digest: null}]]);
+    const second = assessRoles(first.states, blind, 60_000, 60_000, 20);
+    const [alert] = second.alerts.filter(a => a.kind === '끊김');
+    assert.equal(alert.line, STOP_AUTO);
+    assert.equal(/--nudge/u.test(formatAlertBody(alert)), hinted);
+    const rows = [];
+    for (const a of [first.alerts[0], waitingAlerts(text)[0]]) recordAlert(row => rows.push(row), a, 'qa-boss', true);
+    for (const row of rows) {
+      assert.deepEqual(Object.keys(row).filter(key => /nudge/iu.test(key)), []);
+      assert.doesNotMatch(JSON.stringify(row), /nudge/iu);
+    }
+  }
 });
