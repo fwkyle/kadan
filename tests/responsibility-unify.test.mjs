@@ -8,6 +8,11 @@ import { idleWorkEntries, assessSupervisorIdle } from "../src/watch-supervisor.m
 import { buildSupervisorScope } from "../src/watch-scope.mjs";
 import { hierarchyRecipient } from "../src/hierarchy.mjs";
 import { superProfiles } from "../src/super-role.mjs";
+import { appendLedger } from "../src/ledger.mjs";
+import { createReadAhead } from "../src/read-ahead.mjs";
+import { createWatchMailReader } from "../src/watch-mail-reader.mjs";
+import { createWatchStoreReaders } from "../src/watch-store-cache.mjs";
+import { watchResponsibility } from "../src/watch-report.mjs";
 import { runWatch } from "../src/watch-runner.mjs";
 import { SupervisorHealth } from "../src/watch-supervisor-health.mjs";
 
@@ -169,4 +174,24 @@ test("감시기 전체 순회: 하위 없는 새 감독의 차례는 본인·상
   assert.ok(after.self >= 1, JSON.stringify({ before, after }));
   assert.ok(before.boss >= 1 && after.boss === 0, JSON.stringify({ before, after }));
   assert.ok(after.user <= before.user, JSON.stringify({ before, after }));
+});
+
+// 감독 점검 요청은 감시기의 원장 손잡이로, 보고 접수는 watch-report 명령의 원장 배열로 책임 지문을 낸다. 갈리면 보고가 버려진다.
+test("하위 없는 새 감독의 차례도 감시기와 watch-report 명령이 같은 책임 지문을 낸다", () => {
+  for (const profile of ["conductor", "worker"]) {
+    const s = turnTo("r-새감독", profile);
+    for (const role of ["r-감독", "r-슈퍼"]) appendLedger({ kind: "start", role, session: `kadan-${role}`, panePid: "1" }, s.home);
+    const stores = createWatchStoreReaders(s.home), reader = createWatchMailReader(s.home, null, { readCards: stores.cards.read });
+    const cards = stores.cards.read();
+    const watch = reader.project(reader.readEntries(), cards), command = createReadAhead(s.home).readEntries();
+    assert.equal(superProfiles(watch).get("r-새감독"), profile);
+    const scope = (entries) => [...buildSupervisorScope(cards, entries, tree, s.works).sessions].sort();
+    assert.deepEqual(scope(watch), scope(command));
+    assert.equal(scope(watch).includes("kadan-r-새감독"), profile === "conductor");
+    for (const role of ["r-새감독", "r-감독", "r-슈퍼"]) {
+      const print = (entries) => watchResponsibility(role, cards, entries, tree, "supervisor-health", s.works);
+      if (role !== "r-새감독" || profile === "conductor") assert.ok(print(watch), `${profile} ${role}`);
+      assert.equal(print(watch), print(command), `${profile} ${role}`);
+    }
+  }
 });
