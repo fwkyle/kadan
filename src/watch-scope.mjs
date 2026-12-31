@@ -135,6 +135,7 @@ export function buildSupervisorScope(cards, entries, parents = new Map(), works 
   // 하위 없는 새 감독의 차례를 가릴 때만 프로필을 한 번 읽는다(감시 손잡이면 접힌 표, 배열이면 start 훑기 한 번).
   let profiles = null;
   const profilesOf = () => profiles ??= superProfiles(entries);
+  const complete = new Set(); // 상위 사슬을 끝까지 넣은 역할
   // top: 사슬 끝의 최상위까지 넣는가. 프로필만으로 책임자가 된 새 감독 때문에 최상위를 새로 점검하지는 않는다(kyle 알림이 늘지 않게).
   const add = (role, entry, {top = true} = {}) => {
     const visited = new Set();
@@ -145,6 +146,7 @@ export function buildSupervisorScope(cards, entries, parents = new Map(), works 
       if (!parent) break; // 관계를 모르면 옛 전역 슈퍼감독을 임의로 붙이지 않는다.
       if (parent === '@user' && !top) break;
       tasks.push({...entry, subject:entry.role, role});
+      if (top) complete.add(role);
       if (parent === '@user') break;
       role = parent;
     }
@@ -166,9 +168,12 @@ export function buildSupervisorScope(cards, entries, parents = new Map(), works 
   }
   // 받는 감독이 다른 일로 이미 범위에 들었으면 더하지 않는다(그때는 상위 사슬도 이미 들어 있다).
   // 더하면 질문이 오갈 때마다 책임 지문(watchResponsibility)이 바뀌어 진행 중인 관찰이 버려진다.
-  const covered = new Set(tasks.map(e => e.role));
+  // 새 감독의 차례로만 든 역할은 최상위가 빠져 있다. 그 역할의 항목은 그대로 두고, 아직 빠진 윗사슬부터 이어 넣는다.
+  const listed = new Set(tasks.map(e => e.role)), covered = new Set(complete);
   for (const question of upwardQuestions(entries, parents, works)) {
-    if (!covered.has(question.role)) add(question.role, question);
+    let role = question.role;
+    while (listed.has(role) && !covered.has(role)) role = parents.get(role);
+    if (!covered.has(role)) add(role, question);
   }
   return {sessions:new Set(tasks.map(e => `kadan-${e.role}`)), entries:tasks};
 }

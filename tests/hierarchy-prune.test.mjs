@@ -14,6 +14,8 @@ import { registerStartedRole } from '../src/hierarchy-register.mjs';
 import { Handover } from '../src/handover.mjs';
 import { createDatabase, writeStorageMarker, appendStream } from '../src/storage.mjs';
 import { appendLedger } from '../src/ledger.mjs';
+import { confirmDone } from '../src/cli-wait-done.mjs';
+import { sleepStop } from '../src/lifecycle-tail.mjs';
 
 const now = Date.parse('2026-09-28T12:00:00Z');
 const old = new Date(now - 2 * PRUNE_GRACE_MS).toISOString();
@@ -372,4 +374,19 @@ test('담당이 바뀐 뒤 끝난 카드: 이력이 없는 정리는 이력을 �
   const kept = cards => plan({table:tree,cards,entries:records}).retain.map(r => [r.role,r.reason]);
   assert.deepEqual(kept([{...card,history}]), [['boss','하위 역할 있음']], '이력을 알면 둘 다 정리 대상');
   assert.deepEqual(kept([card]), [['boss','하위 역할 있음'],['leaf','미완료 발령'],['heir','미완료 카드']], '이력이 없으면 더 남긴다');
+});
+
+// 검수 7e7f764b-4: 잠재운 뒤 늦게 확정된 완료가 잠재움 근거를 지워, 뒤따른 죽음 경보가 24시간 뒤 삭제 근거가 됐다.
+test('잠재운 뒤 늦게 확정된 완료(done)와 죽음 경보가 이어져도 잠재움으로 남는다', () => {
+  const session = 'kadan-leaf', at = days => new Date(now - days * PRUNE_GRACE_MS).toISOString();
+  const records = [{...start('boss'),t:at(5)}, {...start('leaf'),session,t:at(5)}, {kind:'send',role:'leaf',session,taskId:'late',t:at(4.5)},
+    {...stop('leaf'),session,sleep:true,conversation:'c-1',t:at(4)}];
+  confirmDone({entries:records,role:'leaf',taskId:'late',result:'ok',cards:[],record:e => records.push({...e,t:at(3)})});
+  assert.equal(records.at(-1).kind, 'done');
+  records.push({kind:'alert',alertKind:'죽음',role:'leaf',session,t:at(2)});
+  assert.ok(sleepStop(records, session));
+  const result = plan({entries:records});
+  assert.deepEqual([result.removeCount, reason(result)], [0, '잠재움']);
+  // 잠재움이 아닌 종료 뒤의 완료는 지금처럼 종료 근거를 지운다.
+  assert.equal(reason(plan({entries:[start('boss'),start('leaf'),stop('leaf'),{kind:'done',role:'leaf',taskId:'late',t:old}]})), '종료 시각 모름');
 });

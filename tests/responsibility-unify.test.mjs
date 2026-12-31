@@ -125,7 +125,8 @@ test("프로필은 하위 없는 차례를 볼 때만 읽는다", () => {
   assert.equal(currentResponsibility(s.work, tree, null, never).role, "r-감독");
 });
 
-test("kyle(@user) 알림은 늘지 않는다: 최상위는 새로 점검하지 않고, 새 책임자의 알림은 모두 상위 감독에게 간다", () => {
+// 상위 감독이 살아 있는 정상 경로와 기본 설정(--user-notify 꺼짐) 기준이다. 상위가 모두 꺼져 있으면 다른 감독처럼 @user로 올라간다.
+test("상위가 살아 있는 기본 설정: 최상위를 새로 점검 범위에 넣지 않고, 새 책임자의 2단 알림은 직속 상위 감독에게 간다", () => {
   // 하위 없는 최상위가 차례여도 감시 범위·할 일은 프로필을 모를 때와 같다.
   const top = new Map([...parents, ["r-새슈퍼", "@user"]]);
   const s = turnTo("r-새슈퍼", "super"), profiles = superProfiles(s.entries);
@@ -147,7 +148,7 @@ test("kyle(@user) 알림은 늘지 않는다: 최상위는 새로 점검하지 �
   }
 });
 
-test("감시기 전체 순회: 하위 없는 새 감독의 차례는 본인·상위에게만 알리고 kyle 알림은 고치기 전보다 늘지 않는다", async () => {
+test("감시기 전체 순회(모두 살아 있음·기본 설정): 하위 없는 새 감독의 차례는 본인·상위에게만 알리고 @user 경보는 프로필이 없을 때보다 늘지 않는다", async () => {
   const run = async (roleProfile) => {
     const s = turnTo("r-새감독", roleProfile), epoch = Date.now(), sent = [], rows = [];
     let minute = 0;
@@ -194,4 +195,58 @@ test("하위 없는 새 감독의 차례도 감시기와 watch-report 명령이 
       assert.equal(print(watch), print(command), `${profile} ${role}`);
     }
   }
+});
+
+// 검수 7e7f764b-2: 프로필만으로 넣은 새 감독의 사슬은 최상위를 빼는데, 그 중간 감독을 "이미 다 넣은 역할"로 읽어 질문의 최상위까지 빠졌다.
+test("새 감독의 차례로 중간 감독이 먼저 들어와도, 그 감독이 받은 질문은 최상위까지 점검 범위에 넣는다", () => {
+  const branch = new Map([...parents, ["qa-top", "@user"], ["qa-mid", "qa-top"], ["r-new", "qa-mid"]]);
+  const s = turnTo("r-new", "conductor");
+  const starts = [["qa-mid", "conductor"], ["qa-top", "super"]].map(([role, roleProfile]) => ({ kind: "start", role,
+    session: `kadan-${role}`, panePid: 1, roleProfile, t: new Date(Date.now() - 60e3).toISOString() }));
+  const ask = (mailId, by = "r-new", role = "qa-mid") => ({ kind: "send", mailId, by, role, session: `kadan-${role}`,
+    transport: "mailbox", expectReply: true, t: new Date().toISOString() });
+  const entries = (...asked) => [...starts, ...s.entries, ...asked];
+  const roles = (list, works) => [...buildSupervisorScope(s.cards, list, branch, works).sessions].map((x) => x.slice(6)).sort();
+  assert.deepEqual(roles(entries(ask("q1")), []).filter((r) => r.startsWith("qa-")), ["qa-mid", "qa-top"], "질문만");
+  assert.deepEqual(roles(entries(), s.works), ["qa-mid", "r-new", "r-감독", "r-슈퍼"], "업무만: 최상위는 새로 넣지 않는다");
+  assert.deepEqual(roles(entries(ask("q1")), s.works), ["qa-mid", "qa-top", "r-new", "r-감독", "r-슈퍼"], "질문과 업무");
+  // 질문이 오가도 이미 범위에 든 중간 감독의 책임 지문은 그대로다(진행 중인 관찰을 버리지 않는다).
+  const print = (role, list) => watchResponsibility(role, s.cards, list, branch, "supervisor-health", s.works);
+  assert.ok(print("qa-mid", entries()));
+  assert.equal(print("qa-mid", entries(ask("q1"))), print("qa-mid", entries()));
+  assert.equal(print("qa-mid", entries(ask("q1"), ask("q2"))), print("qa-mid", entries()));
+  // 최상위가 다른 일로 이미 다 들어 있으면 질문이 그 지문을 바꾸지 않는다.
+  const joined = new Map([...parents, ["qa-mid", "r-슈퍼"], ["r-new", "qa-mid"]]);
+  const top = (list) => watchResponsibility("r-슈퍼", s.cards, list, joined, "supervisor-health", s.works);
+  const began = { ...starts[1], role: "r-슈퍼", session: "kadan-r-슈퍼" };
+  assert.ok(top(entries(began)));
+  assert.equal(top(entries(began, ask("q1"))), top(entries(began)));
+});
+
+// 검수 7e7f764b-3: 하위 없는 감독이 가진 업무의 몫이, 무관한 다른 업무가 있느냐에 따라 상위와 본인 사이를 오갔다.
+test("하위 없는 감독이 가진 업무의 몫은 다른 업무가 더해져도 바뀌지 않는다", () => {
+  const states = new Map([...tree.keys()].map((r) => [`kadan-${r}`, { alive: true, digest: "same", unchangedMs: 3600e3 }]));
+  const owners = (s, works, extra = []) => {
+    const alerts = assessSupervisorIdle(extra, states, Date.now() + 3600e3, 60e3, null, tree,
+      { works, cards: s.cards, peerEntries: s.entries, profiles: superProfiles(s.entries) });
+    return { of: (id) => alerts.filter((a) => a.idleItems?.own.includes(id)).map((a) => a.role), alerts };
+  };
+  for (const [profile, holder] of [["conductor", "r-새감독"], ["super", "r-새감독"], ["worker", "r-슈퍼"], [null, "r-슈퍼"]]) {
+    const s = turnTo("r-새감독", profile, "r-새감독");
+    const w2 = { ...s.work, key: "r/w2", owner: "r-감독", executions: [] };
+    assert.deepEqual(owners(s, s.works).of("work:r/w1"), [holder], `${profile} 단독`);
+    assert.deepEqual(owners(s, [...s.works, w2]).of("work:r/w1"), [holder], `${profile} 다른 업무 추가`);
+    assert.deepEqual(owners(s, [...s.works, w2]).of("work:r/w2"), [profile === "conductor" || profile === "super" ? "r-새감독" : "r-감독"]);
+    // owner인 업무는 예전처럼 상위 사슬 끝까지 점검 범위에 든다.
+    assert.deepEqual(surfaces(s, tree).scopeRoles, ["r-새감독", "r-슈퍼"], String(profile));
+  }
+  // 새 감독이 받은 발령(카드)의 몫은 지금처럼 직속 상위다. 업무가 함께 있어도 옮겨 가거나 상위를 "하위"로 세지 않는다.
+  const s = turnTo("r-새감독", "conductor", "r-새감독");
+  const card = { kind: "send", role: "r-새감독", taskId: "r/card", t: s.work.at };
+  const both = owners(s, s.works, [card]);
+  assert.deepEqual([owners(s, [], [card]).of("r/card"), both.of("r/card"), both.of("work:r/w1")], [["r-슈퍼"], ["r-슈퍼"], ["r-새감독"]]);
+  assert.deepEqual(both.alerts.find((a) => a.role === "r-새감독").lower, {});
+  // 새 감독이 점검 범위 밖(관찰 상태 없음)이면 그 앞 경보는 버려진다. 아무도 모르게 되지 않도록 지금처럼 상위 몫으로 둔다.
+  states.delete("kadan-r-새감독");
+  assert.deepEqual(owners(s, s.works).of("work:r/w1"), ["r-슈퍼"]);
 });

@@ -153,7 +153,11 @@ export function userTurnWaitList(works, cards, env = process.env) {
 // profiles: 역할별 시작 프로필(Map) 또는 그것을 돌려주는 함수. 하위가 없는 차례를 볼 때만 읽는다. 안 주면 하위 유무로만 가린다.
 // 하위가 아직 없는 새 감독도 프로필이 conductor·super면 책임자다(byProfile). 상위가 @user인 최상위는 넣지 않는다:
 // 그 알림은 kyle에게 가므로, 하위 없는 최상위를 새로 점검하면 kyle 알림이 는다.
+// 놀고 있음 계산(idleWorkEntries)은 자기 소유 업무까지 이 함수로 하위 없는 감독의 몫을 가린다.
 const MANAGER_PROFILES = ['conductor', 'super'];
+export function isLeafSupervisor(role, parents, profiles) {
+  return Boolean(parents?.has(role)) && ![...parents.values()].includes(role) && managesByProfile(role, parents, profiles);
+}
 function managesByProfile(role, parents, profiles) {
   if (!profiles || parents.get(role) === '@user') return false;
   return MANAGER_PROFILES.includes((typeof profiles === 'function' ? profiles() : profiles)?.get(role));

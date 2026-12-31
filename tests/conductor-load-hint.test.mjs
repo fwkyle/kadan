@@ -339,12 +339,46 @@ test('시작 안내와 인계 편지는 새 우편 수에 세지 않고, 비슷�
   const handed = mail(base([], {realHandover: ['lh-감독', 'lh-후임'], argv: ['lh-후임', '새 일 맥락']}));
   assert.equal(handed.status, 0, handed.stderr.join('\n'));
   assert.match(handed.stderr.at(-1), /새 우편 1통\(이번 포함\)$/);
-  const id = '0f0f0f0f-0000-4000-8000-000000000001';
-  const ledger = [{kind: 'handover', phase: 'prepared', handoverId: id, from: 'lh-감독', to: 'lh-후임', taskIds: []}];
-  const counted = previews => mail(base([], {ledger, mails: previews.map(preview => ['lh-감독', 'lh-슈퍼', 1, {preview}])})).stderr.at(-1);
-  assert.match(counted([`인계 전환 완료: ${id}. 선임 lh-감독 종료`, `인계 중단: ${id}. lh-감독 유지`,
-    `직속 감독 인계: lh-감독 → lh-후임, 인계 ${id}`]), /새 우편 1통/);
-  // 원장에 없는 인계 ID, 인계 이야기를 하는 보통 우편은 지금처럼 센다.
-  assert.match(counted(['인계 전환 완료: 11111111-0000-4000-8000-000000000001. 선임', `어제 인계 ${id} 뒤로 남은 일을 맡아라`,
-    '인계 준비를 시작하라']), /새 우편 4통/);
+});
+
+// 편지 문구는 src/handover.mjs의 네 곳(인수 준비·전환 완료·하위 안내·중단)과 같다. 받는 역할까지 맞아야 뺀다.
+const HANDED = '0f0f0f0f-0000-4000-8000-000000000001';
+const letters = {
+  complete: `인계 전환 완료: ${HANDED}. 선임 lh-선임 종료·미완료 카드 [] 인수. /tmp/ctx.md 승인 범위에서 이어가라.`,
+  aborted: `인계 중단: ${HANDED}. 선임 lh-선임의 책임은 넘어오지 않았다. 이 인계의 accept·카드 발령·구현을 하지 말고`,
+  child: `직속 감독 인계: lh-선임 → lh-후임, 인계 ${HANDED}. 앞으로 질문·완료 통지는 lh-후임에게 보내라.`,
+  ready: `인수 준비: /tmp/home/handovers/${HANDED}.md 를 읽고 accept 후 입력 대기. 전환 완료 전 새 작업 금지.`,
+};
+const preview = text => text.length > 100 ? `${text.slice(0, 100)}…` : text;
+const ledger = [{kind: 'handover', phase: 'prepared', handoverId: HANDED, from: 'lh-선임', to: 'lh-후임', taskIds: []},
+  {kind: 'handover', phase: 'accepted', handoverId: HANDED, from: 'lh-선임', to: 'lh-후임'}];
+const counted = (to, mails) => {
+  const r = mail(base([], {ledger, roles: [['lh-슈퍼', 'super'], [to, 'conductor']], argv: [to, '새 일 맥락'],
+    mails: mails.map(([text, extra = {}]) => [to, 'lh-슈퍼', 1, {preview: preview(text), ...extra}])}));
+  assert.equal(r.status, 0, r.stderr.join('\n'));
+  return Number(/새 우편 (\d+)통/.exec(r.stderr.at(-1))[1]);
+};
+const packet = {originalCardPath: `/tmp/home/handovers/${HANDED}.md`};
+
+test('실제 인계 편지는 그 편지를 받을 역할 앞으로 온 것만 뺀다', () => {
+  assert.equal(counted('lh-후임', [[letters.ready, packet], [letters.complete], [letters.aborted]]), 1);
+  assert.equal(counted('lh-감독', [[letters.child]]), 1, '하위 감독이 받는 안내');
+  // 같은 글이라도 받는 역할이 다르면 도구가 보낸 편지가 아니다.
+  assert.equal(counted('lh-감독', [[letters.ready, packet], [letters.complete], [letters.aborted]]), 4);
+  assert.equal(counted('lh-후임', [[letters.child]]), 2);
+  // 홈 경로가 길어 미리보기에서 인계 ID가 잘려도 원장의 파일 경로로 알아본다.
+  const long = `/tmp/${'가'.repeat(90)}/handovers/${HANDED}.md`;
+  assert.equal(counted('lh-후임', [[letters.ready.replace(packet.originalCardPath, long), {originalCardPath: long}]]), 1);
+});
+
+test('인계 ID나 인계 파일을 인용한 보통 우편은 받는 역할이 누구든 센다', () => {
+  for (const [to, text, extra] of [
+    ['lh-감독', `인수 준비: ${HANDED} 관련 로그를 독립 검수하고 결과를 알려 주세요.`],
+    ['lh-후임', `인수 준비: ${HANDED} 관련 로그를 확인해 주세요.`],
+    ['lh-후임', `인수 준비: ${packet.originalCardPath} 내용 가운데 로그만 확인해 주세요.`, packet],
+    ['lh-후임', `인계 전환 완료: ${HANDED} 건의 남은 카드를 정리해 주세요.`],
+    ['lh-후임', '인계 전환 완료: 11111111-0000-4000-8000-000000000001. 선임 lh-선임 종료'],
+    ['lh-감독', `직속 감독 인계: lh-선임 → lh-후임, 인계 건의 로그를 봐 주세요. ${HANDED}`],
+    ['lh-감독', '인계 준비를 시작하라'],
+  ]) assert.equal(counted(to, [[text, extra]]), 2, `${to}: ${text}`);
 });

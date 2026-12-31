@@ -1,5 +1,5 @@
 import { watchEntries, watchLedgerHandle } from "./watch-ledger-handle.mjs";
-import { workEntries, currentResponsibility, turnState } from "./handover-state.mjs";
+import { workEntries, currentResponsibility, isLeafSupervisor, turnState } from "./handover-state.mjs";
 import { expiredWaitUntil } from "./wait-until.mjs";
 import { isUserActor } from "./actors.mjs";
 import { isDescendant } from "./hierarchy.mjs";
@@ -154,7 +154,9 @@ export function idleWorkEntries(works, cards, parents, endedKeys = () => new Set
   };
   return openWorks.filter(w => !(w.executions ?? []).some(inProgress))
     // 세대 판정 시각도 귀속한 역할에 맞춘다(currentResponsibility: 관찰 범위와 같은 함수).
-    .map(w => { const { role, since, byProfile } = currentResponsibility(w, parents, cards, profiles);
+    .map(w => { const { role, since } = currentResponsibility(w, parents, cards, profiles);
+      // owner든 차례든 하위 없는 감독의 업무는 그 감독 몫이라는 표시. 업무마다 따로 정해 다른 업무의 유무에 흔들리지 않는다.
+      const leafSupervisor = isLeafSupervisor(role, parents, profiles);
       const turnValue = outsideTurnValue(w, parents, cards);
       const { waitEnd, ...waited } = expiredWaitMark(w, now);
       // 할 일이 생긴 시각(t)은 기록 시각과 대기 종료 시각 중 늦은 쪽이다. 같은 감독의 다른 업무·카드의 시각은 건드리지 않는다.
@@ -162,7 +164,7 @@ export function idleWorkEntries(works, cards, parents, endedKeys = () => new Set
       const released = Math.max(waitEnd ?? -Infinity, ...releases.filter(r => r.work === w.key && Number.isFinite(r.at)).map(r => r.at));
       const start = Number.isFinite(released) && !(Date.parse(w.at) >= released) ? released : undefined;
       const t = start !== undefined ? new Date(start).toISOString() : w.at;
-      return { kind: "send", role, taskId: `work:${w.key}`, t, ownedAt: since, ...(byProfile ? { byProfile } : {}), ...(turnValue ? { turnValue, workRevision: w.revision } : {}), ...waited }; });
+      return { kind: "send", role, taskId: `work:${w.key}`, t, ownedAt: since, ...(leafSupervisor ? { leafSupervisor } : {}), ...(turnValue ? { turnValue, workRevision: w.revision } : {}), ...waited }; });
 }
 
 export function assessSupervisorIdle(
@@ -435,13 +437,15 @@ export function assessHierarchyIdle(entries, states, now, idleMs, parents, exclu
     const owners = candidates.filter(role => !candidates.some(other => other !== role && isDescendant(other, role, parents)));
     if (owners.length === 1) pending.set(`plan\0${entry.board}\0${entry.taskId}`, { ...entry, role: owners[0] });
   }
-  // 하위가 아직 없는 새 감독의 차례도 그 감독의 일이다. 미발령 계획의 귀속은 바꾸지 않도록 그 뒤에 더한다.
-  for (const entry of entries) if (entry.byProfile) supervisors.add(entry.role);
+  // 하위가 아직 없는 감독의 업무는 그 업무만 본인 몫이다. 발령·계획의 귀속(supervisors)은 바꾸지 않는다.
+  // 점검 범위 밖이라 상태가 없는 감독이면 그 경보가 버려지므로(watch-runner의 observedSessions) 지금처럼 상위 몫으로 둔다.
+  const isLeafWork = entry => entry.leafSupervisor === true && states.has(`kadan-${entry.role}`);
   // 그 일을 책임지는 감독: 감독 역할이 받은 일은 그 감독, 작업자가 받은 일은 작업자의 직속 상위.
-  const dutyOf = entry => supervisors.has(entry.role) ? entry.role : parents.get(entry.role);
+  const dutyOf = entry => supervisors.has(entry.role) || isLeafWork(entry) ? entry.role : parents.get(entry.role);
   const alerts = [];
-  for (const role of supervisors) {
-    const below = [...pending.values()].filter(entry => isDescendant(entry.role, role, parents));
+  for (const role of new Set([...supervisors, ...entries.filter(isLeafWork).map(entry => entry.role)])) {
+    const below = [...pending.values()].filter(entry => isDescendant(entry.role, role, parents)
+      && (supervisors.has(role) || isLeafWork(entry)));
     const open = below.filter(entry => !excluded(entry.taskId, role));
     // 재촉의 근거는 본인 차례 일뿐이다(2026-10-16 [kyle]). 하위 감독 차례 일은 그 감독의 1단 → 2단(상위) 경로로 올라온다.
     // 내가 답할 차례인 질문이 걸린 일도 본인 차례다(감독 → 슈퍼감독 질문은 답할 슈퍼감독의 할 일).
