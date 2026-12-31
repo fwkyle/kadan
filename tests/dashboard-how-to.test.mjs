@@ -63,7 +63,7 @@ test("길잡이 문서: 항목 열두 개가 같은 순서의 네 줄이고, 표
   assert.doesNotMatch(doc, /kadan night/);
   // 공개 사이트 변환과 GitHub 보기를 위해 코드 울타리·HTML 태그·들여 쓴 줄(중첩 목록)을 쓰지 않는다.
   // `<역할>` 같은 자리표시는 백틱 안에만 둔다(밖에 두면 GitHub에서 사라진다).
-  assert.doesNotMatch(doc, /^[ \t]+\S/m, "들여 쓴 줄을 쓰지 않는다(렌더러가 중첩 목록을 한 겹으로 그린다)");
+  assert.doesNotMatch(doc, /^[ \t]+\S/m, "들여 쓴 줄을 쓰지 않는다(항목마다 한 겹 목록 네 줄이다)");
   assert.doesNotMatch(doc, /^\s*(```|~~~)/m, "코드 울타리를 쓰지 않는다");
   assert.doesNotMatch(doc.replace(/`[^`\n]+`/g, ""), /[<>]/, "백틱 밖의 꺾쇠");
   assert.doesNotMatch(doc, /\/Users\//, "내부 절대경로");

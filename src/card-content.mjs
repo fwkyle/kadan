@@ -29,6 +29,25 @@ function inline(text,source) {
  }
  return html+escapeHtml(text.slice(last));
 }
+const LIST_ITEM=/^(\s*)(?:[-*+]|(\d+)[.)]) (.+)$/;
+// 이어진 목록 줄을 들여쓰기대로 중첩해 그린다. 윗항목보다 두 칸 이상 들어가면 그 항목 안의 목록이다(탭은 네 칸 자리).
+// 열린 단계를 배열로 들고 한 줄씩 지나가므로 깊어도 재귀하지 않는다. 목록이 아닌 줄(빈 줄 포함)에서 모두 닫는다.
+function renderList(lines,start,source) {
+ const open=[];let html='',i=start;
+ const close=()=>{html+=`</li></${open.pop().tag}>`;};
+ for(;i<lines.length;i++) {
+  const item=lines[i].match(LIST_ITEM);if(!item)break;
+  let indent=0;for(const c of item[1])indent+=c==='\t'?4-indent%4:1;
+  const tag=item[2]?'ol':'ul';
+  while(open.length>1&&indent<open.at(-2).indent+2)close();
+  const nested=!open.length||indent>=open.at(-1).indent+2;
+  if(!nested&&open.at(-1).tag===tag){html+='</li>';open.at(-1).indent=indent;}
+  else{if(!nested)close();html+=`<${tag}>`;open.push({tag,indent});}
+  html+=`<li>${inline(item[3],source)}`;
+ }
+ while(open.length)close();
+ return {html,next:i};
+}
 export function renderCardDocument(body,source={}) {
  const lines=String(body??'').replace(/\r\n?/g,'\n').split('\n');let i=0;const out=[];
  const cells=line=>line.trim().replace(/^\|/,'').replace(/\|$/,'').split('|').map(s=>s.trim());
@@ -44,8 +63,7 @@ export function renderCardDocument(body,source={}) {
    const headers=cells(line);i+=2;const rows=[];while(i<lines.length&&lines[i].includes('|')&&lines[i].trim())rows.push(cells(lines[i++]));
    out.push(`<div class="dw-document-table"><table><thead><tr>${headers.map(c=>`<th scope="col">${inline(c,source)}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr>${headers.map((_,n)=>`<td>${inline(row[n]||'',source)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);continue;
   }
-  const list=line.match(/^\s*(?:[-*+] |\d+[.)] )(.+)$/);
-  if(list){const ordered=/^\s*\d/.test(line),tag=ordered?'ol':'ul',items=[];while(i<lines.length){const m=lines[i].match(ordered?/^\s*\d+[.)] (.+)$/:/^\s*[-*+] (.+)$/);if(!m)break;items.push(`<li>${inline(m[1],source)}</li>`);i++;}out.push(`<${tag}>${items.join('')}</${tag}>`);continue;}
+  if(LIST_ITEM.test(line)){const list=renderList(lines,i,source);out.push(list.html);i=list.next;continue;}
   if(/^\s*>/.test(line)){out.push(`<blockquote>${inline(line.replace(/^\s*>\s?/,''),source)}</blockquote>`);i++;continue;}
   const paragraph=[line];i++;while(i<lines.length&&lines[i].trim()&&!/^\s*(#{1,6}\s|[-*+]\s|\d+[.)]\s|>|`{3}|~{3})/.test(lines[i])&&!tableRule(lines[i+1]))paragraph.push(lines[i++]);
   out.push(`<p>${paragraph.map(x=>inline(x,source)).join('<br>')}</p>`);
