@@ -1,7 +1,7 @@
 import {workFollowup,elapsed} from './work-followup.mjs';
 import {sameOrigin} from './remote-access.mjs';
 import {DecisionStore,decisionSkipWarning} from './decisions.mjs';
-import {workGapWarning} from './decision-reader.mjs';
+import {stepGapWarnings,workGapWarning} from './decision-reader.mjs';
 import {readLedgerState} from './ledger-domains.mjs';
 import {corruptLedger,readLinkedLedgerRows} from './operations-flow-ledger.mjs';
 import {classifyLedgerEntry} from './ledger.mjs';
@@ -268,7 +268,7 @@ function followupFor(home,work,executions,context,now=stamp()){
  const transfers=context.transfers??[];
  const followup=workFollowup(work,executions.map(c=>({...c,resolutionOwnerAt:resolutionOwnerAt(home,c,transfers)})),
   {automatic,decisions,error,transfers,decisionGap:workGapWarning(context.decisionGaps??[],work),
-   stepGap:key=>workGapWarning(context.decisionGaps,work,key)});
+   stepGap:stepGapWarnings(context.decisionGaps??[],work)});
  const identity=context.identity||taskIdentity(context.cards||[]),keys=new Set(work.executions.map(x=>x.key));
  // 목록(operationsFlowSummaries)은 문맥에서 한 번 센 표를 더한다. 표가 없는 문맥(상세·시험)은 예전처럼 직접 거른다.
  const linkedWatchCalls=context.watchCallsByKey?[...keys].reduce((n,key)=>n+(context.watchCallsByKey.get(key)??0),0)

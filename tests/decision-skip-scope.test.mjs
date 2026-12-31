@@ -8,11 +8,12 @@ import os from 'node:os';
 import path from 'node:path';
 import {describeResult, sleepRoles, sleepDeps} from '../src/commands/sleep.mjs';
 import {loadWallSnapshot} from '../src/commands/tree-wall.mjs';
-import {readDecisionList} from '../src/decision-reader.mjs';
+import {readDecisionList, stepGapWarnings, workGapWarning} from '../src/decision-reader.mjs';
 import {DecisionStore} from '../src/decisions.mjs';
 import {defaultDeps, formatReport, runIdleRoles} from '../src/idle-roles.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {operationsFlowDetail, operationsFlowIndex, operationsFlowSummaries} from '../src/operations-flow.mjs';
+import {workFollowup} from '../src/work-followup.mjs';
 import {startDigest} from '../src/secretary-resume.mjs';
 import {appendStream, createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {workCommand} from '../src/work-command.mjs';
@@ -249,4 +250,20 @@ test('726 대시보드: 결정이 바뀌지 않았으면 못 읽은 결정의 �
   assert.deepEqual(read().map(gap => [...gap.roles]), [['작업A'], ['검수B']]);
   assert.equal(first.length, 1);
   assert.equal('gaps' in readDecisionList(w.home, {dashboard: true}), false, '묻지 않은 호출에는 싣지 않는다');
+});
+
+test('726 병렬 업무: 못 읽은 결정이 걸린 실행을 고를 때 주소를 읽는 횟수는 실행 수에 비례한다', () => {
+  const reads = count => {
+    let n = 0;
+    const executions = Array.from({length: count}, (_, i) => ({status: 'assigned', role: `w${i}`, get key() { n++; return `demo/e${i}`; }}));
+    const work = {key: 'demo/work', owner: '감독', status: 'open', executions, history: []};
+    const gap = card => ({lines: [2], skipped: [{index: 1, reason: '모르는 칸 꼴'}], roles: null, links: {works: new Set(), cards: new Set([card])}});
+    const gaps = [gap(`demo/e${count - 1}`), gap('demo/elsewhere')];
+    const followup = workFollowup(work, executions, {decisionGap: workGapWarning(gaps, work), stepGap: stepGapWarnings(gaps, work)});
+    assert.equal(followup.state, 'parallel');
+    assert.deepEqual(followup.executions.map(step => step.state), [...Array(count - 1).fill('unspecified'), 'unknown']);
+    return n;
+  };
+  const small = reads(4), large = reads(40);
+  assert.ok(large <= small * 10, `실행 4개 ${small}회, 40개 ${large}회`);
 });

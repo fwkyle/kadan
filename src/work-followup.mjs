@@ -49,10 +49,11 @@ export function workFollowup(work,executions,{automatic=null,decisions=[],error=
  const auto=automatic&&JSON.stringify(automatic.links)===JSON.stringify(work.executions)&&executions.find(c=>c.key===automatic.current?.key);
  const autoState=automatic?.status==='notifying'?automatic.terminal:automatic?.status;
  const reasons={pass:['confirm','감독 최종 확인 대기','검수 합격 근거와 전체 완료 조건을 확인하세요.'],boundary:['boundary','다음 블록 판단 대기','3라운드가 끝났습니다. 교대·계속·보류를 판단하세요.'],limit:['limit','사용자 결정 요청 필요','전체 라운드 상한에 도달했습니다. 기존 결정 요청 경로로 판단을 요청하세요.'],exception:['exception','예외 확인 필요','자동 전달의 실패·불명확 근거를 확인하세요.']};
- const pending=steps.filter((s,i)=>!closed(executions[i])&&!['ok','failed'].includes(executions[i].reportState));
+ const isPending=(_,i)=>!closed(executions[i])&&!['ok','failed'].includes(executions[i].reportState);
+ const pending=steps.filter(isPending);
  let next;
  if(pending.length){
-  next=pending.length===1?pending[0]:item('parallel','여러 실행의 후속 처리',[...new Set(pending.map(s=>s.owner).filter(Boolean))].join(' · '),pending.map(s=>`${shown[steps.indexOf(s)].label}: ${s.key}`).join(' / '));
+  next=pending.length===1?pending[0]:item('parallel','여러 실행의 후속 처리',[...new Set(pending.map(s=>s.owner).filter(Boolean))].join(' · '),shown.filter(isPending).map(s=>`${s.label}: ${s.key}`).join(' / '));
  }else{
   const round=Math.max(0,...executions.filter(c=>!closed(c)).map(c=>Number(c.round)||0));
   const latest=steps.filter((s,i)=>!closed(executions[i])&&Number(executions[i].round)===round);

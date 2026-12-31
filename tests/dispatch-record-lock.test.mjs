@@ -155,12 +155,20 @@ test('429: 배정 기록에 --dispatch를 함께 요청했는지가 남고, 그 
   assert.equal('dispatchRequested' in cards.get(key), false);
 });
 
-// 잠금이 풀리기를 기다리는 동안 카드가 바뀌면 화면에 넣기 직전에 발령 조건을 다시 본다. 화면은 가짜 바닥, 잠금은 실제 SQLite다.
-for (const [name, change, refused] of [
+// 잠금이 풀리기를 기다리는 동안 카드나 원장이 바뀌면 화면에 넣기 직전에 발령 조건을 다시 본다. 화면은 가짜 바닥, 잠금은 실제 SQLite다.
+// change는 카드에 쓸 값, entry는 카드를 건드리지 않고 원장에만 붙는 사건이다.
+const KEY_WAIT = 'repo-a/exec-wait', transferred = extra => ({kind: 'handover', phase: 'transferred', to: 'next-worker', by: '감독', ...extra});
+for (const [name, change, refused, entry] of [
   ['취소', {status: 'cancelled'}, /중앙 카드 발령 불가.*cancelled/],
   ['보류', {status: 'hold'}, /중앙 카드 발령 불가.*hold/],
   ['담당 변경', {role: 'other-worker'}, /중앙 카드 발령 불가.*other-worker/],
   ['메모만 추가', {}, null],
+  ['원장에 완료 확정만', null, /이미 완료 확정된 실행/, {kind: 'done', role: ROLE, taskId: 'exec-wait', result: 'ok', by: '감독'}],
+  ['원장에 인계 확정만', null, /중앙 카드 발령 불가.*next-worker/, transferred({from: ROLE, taskIds: [KEY_WAIT]})],
+  ['다른 역할의 완료', null, null, {kind: 'done', role: 'other-worker', taskId: 'exec-other', result: 'ok', by: '감독'}],
+  ['다른 실행의 인계', null, null, transferred({from: ROLE, taskIds: ['repo-a/exec-other']})],
+  ['끝나지 않은 인계', null, null, {...transferred({from: ROLE, taskIds: [KEY_WAIT]}), phase: 'requested'}],
+  ['상관없는 사건', null, null, {kind: 'watch-cycle', by: '감시기'}],
 ]) {
   test(`429: 보내기 전 잠금을 기다리는 사이 카드가 바뀌면(${name}) ${refused ? '화면에 넣지 않는다' : '그대로 한 번 보낸다'}`, t => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-dispatch-wait-')), before = process.env.KADAN_BUSY_TIMEOUT_MS;
@@ -183,13 +191,15 @@ for (const [name, change, refused] of [
       env: {KADAN_ROLE: '감독', KADAN_HOME: home}, recordRetries: BRIEF_RECORD_RETRIES, recordRetrySleep: () => {
         if (!holder) return;
         release();
-        cards.update(key, change, {revision: 2, by: '감독', note: '기다리는 사이 변경', manual: true});
+        if (change) cards.update(key, change, {revision: 2, by: '감독', note: '기다리는 사이 변경', manual: true});
+        else appendLedger(entry, home);
       }});
     try {
       if (refused) assert.throws(send, error => error.delivery === 'not-sent' && refused.test(error.message));
       else send();
     } finally { release(); }
-    assert.equal(cards.get(key).revision, 3, '기다리는 사이에 실제로 바뀌었다');
+    assert.equal(cards.get(key).revision, change ? 3 : 2);
+    if (entry) assert.ok(readLedger(home).some(e => e.kind === entry.kind), '기다리는 사이에 실제로 붙었다');
     assert.equal(screens.length, refused ? 0 : 1);
     assert.equal(readLedger(home).filter(e => e.kind === 'send').length, refused ? 0 : 1);
   });

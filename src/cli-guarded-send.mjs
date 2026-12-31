@@ -2,7 +2,7 @@
 import { hasLegacyCorrupt } from './ledger-domains.mjs';
 import { findDoneMarkers } from "./done-marker.mjs";
 import { taskIdentity } from "./task-identity.mjs";
-import { assertWritable, storageTransaction } from "./storage.mjs";
+import { assertWritable, databaseIdentity, eventsSince, storageTransaction, storageVersion } from "./storage.mjs";
 import { isBusy } from "./source-tail.mjs";
 import {
   composeRoleInstructions,
@@ -94,6 +94,12 @@ export function guardedSend({
   // 이번 시도의 읽기 결과만 공유한다. 전송 직전 생존·답장 수신자 확인은 따로 한다.
   // snapshot(send-snapshot.mjs): 부르는 쪽이 이미 읽은 값. 그 뒤에 붙은 줄을 여기서 확인해, 세대 교체·인계·우편 상태 변경이
   // 끼었으면 전체를 다시 읽는다(#311 F2). 주지 않으면 예전처럼 새로 읽는다.
+  // 잠금을 기다린 뒤 "그 사이 붙은 줄"만 보려고, 원장을 읽기 전의 자리를 적어 둔다(재시도를 켠 발령만).
+  // 식별값을 먼저 읽는다: 그 뒤에 파일이 교체되면 어긋나 전체를 다시 확인한다(storage.mjs prepareOutsideLock과 같은 순서).
+  let readFrom = null;
+  if (recordRetries > 0 && taskId != null) {
+    try { readFrom = {identity: databaseIdentity(home), version: storageVersion(home)}; } catch { /* 모르면 아래에서 다시 확인한다 */ }
+  }
   let entries;
   let readFailed = false;
   snapshot?.refresh();
@@ -144,9 +150,17 @@ export function guardedSend({
           return resendRefusal(reviewLockFacts(home,fresh,readers.readEntries(),store.listAddresses()),fresh,role);
         } catch (error) { return `발령 카드 확인 불가 (${card.key}): ${error.message}`; }
       };
-      // 카드가 그대로면 그 카드만 읽고 끝난다. 바뀌었을 때만 원장까지 읽어 처음과 같은 검사를 한다.
+      // 처음 읽은 뒤 붙은 줄만 본다. 이 카드의 줄, 완료 확정, 확정된 인계가 있거나 새 줄을 가릴 수 없을 때만 원장을 다시 읽어
+      // 처음과 같은 검사를 한다. 원장이 10배여도 바뀐 것이 없으면 드는 일은 새로 붙은 줄 수만큼이다.
+      const stream = `cards/${card.key}/events.jsonl`;
+      const matters = row => {
+        if (row.stream === stream) return true;
+        const event = JSON.parse(row.payload);
+        return event?.kind === 'done' || event?.kind === 'handover' && event.phase === 'transferred';
+      };
       recheckDispatch = () => {
-        if (store.get(card.key,{body:false}).revision === card.revision) return;
+        const added = readFrom && eventsSince(home,readFrom);
+        if (added && !added.rows.some(matters)) return;
         store.checkSend(card.key,role,store.listAddresses(),readers.readEntries());
       };
       if (taskId!==card.id&&taskId!==card.key) throw new Error('발령 대상과 실행 연결이 다릅니다');
@@ -326,7 +340,7 @@ export function guardedSend({
       error.delivery = 'not-sent';
       throw error;
     }
-    // 기다리는 사이 취소·보류·재배정된 카드는 보내지 않는다.
+    // 기다리는 사이 취소·보류·재배정·완료·인계된 실행은 보내지 않는다.
     try { recheckDispatch(); }
     catch (error) { error.delivery = 'not-sent'; throw error; }
   }

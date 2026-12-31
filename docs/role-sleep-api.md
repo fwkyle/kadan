@@ -145,7 +145,6 @@ curl 'http://127.0.0.1:8790/api/dashboard/sleeping'
 | `no-conversation` | `reason`: `not-recorded`(잠재움 기록에 대화 번호 없음) · `start-missing`(시작 기록을 찾지 못함) | 다시 열 대화를 정하지 못한다 |
 | `conversation-file-missing` | `reason: "file-missing"` | 대화 저장 파일이 없다 |
 | `cwd-missing` | `cwd` | 작업 폴더가 없다 |
-| `decision-unreadable` | 재 | false | `lines`(결정 기록에서 읽지 못한 줄 번호, 1부터) | 읽지 못한 결정이 이 역할이 물어 둔 것이거나, 누구 것인지 알 수 없음. 다른 역할의 것으로 읽히면 걸리지 않는다. `--force`로 넘길 수 없으니 결정 기록을 확인한 뒤 다시 부른다 |
 | `unknown` | `check`: `runner`·`cwd`·`stored`, `error` | 그 확인이 오류로 끝났다(`wakeable: null`) |
 
 - 여럿이 걸리면 **확정이 먼저**다: 이어 열기·모델 → 대화 → 작업 폴더. 확정이 하나라도 있으면 `false`다.
@@ -422,6 +421,7 @@ U+FFFF를 넘는 글자(이모지 등)가 전각 글자(`Ａ` U+FF21)보다 앞�
 | `no-conversation` | 재·깨·목 | false | 재(살아 있는 역할): `reason`에 대화 번호를 못 찾은 이유 — `no-start`·`not-ai-runner`·`unsupported`·`non-tmux`·`pane-changed`·`lookup-failed`·`timeout`·`no-executor`·`undetermined`·`error`, 그리고 `file-missing`(번호는 찾았는데 저장 파일이 없음). `timeout`·`lookup-failed`면 `retryable: true`. 재(세션 없는 역할): `no-stop`·`handover-ended`·`not-recorded`·`other-generation`, 또는 앞 `stop`에 적힌 못 찾은 이유(`session-gone` 등 위 낱말). 깨: `stop-missing` + `missing`(끌 때의 낱말) · `legacy` · `start-missing` · `generation-mismatch`. 목: `not-recorded`·`start-missing` | 다시 열 대화 번호를 정하지 못함 |
 | `conversation-file-missing` | 깨·목 | — | `reason: "file-missing"` | 대화 저장 파일이 없음(확정). 재우기의 짝은 `no-conversation` + `file-missing` |
 | `cwd-missing` | 재·깨·목 | false | `cwd`. 깨: `reason: "inside-home"`(작업 폴더가 카단 홈 안) | 작업 폴더가 없음 |
+| `decision-unreadable` | 재 | false | `lines`(결정 기록에서 읽지 못한 줄 번호, 1부터) | 읽지 못한 결정이 이 역할이 물어 둔 것이거나, 누구 것인지 알 수 없음. 다른 역할의 것으로 읽히면 걸리지 않는다. `--force`로 넘길 수 없으니 결정 기록을 확인한 뒤 다시 부른다 |
 | `wake-check-failed` | 재·깨 | **true** | `check`: `runner`(설정·모델 목록 확인 오류) · `cwd`(재우기만) · `stored`(대화 파일 확인 오류), `error` | 깨울 수 있는지 확인하다 오류 — "확인 필요". 목록의 짝은 `unknown` |
 | `unknown` | 목 | — | `check`: `runner`·`cwd`·`stored`, `error` | 목록에서 `wakeable: null`일 때의 코드 |
 | `window-refused` | 깨 | — | `reason: "window-setting"`(기계 창 설정 오류 — 적은 이름마다 같은 항목) | 창 규칙 거절(로티에 연결되지 않음, 프로필 역할의 `--hidden` 등). 세션을 만들기 전이다 |

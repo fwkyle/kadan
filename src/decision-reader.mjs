@@ -88,15 +88,19 @@ export function decisionGapFor(gaps,role){
 }
 export const decisionGapText=({lines,unknown})=>`결정 기록 ${lines.join('·')}번째 줄을 읽지 못함${unknown?' — 어느 역할의 결정인지 모름':''}`;
 // 업무에 걸렸을 수 있는 못 읽은 줄의 안내 한 줄(decisionSkipWarning과 같은 문구). 없으면 null.
-// card를 주면 그 실행에 걸렸을 수 있는 줄만 본다: 같은 업무의 다른 실행 카드에만 걸린 결정은 뺀다.
-export function workGapWarning(gaps,work,card=null){
- const names=({links},key)=>links.cards.has(key);
- return decisionSkipWarning(gaps.filter(gap=>{
-  if(!gap.links)return true;
-  const own=work.executions.some(c=>names(gap,c.key));
-  if(!own&&!gap.links.works.has(work.key))return false;
-  return card===null||!own||names(gap,card);
- }).flatMap(gap=>gap.skipped));
+export const workGapWarning=(gaps,work)=>gapWarning(gapsOfWork(gaps,work));
+// 위 안내를 실행 하나로 좁히는 함수를 준다: 같은 업무의 다른 실행 카드에만 걸린 결정은 뺀다. 업무의 실행 목록은 여기서 한 번만 훑는다.
+export function stepGapWarnings(gaps,work){
+ const mine=gapsOfWork(gaps,work);
+ return key=>gapWarning(mine.filter(({gap,own})=>!own||gap.links.cards.has(key)));
+}
+const gapWarning=list=>decisionSkipWarning(list.flatMap(({gap})=>gap.skipped));
+// 업무에 걸렸을 수 있는 못 읽은 결정 [{gap, own}]. own은 이 업무의 실행 카드를 가리킨다는 뜻이다.
+function gapsOfWork(gaps,work){
+ if(!gaps.length)return [];
+ const keys=new Set(work.executions.map(c=>c.key));
+ return gaps.map(gap=>({gap,own:gap.links!==null&&[...gap.links.cards].some(key=>keys.has(key))}))
+  .filter(({gap,own})=>own||!gap.links||gap.links.works.has(work.key));
 }
 // 대시보드 읽기 전용 목록({dashboard:true}). 결정 기록이 바뀌지 않았으면 DB를 다시 읽지 않고 직전 결과(같은 배열, 얼려 있음)를 돌려준다.
 const dashboardLists=new WeakMap(),dashboardGaps=new WeakMap();
