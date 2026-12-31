@@ -625,12 +625,79 @@ test('복원 오류: 표시를 못 쓰면 경고하고 계속 알리며, 못 지
   assert.equal(f.calls.notices.length, 2);
 });
 
-test('복원 오류: 원장·알림이 모두 실패해도 예외 없이 기반 결과를 돌려준다', () => {
-  const f = fixture(), warnings = [];
-  f.ops.record = f.ops.notify = () => { throw new Error('locked'); };
-  missingCycle(f, NOW, {read: locked, warn: line => warnings.push(line)});
-  assert.equal(presentCycle(f, minuteOf(1), {warn: line => warnings.push(line)}), 'base-ok');
-  assert.equal(warnings.length, 4);
+// 부른 횟수가 fails 이하인 동안만 실패하는 함수로 바꾼다.
+function failFirst(f, name, fails) {
+  const real = f.ops[name];
+  let calls = 0;
+  f.ops[name] = (...args) => { if (++calls <= fails) throw new Error('database is locked'); return real(...args); };
+}
+
+test('복원 오류: 첫 원장 기록이나 첫 알림만 실패하면 다음 주기에 그쪽만 한 번 보완한다', () => {
+  for (const [name, first] of [['record', [0, 1]], ['notify', [1, 0]]]) {
+    const f = fixture(), warnings = [], counts = () => [f.calls.records.length, f.calls.notices.length];
+    failFirst(f, name, 1);
+    const cycle = minute => missingCycle(f, minuteOf(minute), {read: locked, warn: line => warnings.push(line)});
+    cycle(0);
+    assert.deepEqual(counts(), first, name);
+    assert.deepEqual(warnings, [name === 'record' ? '서버 복원 실패 사유 원장 기록 실패' : '서버 복원 실패 사유 알림 전달 실패']);
+    for (const minute of [1, 2, 61, 125]) { cycle(minute); assert.deepEqual(counts(), [1, 1], name); }
+    for (const minute of [126, 127]) presentCycle(f, minuteOf(minute));
+    assert.deepEqual(resultsOf(f), [LEDGER_ERROR, RECOVERED], name);
+    assert.equal(f.calls.notices.length, 2, name);
+  }
+});
+
+test('복원 오류: 원장·알림이 모두 실패하면 표시를 만들지 않고 다음 주기에 다시 남긴다. 남긴 적 없는 오류는 회복도 없다', () => {
+  const f = fixture(), warnings = [], warn = line => warnings.push(line);
+  failFirst(f, 'record', 1); failFirst(f, 'notify', 1);
+  missingCycle(f, NOW, {read: locked, warn});
+  assert.equal(warnings.length, 2);
+  assert.equal(fs.existsSync(markOf(f)), false);
+  missingCycle(f, minuteOf(1), {read: locked, warn});
+  assert.deepEqual(resultsOf(f), [LEDGER_ERROR]);
+  assert.equal(f.calls.notices.length, 1);
+
+  const g = fixture();
+  failFirst(g, 'record', 1); failFirst(g, 'notify', 1);
+  missingCycle(g, NOW, {read: locked, warn});
+  assert.equal(presentCycle(g, minuteOf(1), {warn}), 'base-ok');
+  assert.deepEqual([g.calls.records.length, g.calls.notices.length, warnings.length], [0, 0, 4]);
+});
+
+test('복원 오류: 복원이 꺼져 있으면 서버가 돌아와도 회복을 미루고 세션 목록만 저장한다', () => {
+  const f = fixture(), off = path.join(f.home, 'server-restore.off');
+  missingCycle(f, NOW, {read: locked});
+  fs.writeFileSync(off, '');
+  for (const minute of [1, 2]) {
+    presentCycle(f, minuteOf(minute));
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.home, 'server-sessions.json'))).observedAt,
+      new Date(minuteOf(minute)).toISOString());
+  }
+  assert.deepEqual(resultsOf(f), [LEDGER_ERROR]);
+  assert.equal(f.calls.notices.length, 1);
+  assert.ok(fs.existsSync(markOf(f)));
+  fs.renameSync(off, `${off}.done`);
+  for (const minute of [3, 4]) presentCycle(f, minuteOf(minute));
+  assert.deepEqual(resultsOf(f), [LEDGER_ERROR, RECOVERED]);
+  assert.equal(f.calls.notices.length, 2);
+});
+
+test('복원 오류: 남아 있던 임시 파일의 권한이 넓어도 표시 파일은 0600이다', () => {
+  const f = fixture(), tmp = `${markOf(f)}.tmp`;
+  fs.writeFileSync(tmp, '');
+  fs.chmodSync(tmp, 0o644);
+  missingCycle(f, NOW, {read: locked});
+  assert.equal(fs.statSync(markOf(f)).mode & 0o777, 0o600);
+});
+
+test('복원 오류: 표시 파일 내용이 깨졌으면 숨기지 않고 다시 남긴 뒤 이어서 한 번으로 묶는다', () => {
+  for (const broken of ['{', 'null', '[]', '"글자"', '{"복원 원장 조회 실패":null}']) {
+    const f = fixture();
+    fs.writeFileSync(markOf(f), broken);
+    for (const minute of [0, 1]) missingCycle(f, minuteOf(minute), {read: locked});
+    assert.deepEqual(resultsOf(f), [LEDGER_ERROR], broken);
+    assert.equal(f.calls.notices.length, 1, broken);
+  }
 });
 
 test('손실이 이어지는 같은 관찰은 원장을 읽기 전에 건너뛴다', () => {

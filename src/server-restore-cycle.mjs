@@ -73,17 +73,25 @@ function reportSaveRecovery({home, now}, ops, warn) {
     '서버 세션 목록이 다시 저장됩니다', `${SAVE_KEY}-recovered`);
 }
 
-function tell(ops, warn, now, fields, message, key, subject = '서버 세션 목록 저장 상태') {
-  try {
-    ops.record({kind: 'revive', reason: 'server-restore-error', by: 'autostart', t: new Date(now).toISOString(), ...fields});
-  } catch { warn(`${subject} 원장 기록 실패`); }
-  try { ops.notify(message, {ring: true, key}); }
-  catch { warn(`${subject} 알림 전달 실패`); }
+// 이미 해낸 쪽(recorded·notified)은 건너뛰고, 이번까지 해낸 쪽을 돌려준다.
+function tell(ops, warn, now, fields, message, key, subject = '서버 세션 목록 저장 상태', {recorded = false, notified = false} = {}) {
+  if (!recorded) {
+    try {
+      ops.record({kind: 'revive', reason: 'server-restore-error', by: 'autostart', t: new Date(now).toISOString(), ...fields});
+      recorded = true;
+    } catch { warn(`${subject} 원장 기록 실패`); }
+  }
+  if (!notified) {
+    try { ops.notify(message, {ring: true, key}); notified = true; }
+    catch { warn(`${subject} 알림 전달 실패`); }
+  }
+  return {recorded, notified};
 }
 
-// 복원 오류도 이어지는 동안 사유마다 처음 한 번, 풀린 때 한 번만 남긴다(KDN-TODO-1177). 표시 파일에는 이미 알린 사유를 한 줄씩 적는다.
+// 복원 오류도 이어지는 동안 사유마다 처음 한 번, 풀린 때 한 번만 남긴다(KDN-TODO-1177). 표시 파일에는 사유마다
+// 원장 기록과 알림을 해냈는지 {recorded, notified}로 적어, 실패한 쪽만 다음 주기에 보완한다.
 // 여러 사유를 함께 적어 두어 두 사유가 번갈아 나도 주기마다 쌓이지 않는다. 표시는 기록·알림만 줄이고 복원 시도에는 쓰지 않는다.
-// 10배 데이터: 표시 처리는 정상 주기에 없는 파일 지우기 한 번, 오류 주기에 사유 몇 줄 읽기라 원장 크기와 무관하다.
+// 10배 데이터: 표시 처리는 정상 주기에 파일이 있는지 보기 한 번, 오류 주기에 사유 몇 개 읽기라 원장 크기와 무관하다.
 // (서버가 없는 주기의 복원 준비가 원장을 읽는 것은 전과 같다.)
 const restoreFailedFile = home => path.join(home, 'server-restore-failed');
 const RESTORE_KEY = 'server-restore-error';
@@ -91,22 +99,30 @@ const RESTORE_KEY = 'server-restore-error';
 function reportRestoreError(error, {home, now}, ops, warn, loss) {
   // 오류 원문에는 명령·비밀값이 섞일 수 있다. 알려진 사유와 시스템 코드만 통지한다.
   const reason = error?.restoreReason ?? (error?.code ? `복원 처리 실패 (${error.code})` : '복원 처리 실패');
-  let told = [];
-  try { told = fs.readFileSync(restoreFailedFile(home), 'utf8').split('\n').filter(Boolean); }
+  let told = {};
+  try { told = {...JSON.parse(fs.readFileSync(restoreFailedFile(home), 'utf8'))}; }
   catch { /* 첫 오류이거나 읽지 못함: 이미 알렸는지 모르므로 알린다 */ }
-  if (told.includes(reason)) return;
-  tell(ops, warn, now, {result: 'skipped', detail: reason, ...loss},
+  const before = {recorded: told[reason]?.recorded === true, notified: told[reason]?.notified === true};
+  if (before.recorded && before.notified) return;
+  const after = tell(ops, warn, now, {result: 'skipped', detail: reason, ...loss},
     `감독 자동 복원 건너뜀: ${reason}. 수동 확인 필요\n${describeLostSessions(loss)}`,
-    `${RESTORE_KEY}-${createHash('sha256').update(reason).digest('hex')}`, '서버 복원 실패 사유');
+    `${RESTORE_KEY}-${createHash('sha256').update(reason).digest('hex')}`, '서버 복원 실패 사유', before);
+  // 새로 해낸 것이 없으면 표시를 바꾸지 않는다. 한 번도 남기지 못한 오류는 표시가 없어 회복도 알리지 않는다.
+  if (after.recorded === before.recorded && after.notified === before.notified) return;
   // 표시는 남긴 뒤에 쓴다(위 저장 실패와 같은 이유). 임시 파일 이름을 고정해 쓰기가 계속 실패해도 하나만 남는다.
   const file = restoreFailedFile(home), tmp = `${file}.tmp`;
   try {
-    fs.writeFileSync(tmp, [...told, reason].join('\n') + '\n', {mode: 0o600});
+    fs.mkdirSync(home, {recursive: true, mode: 0o700});
+    fs.writeFileSync(tmp, JSON.stringify({...told, [reason]: after}) + '\n', {mode: 0o600});
+    fs.chmodSync(tmp, 0o600);
     fs.renameSync(tmp, file);
   } catch { warn('감독 자동 복원 오류 표시 저장 실패'); }
 }
 
 function reportRestoreRecovery({home, now}, ops, warn) {
+  if (!fs.existsSync(restoreFailedFile(home))) return;
+  // 복원이 꺼져 있으면 풀렸는지 알 수 없다. 표시를 남겨 두고, 다시 켠 뒤의 정상 주기에 알린다.
+  if (fs.existsSync(path.join(home, 'server-restore.off'))) return;
   try { fs.unlinkSync(restoreFailedFile(home)); }
   catch (error) {
     if (error.code !== 'ENOENT') warn('감독 자동 복원 오류 표시 정리 실패');
