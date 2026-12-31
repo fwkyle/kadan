@@ -345,6 +345,8 @@ test('다시 잇기가 막혀도 역할은 그대로이고, 새로 조회한 복
   // 막힌 뒤 세션이 사라졌으면(재부팅) 다시 조회한 복원 정보로 새 세션 길을 탄다.
   f.panes['kadan-main'] = null;
   assert.throws(() => restoreRecovery(f.flags(context), f.deps), /이미 요청했습니다/);
+  assert.throws(() => inspectRecovery({terminal: 'moved-by-rottie'}, f.deps), /이 탭의 현재 카단 역할을 확인하지 못했습니다/,
+    '원장이 모르는 탭 ID로는 다시 조회할 수 없다');
   assert.equal(restoreRecovery(f.flags(inspectRecovery({terminal: 'cur'}, f.deps)), f.deps).role, 'main');
   assert.equal(f.created.length, 1);
 });

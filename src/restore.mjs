@@ -98,7 +98,9 @@ export function planRestore({ sessions, entries, only = null, show, clients }) {
 // 모델 표시·감시 기준이 재시작처럼 흔들린다. 죽은 옛 탭은 한 번 지워 보고 실패는 알리기만 한다.
 // 옛 탭이 unknown이면 순서가 반대다(openSecretaryTab과 같다): 로티에 옛 탭 제거를 먼저 시키고, 지워졌거나 이미 없을 때만 새 탭을 연다.
 // 로티는 살아 있을 수 있는 탭의 제거를 스스로 거절하므로, 거절은 "아직 살아 있을 수 있다"는 답이다.
-export function runRestore({ items, open, remove, record, print, now = Date.now }) {
+// 새 탭의 멱등 키는 바꾸려는 옛 탭 ID에서 정해진다(openSecretaryTab의 재시도 키와 같다). 탭은 만들어졌는데 응답만 잃었을 때
+// 다시 치면 로티가 그 탭을 돌려준다. 키가 시각마다 다르면 탭이 하나 더 생긴다. 옛 탭이 다르면 키도 다르다.
+export function runRestore({ items, open, remove, record, print }) {
   let failed = 0;
   for (const item of items) {
     if (item.action !== "restore") {
@@ -114,7 +116,8 @@ export function runRestore({ items, open, remove, record, print, now = Date.now 
         continue;
       }
     }
-    const window = open({ ...item, idempotencyKey: `kadan-${item.session}-${item.pid}-restore-${now()}` });
+    const idempotencyKey = `kadan-${item.session}-${item.pid}-after-${String(item.oldTerminalId).slice(0, 36)}`;
+    const window = open({ ...item, idempotencyKey });
     // 방금 지운 옛 탭과 같은 ID가 오면 새로 연 탭이 아니다.
     if (!window?.rottieTerminalId || (removeFirst && window.rottieTerminalId === item.oldTerminalId)) {
       failed += 1;

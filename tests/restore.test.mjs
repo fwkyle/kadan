@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { currentRottieWindow, planRestore, runRestore } from "../src/restore.mjs";
 import { planSecretaryTab } from "../src/secretary-tab.mjs";
-import { buildRottieCreateArgv, openWindow, showRottieWindow } from "../src/floor-tmux.mjs";
+import { buildRottieCreateArgv, openWindow, removeRottieWindow, showRottieWindow } from "../src/floor-tmux.mjs";
 
 const start = (session, extra = {}) => ({ kind: "start", session, role: session.slice(6), cwd: "/w", ...extra });
 
@@ -106,7 +106,7 @@ test("복구 실행: 새 멱등 키로 탭을 열고 window 기록을 남기며 
   });
   assert.equal(failed, 0);
   // 데몬을 다시 켜도 로티는 멱등 키를 기억한다 — 옛 키(kadan-<세션>-<PID>)면 죽은 탭을 돌려준다.
-  assert.deepEqual(opened.map((item) => item.idempotencyKey), ["kadan-kadan-a-10-restore-42", "kadan-kadan-b-11-restore-42"]);
+  assert.deepEqual(opened.map((item) => item.idempotencyKey), ["kadan-kadan-a-10-after-t1", "kadan-kadan-b-11-after-t2"]);
   assert.notEqual(opened[0].idempotencyKey, "kadan-kadan-a-10");
   assert.deepEqual(removed, ["t1"]);
   assert.deepEqual(records[0], {
@@ -288,5 +288,59 @@ test("복구 실행: unknown 옛 탭을 지운 뒤 새 탭이 안 열리거나 �
     const lost = runUnknown({ opened });
     assert.deepEqual([lost.calls, lost.failed, lost.records], [["remove t1", "open"], 1, []], JSON.stringify(opened));
     assert.match(lost.text, /복구 실패: kadan-a/);
+  }
+});
+
+// 새 탭은 만들어졌는데 응답만 잃은 경우(exec-ffbd2dc6 지적 1). 가짜 로티는 실제 규칙을 따른다(Rottie cli/memory.rs resolve_idempotency):
+// 있는 탭의 키로 다시 만들면 그 탭을 created:false로 돌려주고, 제거한 탭의 키면 충돌이다.
+function restoreWithLostReply(oldState) {
+  const session = "kadan-a", entries = [start(session, { rottieTerminalId: "old", panePid: "10" })];
+  const tabs = new Map(oldState === "없음" ? [] : [["old", oldState]]), byKey = new Map(), keys = [], states = [];
+  let lose = true;
+  const reply = (result) => ({ status: 0, stdout: JSON.stringify({ ok: true, result }) });
+  const refuse = (code) => ({ status: 3, stdout: JSON.stringify({ ok: false, error: { code } }) });
+  const spawnFn = (bin, args) => {
+    const id = args[args.indexOf("--terminal") + 1];
+    if (args[1] === "show") return tabs.has(id) ? reply({ terminal: { state: tabs.get(id) } }) : refuse("ROTTIE_TERMINAL_NOT_FOUND");
+    if (args[1] === "remove") return tabs.delete(id) ? reply({}) : refuse("ROTTIE_TERMINAL_NOT_FOUND");
+    assert.equal(args[1], "create");
+    const key = args[args.indexOf("--idempotency-key") + 1];
+    keys.push(key);
+    const saved = byKey.get(key);
+    if (saved) return tabs.has(saved) ? reply({ terminal: { id: saved, pid: 1 }, created: false }) : refuse("ROTTIE_IDEMPOTENCY_CONFLICT");
+    const made = `new-${byKey.size + 1}`;
+    byKey.set(key, made);
+    tabs.set(made, "running");
+    if (lose) { lose = false; return { status: null, stdout: "" }; }
+    return reply({ terminal: { id: made, pid: 1 }, created: true });
+  };
+  const rottie = { bin: "/fake/rottie", spawnFn };
+  // 시각이 다른 두 번의 kadan restore. 화면 수는 0으로 둔다(NOT_FOUND 길은 화면 수를 보지 않는다).
+  const restore = (time) => {
+    const { items } = planRestore({ sessions: [{ session, pid: "10" }], entries, clients: () => ({ ok: true, count: 0 }),
+      show: (terminalId) => showRottieWindow({ ...rottie, terminalId }) });
+    states.push(items[0].oldState);
+    return runRestore({ items, now: () => time, print: () => {}, record: (entry) => entries.push(entry),
+      remove: (terminalId) => removeRottieWindow({ ...rottie, terminalId }),
+      open: (item) => openWindow(item.session, "darwin", { choice: { kind: "rottie" }, rottieBin: rottie.bin, spawnFn, warn: () => {},
+        waitForClient: () => true, role: item.role, cwd: item.cwd, panePid: item.pid, idempotencyKey: item.idempotencyKey }) }).failed;
+  };
+  return { restore, tabs, byKey, keys, states, windows: () => entries.filter((entry) => entry.kind === "window") };
+}
+
+test("복구 실행: 새 탭 생성 응답만 잃어도 다시 치면 같은 키로 그 탭을 돌려받아 탭 1개·창 기록 1개만 남는다", () => {
+  for (const [oldState, second] of [["unknown", "없음"], ["exited", "exited"], ["없음", "없음"]]) {
+    const run = restoreWithLostReply(oldState);
+    assert.deepEqual([run.restore(1000), run.windows().length], [1, 0], `${oldState}: 응답을 잃으면 기록 없이 실패다`);
+    assert.equal(run.restore(2000), 0, oldState);
+    assert.deepEqual(run.states, [oldState, second], `${oldState}: 두 번째에 본 옛 탭 상태`);
+    assert.deepEqual([...run.tabs.keys()], ["new-1"], `${oldState}: 탭은 하나다`);
+    assert.equal(new Set(run.keys).size, 1, `${oldState}: 같은 옛 탭을 바꾸는 시도는 같은 키다`);
+    assert.deepEqual(run.windows().map((entry) => [entry.rottieTerminalId, entry.restoredFrom]), [["new-1", "old"]]);
+    // 그 새 탭이 다시 끊기면 옛 탭 ID가 바뀐 것이라 키도 달라지고, 새 탭을 따로 연다.
+    run.tabs.set("new-1", "unknown");
+    assert.equal(run.restore(3000), 0, oldState);
+    assert.deepEqual([...run.tabs.keys()], ["new-2"], oldState);
+    assert.equal(new Set(run.keys).size, 2, `${oldState}: 옛 탭이 다르면 키도 다르다`);
   }
 });
