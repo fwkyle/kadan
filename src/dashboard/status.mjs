@@ -33,7 +33,7 @@ import { countWaitingReplies } from "../mailbox-state.mjs";
 import { frontStrip } from "./front.mjs";
 import { idleRolesSummary } from "../idle-roles-setting.mjs";
 import { autopilotStrip, mergeLineInfo, mergeContext } from "./autopilot-view.mjs";
-import { sidebarRepos, repoOfRow, repoOfDecision, answeredMergesToday, alertsOfRepo } from "./repo-view.mjs";
+import { sidebarRepos, repoOfRow, repoOfDecision, answeredMergesToday, alertsOfRepo, unknownRepoDecisions } from "./repo-view.mjs";
 
 // 현황·전략 맵 화면이 읽지 않는 행 칸(gui/src/pages/Status.tsx·StrategyMap.tsx·stopped.ts·strategy-map.ts 기준, 2026-10-14 조사).
 // 업무 목록·상세는 자기 주소(workspace·detail)에서 이 칸을 받는다. ?super= 응답은 pick으로 따로 고르므로 영향이 없다.
@@ -130,6 +130,8 @@ export function assertSuperName(name, hierarchy, profiles) {
 }
 
 export function statusData(snapshot, url, stamp, m) {
+  // 읽지 못해 건너뛴 결정이 있으면 그 사실을 함께 싣는다(없으면 칸도 없다). ?super= 응답도 같다.
+  const base = snapshot.decisionWarning ? { ...stamp, decisionWarning: snapshot.decisionWarning } : stamp;
   const piece = pieceFor(snapshot);
   const recent = recentExecutionEvents(m.cards);
   // 워크 owner는 확정된 역할 인계를 따라 지금 책임 감독으로 센다(옛 감독 이름이면 슈퍼감독별 현황·?super=에서 빠졌다, PR #99 검수 2).
@@ -191,7 +193,7 @@ export function statusData(snapshot, url, stamp, m) {
     const myWorkKeys = new Set(statusWorks.filter((w) => mine(w.owner)).map((w) => String(w.key).replace(/^work:/, "")));
     const myUserTurnWaits = showCycleWaits(snapshot.center?.monitoring?.cycle?.settings?.userTurnWaits).filter((x) => myWorkKeys.has(x.work));
     return {
-      ...stamp,
+      ...base,
       super: superFilter,
       supervisor: item,
       // 감독 AI가 경보마다 읽으므로 작게 준다(PR #99 검수 3: 거른 뒤에도 행 32 × 칸 47로 약 81KB였다).
@@ -239,7 +241,7 @@ export function statusData(snapshot, url, stamp, m) {
     return allWorks;
   });
   return {
-    ...stamp,
+    ...base,
     works: shownWorks.map(slimRow),
     endedWorks: { ...endedWorks, total: endedWorks.done + endedWorks.cancelled, included: allWorks },
     // 첫 화면 '내 앞' 띠: 저장소별 결정·머지 요청·막힘 수와 열린 결정 첫 줄.
@@ -248,6 +250,7 @@ export function statusData(snapshot, url, stamp, m) {
     autopilot: autopilotStrip(snapshot),
     repo,
     sidebar,
+    ...unknownRepoDecisions(openDecisions, repo),
     ...(repo ? { repoView: { mergedToday: answeredMergesToday(snapshot.decisionError ? null : snapshot.decisions ?? [], repo) } } : {}),
     cleanupRequest: staleCleanupRequest(staleCards.filter(inRepo)),
     rows: repoRows.map(slimRow),

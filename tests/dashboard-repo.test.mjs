@@ -125,6 +125,30 @@ test("칸반: 기본은 프로젝트별, ?group=owner는 감독별, ?repo=는 �
   } finally { f.server.close(); }
 });
 
+test("저장소를 알 수 없는 열린 결정: 저장소 탭에는 끼워 넣지 않고 건수만 싣는다(KDN-TODO-125)", () => {
+  const f = twoRepos();
+  try {
+    const plain = ["status?repo=demo", "kanban?repo=demo"].map((path) => get(f, path));
+    for (const data of plain) assert.equal("unknownRepoDecisions" in data, false, "0건이면 칸이 없다");
+    const chat = (question) => f.decisions.request(null, { question, chat: true }, "슈퍼감독");
+    chat("순서를 바꿀까요?");
+    const closed = chat("이미 닫은 질문");
+    chat("교대할까요?");
+    f.decisions.cancel(closed.id, { revision: closed.revision, reason: "답 받음" }, "슈퍼감독");
+    const status = get(f, "status?repo=demo"), kanban = get(f, "kanban?repo=demo");
+    assert.deepEqual([status.unknownRepoDecisions, kanban.unknownRepoDecisions], [2, 2]);
+    assert.deepEqual([status.decisions, status.front.decisions], [plain[0].decisions, plain[0].front.decisions]);
+    assert.deepEqual(kanban.boards, plain[1].boards);
+    for (const path of ["status", "kanban", "status?repo=", "kanban?repo="].concat(
+      ["status", "kanban"].map((name) => `${name}?repo=${encodeURIComponent(UNKNOWN_REPO)}`)))
+      assert.equal("unknownRepoDecisions" in get(f, path), false, path);
+    // 결정 기록을 못 읽으면 0건이 아니라 모름이므로 건수를 싣지 않는다.
+    const broken = { ...f.snapshot(), decisions: [], decisionError: "못 읽음" };
+    for (const name of ["status", "kanban"])
+      assert.equal("unknownRepoDecisions" in dashboardData(broken, new URL(`http://local/api/dashboard/${name}?repo=demo`)), false, name);
+  } finally { f.server.close(); }
+});
+
 test("summary 사이드 탭 재료(PR2 검수 S2): 저장소·결정·머지 수가 status와 같고, 가벼운 읽기 경로도 같다", async () => {
   const { createDashboardSummaryReader } = await import("../src/dashboard-summary-reader.mjs");
   const f = twoRepos();

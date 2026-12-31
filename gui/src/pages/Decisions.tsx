@@ -12,7 +12,7 @@ const storage = (() => { try { return window.localStorage; } catch { return null
 
 export default function Decisions({ url }: { url: URL }) {
   // 기본 응답은 열린 결정과 지난 결정 건수뿐이다. 지난 결정은 펼칠 때 페이지로 받는다(PastDecisions).
-  const resource = useResource<Stamp & {items: Decision[]; answered: number; past: number}>("decisions"), data = resource.data;
+  const resource = useResource<Stamp & {items: Decision[]; answered: number; past: number; warning?: string}>("decisions"), data = resource.data;
   const [previous, setPrevious] = useState(false), [drafts, setDrafts] = useState(new Set<string>());
   const newest = url.searchParams.get("decisionSort") === "newest";
   const open = [...(data?.items || [])].sort((a,b)=>(Date.parse(a.at)-Date.parse(b.at))*(newest?-1:1));
@@ -71,6 +71,7 @@ export default function Decisions({ url }: { url: URL }) {
     <h1>내 결정 필요 {data ? open.length+"건" : "모름"}</h1>
     <p>슈퍼감독이 사용자에게 명시적으로 요청한 결정만 표시합니다.</p>
     <ErrorMessage error={resource.error}/><Freshness collectedAt={data?.collectedAt} {...resource}/>
+    {data?.warning && <p className="decision-skip" role="status">{data.warning}</p>}
     <div className="decision-progress"><span>대기 {open.length}건{foldedCount ? ` · 접어 둔 결정 ${foldedCount}건` : ""} · 답한 결정 {answered}건</span><div className="track"><span style={{width:(answered+open.length ? answered/(answered+open.length)*100 : 0)+"%"}}/></div><button onClick={toggleSort}>정렬: {newest?"최신 순":"오래된 순"}</button></div>
     {!data ? <Loading/> : <>
       {data && linkMode(target, open.map(d=>d.id)) === "lookup" && <LinkedDecision id={target}/>}

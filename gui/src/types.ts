@@ -2,6 +2,11 @@ export type Stamp = {
   collectedAt: string;
   runtime?: { commit?: string; startedAt?: string; dirty?: boolean } | null;
 };
+// 결정 안내 두 가지. 알릴 것이 있을 때만 온다.
+export type DecisionNotices = {
+  decisionWarning?: string; // 읽지 못해 건너뛴 결정이 있다는 서버 문구
+  unknownRepoDecisions?: number; // 저장소 하나를 고른 화면에서, 저장소를 알 수 없는 열린 결정 수
+};
 export type Row = {
   key: string;
   kind: "work" | "execution";
@@ -127,7 +132,7 @@ export type HistoryEntry = {
   turn?: string;
   status?: string;
 };
-export type DetailData = Stamp & {
+export type DetailData = Stamp & Pick<DecisionNotices, "decisionWarning"> & {
   key: string;
   kind: "work" | "execution";
   revision: number;

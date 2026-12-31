@@ -1,6 +1,6 @@
 import { patchLocation } from "../navigation";
 import { useResource } from "../resource";
-import type { Stamp } from "../types";
+import type { DecisionNotices, Stamp } from "../types";
 import { CardLink, ErrorMessage, Freshness, Loading, Pulse, time } from "../ui";
 import { screenText } from "../screen-text";
 
@@ -12,7 +12,7 @@ type KanbanCard = {
 };
 type KanbanLine = { key: string; label: string; count: number; hidden: number; cards: KanbanCard[] };
 type KanbanBoard = { owner: string | null; label: string; super: string | null; isSuper: boolean; lines: KanbanLine[] };
-type KanbanData = Stamp & {
+type KanbanData = Stamp & DecisionNotices & {
   boards: KanbanBoard[]; owners: string[]; owner: string | null; doneLimit: number; group: "owner" | "project";
   decisionError: string | null; workError: string | null;
 };
@@ -97,6 +97,9 @@ export default function Kanban({ url }: { url: URL }) {
         </label>
       </header>
       <ErrorMessage error={resource.error} retry={() => void resource.refresh(true)} />
+      {data?.decisionWarning && <p className="decision-skip" role="status">{data.decisionWarning}</p>}
+      {/* 주소에 `?repo=`가 남지 않게 `/`부터 적는다(Status.tsx와 같다). */}
+      {data?.unknownRepoDecisions && <p className="unknown-repo-decisions"><a href="/#decisions" data-repo-clear>저장소를 알 수 없는 결정 {data.unknownRepoDecisions}건</a></p>}
       {data?.decisionError && <p className="error" role="alert">결정 기록을 읽지 못해 'kyle 확인 필요' 줄은 막힌 카드만 담았습니다: {data.decisionError}</p>}
       {data?.workError && <p className="error" role="alert">업무 기록을 읽지 못해 판을 관계표로만 나눴습니다: {data.workError}</p>}
       {!data ? <Loading /> : data.boards.length

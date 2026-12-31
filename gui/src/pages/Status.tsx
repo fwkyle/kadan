@@ -2,7 +2,7 @@ import { useContext, useEffect, useRef, useState } from "react";
 import { useResource } from "../resource";
 import { LastStatusNotice, useStatus } from "../status-resource";
 import { useMoves } from "../navigation";
-import type { Decision, Row, Stamp } from "../types";
+import type { Decision, DecisionNotices, Row, Stamp } from "../types";
 import { CardLink, DocumentContent, ErrorMessage, Freshness, Health, AppContext, Facts, Loading, time, Roll, Pulse, Spark, useSkin } from "../ui";
 import Radar from "../Radar";
 import StatusFront, { FrontLists, type FrontData } from "./StatusFront";
@@ -81,7 +81,7 @@ function resourceFacts({current, ncpu}: Resources): [string, string][] {
     cpu,
   ];
 }
-type StatusData = Stamp & {
+type StatusData = Stamp & DecisionNotices & {
   rows: Row[]; works: Row[]; repo?: string | null; autopilot?: AutopilotStrip; sidebar?: {repo: string}[]; repoView?: {mergedToday: {id: string; prs: number[]; at: string}[] | null}; endedWorks?: {done: number; cancelled: number; total: number; included: boolean}; front?: FrontData; cleanupRequest: string; executionCount: number;
   waitingQuestions: number | null;
   // 쉬는 역할 정리 후보 수(마지막 실행 기준). 모르면 null 또는 없음.
@@ -204,6 +204,8 @@ export default function Status({url}: {url: URL}) {
     const alerts = d.alerts;
     return <>
       <p className="st-repo-lead">저장소 <strong>{repo}</strong>의 일만 보고 있습니다. 사이드 탭의 '전체'를 누르면 모든 저장소를 모아 봅니다.</p>
+      {/* 주소에 `?repo=`가 남지 않게 `/`부터 적는다. `#decisions`만 적으면 지금 저장소가 그대로 붙는다. */}
+      {d.unknownRepoDecisions && <p className="unknown-repo-decisions"><a href="/#decisions" data-repo-clear>저장소를 알 수 없는 결정 {d.unknownRepoDecisions}건</a></p>}
       <AutopilotBand autopilot={d.autopilot}/>
       <RepoAutopilotHead repo={repo!} res={autopilotRes} on={d.autopilot?.on ?? null}/>
       {d.front?.decisions === null && <p className="st-error" role="alert">결정 기록을 읽지 못해 결정·머지 수를 모릅니다.</p>}
@@ -230,6 +232,7 @@ export default function Status({url}: {url: URL}) {
     <header className="st-lead"><h1>전체 현황</h1><p>내가 답할 요청과 막힌 일을 먼저 확인합니다. 맡긴 일의 자세한 진행 상황은 <a href="/?collection=work#dashboard">워크</a>에서 봅니다.</p><small>수집 {time(data?.collectedAt)}<LastStatusNotice stored={resource.stored}/></small></header>
     <nav className="inline-nav" aria-label="현황 상세"><a href="#strategy-map">전략 맵(담당 상태)</a></nav>
     <ErrorMessage error={resource.error}/><Freshness collectedAt={data?.collectedAt} {...resource} refresh={rereadAll}/>
+    {data?.decisionWarning && <p className="decision-skip" role="status">{data.decisionWarning}</p>}
     {!data ? <Loading/> : repo ? repoBody(data) : <>
       <div className="st-band" role="group" aria-label="지금 내가 볼 것 · 다섯 질문">
         {skin === "space" && <Radar blips={radarBlips({ alerts: data.alerts, rows: data.rows, deadRoles: deadRoles(data) })} />}

@@ -349,6 +349,47 @@ test("F3: PR 주소 경계 — 정확한 github.com 호스트, 번호 뒤 숫자
   }
 });
 
+test("PR 주소: 한글·콜론에 붙여 쓴 주소도 읽고, pull은 소문자만 받는다(KDN-TODO-347)", () => {
+  for (const text of ["PR:https://github.com/o/r/pull/12", "PR:github.com/o/r/pull/12", "확인https://github.com/o/r/pull/12",
+    "확인github.com/o/r/pull/12", "확인:www.github.com/o/r/pull/12", "HTTPS://GITHUB.COM/o/r/pull/12", "PR:HTTPS://WWW.GitHub.com/o/r/pull/12",
+    "참고 https://example.test/a PR:https://github.com/o/r/pull/12"]) {
+    assert.deepEqual(prNumbers({ question: text }), ["12"], text);
+    assert.equal(isMergeRequest(mergeD("x", { question: text })), true, text);
+  }
+  for (const text of ["https://github.com/o/r/PULL/12", "https://github.com/o/r/Pull/12", "PR:https://github.com/o/r/PULL/12",
+    "//github.com/o/r/pull/12", "PR://github.com/o/r/pull/12", "https://evil.com/github.com/o/r/pull/12",
+    "https://evil.com/https://github.com/o/r/pull/12", "notgithub.com/o/r/pull/12", "PR:notgithub.com/o/r/pull/12",
+    "sub.github.com/o/r/pull/12", "확인sub.github.com/o/r/pull/12", "PR:https://github.com/o/r/pull/12abc",
+    // 다른 주소 안의 한글·콜론 뒤는 그 주소의 일부다.
+    "https://evil.com/확인https://github.com/o/r/pull/12", "https://evil.com/a:github.com/o/r/pull/12", "https://user:github.com/o/r/pull/12",
+    "https://evil.com/?next=https://github.com/o/r/pull/12"]) {
+    assert.deepEqual(prNumbers({ question: text }), [], text);
+    assert.equal(isMergeRequest(mergeD("x", { question: text })), false, text);
+  }
+});
+
+test("PR 주소: 업무 키·슬래시 뒤에 붙인 주소와 쉼표로 이은 여러 주소를 읽고, 긴 글도 한 번만 훑는다", () => {
+  const url = (n) => `https://github.com/o/r/pull/${n}`;
+  for (const [text, expected] of [
+    [`repo/w1:${url(12)}`, ["12"]], ["repo/w1:github.com/o/r/pull/12", ["12"]],
+    [`검토/확인${url(12)}`, ["12"]], ["검토/확인github.com/o/r/pull/12", ["12"]],
+    [`PR:${url(12)},PR:${url(13)}`, ["12", "13"]], [`${url(12)},확인${url(13)}`, ["12", "13"]],
+    [`${url(12)},${url(13)}`, ["12", "13"]], [`${url(12)}/files,PR:${url(13)}`, ["12", "13"]],
+    [`https://github.com/o/r/issues/3,PR:${url(13)}`, ["13"]],
+    // PR 주소 자신의 뒷부분에 든 주소는 따로 세지 않는다.
+    [`${url(12)}?next=${url(13)}`, ["12"]], [`${url(12)}#확인${url(13)}`, ["12"]],
+  ]) {
+    assert.deepEqual(prNumbers({ question: text }), expected, text);
+    assert.equal(isMergeRequest(mergeD("x", { question: text })), true, text);
+  }
+  // 앞부분을 되짚으면 12만 자에 3초가 걸렸다. 한 번 훑으면 수 ms라 느린 CI에서도 1초를 넘지 않는다.
+  for (const text of ["가github.com".repeat(10_000), "확인github.com".repeat(10_000)]) {
+    const started = performance.now();
+    assert.deepEqual(prNumbers({ question: text }), []);
+    assert.ok(performance.now() - started < 1000, text.slice(0, 12));
+  }
+});
+
 test("읽기 전용 새 주소 /api/dashboard/kanban: 쓰기 없이 판을 낸다", async (t) => {
   const f = dashboardFixture({ mode: "sqlite" });
   t.after(() => f.server.close());

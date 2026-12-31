@@ -5,7 +5,7 @@ import { effectiveWorkOwner } from "../handover-state.mjs";
 import { superProfiles } from "../super-role.mjs";
 import { buildKanban } from "../dashboard-kanban.mjs";
 import { listFactsOf } from "../card-list-facts.mjs";
-import { repoOfRow, repoOfDecision } from "./repo-view.mjs";
+import { repoOfRow, repoOfDecision, unknownRepoDecisions } from "./repo-view.mjs";
 import { ledgerEntries } from "./shared.mjs";
 
 // 마지막 상태·담당 변경 시각. 카드 목록이 이미 든 사실에서 읽는다(이력을 다시 읽지 않는다). 모르면 null.
@@ -48,5 +48,8 @@ export function kanbanData(snapshot, url, stamp, m) {
     boards: owner && group === "owner" ? kanban.boards.filter((b) => b.label === owner) : kanban.boards,
     workError: m.workError ?? null,
     decisionError: snapshot.decisionError ?? null,
+    // 읽지 못해 건너뛴 결정이 있을 때만 싣는다.
+    ...(snapshot.decisionWarning ? { decisionWarning: snapshot.decisionWarning } : {}),
+    ...unknownRepoDecisions(decisions, repo),
   };
 }

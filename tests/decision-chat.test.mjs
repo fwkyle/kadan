@@ -186,10 +186,10 @@ test('결정 목록을 읽지 못하면 결과는 그대로 두고 확인 방법
   assert.equal(broken.lines.length,1);assert.match(broken.lines[0],/열린 채팅 결정을 확인하지 못했습니다.*kadan decision list --status open/);
 });
 
-test('F3: 안내 문구는 부른 쪽에 맞춘다. 요청자·사람에게는 닫는 명령, 그 밖의 역할에게는 요청자 또는 kyle만 닫을 수 있다고 알린다',()=>{
+test('F3: 안내 문구는 부른 쪽에 맞춘다. 요청자·사람에게는 닫는 명령, 그 밖의 역할에게는 요청자·넘겨받은 슈퍼감독·kyle만 닫을 수 있다고 알린다',()=>{
   const f=fixture();const d=f.store.request(null,{...chatInput,chat:true},SUPER);
   const other=turn(f,'a-감독','b-감독').lines[0];
-  assert.match(other,new RegExp(`요청자\\(${SUPER}\\) 또는 kyle만 닫을 수 있습니다 — kyle 답을 받았으면 ${SUPER}가 닫습니다: kadan decision cancel ${d.id} --revision 1`));
+  assert.match(other,new RegExp(`요청자\\(${SUPER}\\), 인계로 넘겨받은 지금 담당 슈퍼감독, kyle만 닫을 수 있습니다 — kyle 답을 받았으면 요청자나 넘겨받은 담당이 닫습니다: kadan decision cancel ${d.id} --revision 1`));
   const own=turn(f,SUPER,'c-감독',2).lines[0];
   assert.ok(own.includes(`답을 받았으면 kadan decision cancel ${d.id} --revision 1`)&&!own.includes('만 닫을 수'),own);
   const human=turn(f,'사람','d-감독',3).lines[0];
