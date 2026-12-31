@@ -289,8 +289,8 @@ const SETTINGS = {
   version: 1, revision: 6, activePreset: 'main',
   runners: {
     claude: {spawn: 'claude --model {model} --effort {effort}'},
-    codex: {spawn: 'codex --model {model}'},
-    agy: {spawn: 'agy --model {model}'},
+    codex: {spawn: 'codex --model {model}', models: [{model: 'gpt-6-astra'}]},
+    agy: {spawn: 'agy --model {model}', models: [{model: 'google/gemini-4-neon'}]},
   },
   presets: {
     main: {

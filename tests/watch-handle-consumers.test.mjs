@@ -27,7 +27,7 @@ const at = n => new Date(Date.UTC(2026, 0, 1, 0, n)).toISOString();
 const worker = 'fixture-worker', reviewer = 'fixture-검수자', lead = 'fixture-lead';
 const sessionOf = role => 'kadan-' + role;
 const RUNNERS = {claude: {spawn: 'claude --model {model} --effort {effort}'},
-  codex: {spawn: 'codex --model {model} -c model_reasoning_effort="{effort}"'}};
+  codex: {spawn: 'codex --model {model} -c model_reasoning_effort="{effort}"', models: [{model: 'gpt-6-astra', efforts: ['high']}]}};
 const settings = {version: 1, revision: 1, activePreset: 'main', runners: RUNNERS, presets: {main: {
   roles: {worker: {runner: 'claude', model: 'claude-sonnet-5-5', effort: 'high'},
     reviewer: {runner: 'claude', model: 'claude-opus-5-5', effort: 'high'}},

@@ -90,7 +90,7 @@ test('작업자와 검수자 세션 모두 첫 주기에 한도 경보 1건(감�
 const epoch = Date.parse('2026-11-18T00:00:00Z');
 const stamp = m => new Date(epoch + m * 60_000).toISOString();
 const SETTINGS = {version: 1, revision: 4, activePreset: 'main',
-  runners: {claude: {spawn: 'claude --model {model} --effort {effort}'}, codex: {spawn: 'codex --model {model}'}},
+  runners: {claude: {spawn: 'claude --model {model} --effort {effort}'}, codex: {spawn: 'codex --model {model}', models: [{model: 'gpt-6-astra'}]}},
   presets: {main: {roles: {worker: {runner: 'claude', model: 'claude-sonnet-5-5', effort: 'high'}},
     fallback: {worker: [{runner: 'codex', model: 'gpt-6-astra'}]}}}};
 const putSettings = value => {
@@ -261,7 +261,8 @@ test('재사용 start(명령 없음)가 붙은 살아 있는 codex 역할: ocx �
   assert.equal(generationStart([launch, {...reuse, reuseOf: undefined, reused: true}], 'w'), launch);
   assert.equal(codexBasis([launch, reuse], 'w').target, true, '재사용이 붙어도 openai codex');
   assert.equal(codexBasis([reuse], 'w').reason, 'not-codex', '세대 시작이 없으면 모른다');
-  const settings = {version: 1, revision: 3, activePreset: 'main', runners: {codex: {spawn: 'codex --model {model}'}, claude: {spawn: 'claude --model {model}'}},
+  const settings = {version: 1, revision: 3, activePreset: 'main', runners: {codex: {spawn: 'codex --model {model}'},
+    claude: {spawn: 'claude --model {model}', models: [{model: 'claude-opus-5-5'}]}},
     presets: {main: {roles: {worker: {runner: 'codex', model: 'gpt-6.1-sol'}}, fallback: {worker: [{runner: 'claude', model: 'claude-opus-5-5'}]}}}};
   const alert = {kind: '한도', id: 'disconnect:kadan-w:x', role: 'w', session: 'kadan-w', line: CODEX_LINE};
   const ask = (entries, ocx) => limitFallbackLine({alert, entries, settings, ocx});

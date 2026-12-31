@@ -76,7 +76,7 @@ import {
 } from "./watch-choice-dialog.mjs";
 import { AutoContinueResume, isAutoContinueStopLine } from "./watch-auto-continue-resume.mjs";
 import { assessProcesses, collectProcesses, processThresholds } from "./process-watch.mjs";
-import { readSettings } from "./runner-settings.mjs";
+import { codexModelsCachePath, readSettings } from "./runner-settings.mjs";
 import { limitFallbackLine } from "./watch-limit-fallback.mjs";
 import { currentSocket } from "./floor-tmux.mjs";
 import { assertSingleWatch, notifyUser } from "./watch-system.mjs";
@@ -1471,6 +1471,19 @@ export async function runWatch({
         if(limitSettings===undefined){try{limitSettings=readSettings(homeNow());}catch{limitSettings=null;}}
         return limitSettings;
       };
+      // 대체 후보가 codex 모델 목록에 있는지 볼 때 쓰는 목록 파일도 순회당 최대 1번만 읽는다(실패도 한 번, null이면 그 후보를 건너뛴다).
+      // 그 파일을 쓰는 실행기가 설정에 없으면 읽지 않는다. 원장·카드가 10배여도 이 읽기는 그대로다.
+      let limitCodexModels;
+      const limitConfig=()=>{
+        const settings=settingsForLimit();
+        if(limitCodexModels===undefined){
+          limitCodexModels=null;
+          if(Object.values(settings?.runners??{}).some(r=>r?.catalog==='codex-models-cache')){
+            try{limitCodexModels=JSON.parse(fs.readFileSync(codexModelsCachePath(),'utf8'));}catch{}
+          }
+        }
+        return {settings,codexModels:limitCodexModels};
+      };
       for(const a of activeAlerts){
         if(a.kind!=='한도'||a.id.startsWith('supervisor-limit:')||restoredChecked.has(a.id)||pendingAlerts.has(a.id))continue;
         try{
@@ -1526,7 +1539,7 @@ export async function runWatch({
         // 교대 명령 한 줄: 설정은 위 settingsForLimit이 순회당 한 번 읽고, 시작 기록은 이 순회가 이미 읽은 entries를 쓴다.
         // 경보 id에는 넣지 않는다 — 설정만 바뀌어 같은 경보가 다시 울리지 않는다. 읽기·계산 실패는 줄을 빼기만 한다.
         try{
-          a.fallbackLine=limitFallbackLine({alert:a,entries:history,settings:settingsForLimit(),ocx:a.ocx,works,cards})??undefined;
+          a.fallbackLine=limitFallbackLine({alert:a,entries:history,...limitConfig(),ocx:a.ocx,works,cards})??undefined;
         }catch{}
       }
       // 감독·슈퍼감독 한도 경보의 교대 명령 한 줄(`kadan swap`, watch-limit-fallback.mjs). 새 경보와 입력 보호로 보류돼 다시 보내는 경보에만 계산한다 —
@@ -1535,7 +1548,7 @@ export async function runWatch({
       for(const a of supervisorLimitAlerts){
         if(known.has(a.id)&&!pendingAlerts.has(a.id))continue;
         try{
-          a.fallbackLine=limitFallbackLine({alert:a,entries,settings:settingsForLimit(),ocx:null,works,cards})??undefined;
+          a.fallbackLine=limitFallbackLine({alert:a,entries,...limitConfig(),ocx:null,works,cards})??undefined;
         }catch{}
       }
     }

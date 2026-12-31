@@ -314,7 +314,7 @@ test('감시기: 읽지 못한 Retry-After 경보 뒤 같은 세대에 실제 �
  const {ledgerHome}=await import('../src/ledger.mjs');
  const fs=await import('node:fs');
  fs.writeFileSync(settingsPath(ledgerHome()),JSON.stringify({version:1,revision:4,activePreset:'main',
-  runners:{claude:{spawn:'claude --model {model} --effort {effort}'},codex:{spawn:'codex --model {model}'}},
+  runners:{claude:{spawn:'claude --model {model} --effort {effort}'},codex:{spawn:'codex --model {model}',models:[{model:'gpt-6-astra'}]}},
   presets:{main:{roles:{worker:{runner:'claude',model:'claude-sonnet-5-5',effort:'high'}},fallback:{worker:[{runner:'codex',model:'gpt-6-astra'}]}}}}));
  const controller=new AbortController();let minute=0;const role='p-worker',alerts=[],resumes=[];
  const at=m=>new Date(m*60000).toISOString();

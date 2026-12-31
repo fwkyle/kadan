@@ -4,7 +4,7 @@
 
 ## Why
 
-슈퍼감독을 새 세션으로 바꿀 때 사용자가 "지금 바꿔도 되는지, 누가 알아채고 실행하는지, 무엇을 적어 넘기고 무엇을 확인할지"를 한 장에서 판단하게 한다. 옵션과 실패 복구 원문은 [인계 안내](handover.md), 교대 원칙은 [교대 절차](../skills/kadan-super/references/handover.md)에 있다.
+슈퍼감독을 새 세션으로 바꿀 때 사용자가 "지금 바꿔도 되는지, 누가 알아채고 실행하는지, 무엇을 적어 넘기고 무엇을 확인할지"를 한 장에서 판단하게 한다. 옵션과 실패 복구 원문은 [인계 안내](handover.md), 교대 원칙은 [교대 절차](../skills/kadan-super/references/handover.md)에 있다. 사용 한도로 멈춰 대체 후보 모델로 바꾸는 경우는 [감독·슈퍼감독의 한도 교대](../skills/kadan-conductor/references/role-templates/reference/conductor-details.md#감독슈퍼감독의-한도-교대)를 따른다.
 
 ## 언제 교대하나
 

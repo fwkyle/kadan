@@ -20,10 +20,13 @@ import {createWatchStoreReaders} from '../src/watch-store-cache.mjs';
 import {workCommand} from '../src/work-command.mjs';
 import {makeCard, makeHome, makeSettings, workFields, writeSettings} from './helpers/preset-pin-rig.mjs';
 
+// 저장된 설정처럼 실행기마다 모델 목록을 둔다: 목록에 없는 후보는 안내하지 않는다(KDN-TODO-089).
+const listed = (efforts, ...models) => models.map(model => ({model, efforts}));
+const EFFORTS = ['low', 'medium', 'high'];
 const RUNNERS = {
-  codex: {spawn: 'codex --model {model} -c model_reasoning_effort="{effort}"'},
-  claude: {spawn: 'claude --model {model} --effort {effort}'},
-  omo: {spawn: 'omo --model {model}'},
+  codex: {spawn: 'codex --model {model} -c model_reasoning_effort="{effort}"', models: listed(EFFORTS, 'gpt-6.1-sol', 'gpt-6-astra')},
+  claude: {spawn: 'claude --model {model} --effort {effort}', models: listed(EFFORTS, 'claude-opus-5-5', 'claude-sonnet-5-5')},
+  omo: {spawn: 'omo --model {model}', models: listed([], 'command-code/deepseek-v4.1-flash')},
 };
 const item = (runner, model, effort = 'high') => ({runner, model, effort});
 const GPT = item('codex', 'gpt-6.1-sol');
@@ -565,4 +568,94 @@ test('KDN-TODO-497 실제 저장소·감시 판독기의 값으로도 맡은 업
   assert.match(line('w'), /--preset C --fallback 1 /); assert.doesNotMatch(line('w2'), /--preset/);
   appendLedger({kind: 'handover', phase: 'transferred', from: 'w', to: 'w2', taskIds: ['pin/c1'], by: 'boss'}, home);
   assert.match(line('w2'), /--preset C --fallback 1 /); assert.doesNotMatch(line('w'), /--preset/);
+});
+
+// ── KDN-TODO-089·094 ──
+const codexList = (...slugs) => ({models: slugs.map(slug => ({slug, supported_reasoning_levels: [{effort: 'high'}]}))});
+const catalogRunners = {...RUNNERS, codex: {spawn: RUNNERS.codex.spawn, catalog: 'codex-models-cache'}};
+test('KDN-TODO-089 작업자·어려운 일·검수자: 실행기 모델 목록에 없는 후보는 건너뛰고 다음 번호, 남은 후보가 없으면 붙이지 않는다', () => {
+  const gone = item('claude', 'claude-gone-1');
+  const at = (extra, list, more = {}) => limitFallbackLine({alert: alertOf('w'), ocx: STILL, entries: [start('w', GPT, extra)],
+    settings: {...settings({roles: {'worker-hard': GPT}, fallback: {worker: list, 'worker-hard': list, reviewer: list}}), ...more.settings},
+    ...(more.args ?? {})}) ?? '(없음)';
+  const family = {role: 'x', model: 'gpt-6.1-sol', family: 'gpt'};
+  for (const [name, extra] of [['작업자', {roleProfile: 'worker'}], ['어려운 일', {roleProfile: 'worker', difficulty: 'hard'}],
+    ['검수자', {roleProfile: 'reviewer'}], ['검수 대상 있는 검수자', {roleProfile: 'reviewer', reviewFor: family}]]) {
+    assert.match(at(extra, [gone, SONNET]), /^대체 후보 2번 있음 .*--fallback 2 /, name);
+    assert.equal(at(extra, [gone]), '(없음)', name);
+    assert.match(at(extra, [OPUS, gone]), /--fallback 1 /, `${name}: 목록에 있는 1번은 그대로`);
+  }
+  // codex는 감시기가 넘긴 모델 목록으로 본다. 목록을 못 읽었거나 모양이 틀리면 kadan start --for·--as처럼 codex 후보를 쓰지 않는다.
+  const codex = codexModels => at({roleProfile: 'worker'}, [GPT2, OPUS], {settings: {runners: catalogRunners}, args: {codexModels}});
+  assert.match(codex(codexList('gpt-6-astra')), /--fallback 1 /);
+  assert.match(codex(codexList('gpt-6.1-sol')), /--fallback 2 /, '목록에 없음');
+  for (const broken of [null, undefined, {}, 'x']) assert.match(codex(broken), /--fallback 2 /, `못 읽음 ${JSON.stringify(broken)}`);
+});
+
+// 다섯 자리 중 작업자·어려운 일·검수자. 감독·슈퍼감독은 watch-supervisor-swap-line.test.mjs에 같은 시험이 있다.
+for (const [title, spawns] of [
+  // 앞의 틀은 목록 밖 모델(old-…)이 되고, 뒤의 틀은 목록에 있지만 설정과 다른 모델이 된다.
+  ['조립한 명령의 모델이 설정과 다른 후보는', ['claude --model old-{model} --effort {effort}', 'claude --model claude-sonnet-5-5 --effort {effort}']],
+  ['틀이 글이 아닌(손편집) 후보는 예외 없이', [42]],
+]) test(`${title} 건너뛰고 정상 2번을 안내한다(작업자·어려운 일·검수자)`, () => {
+  const at = (extra, spawn, list) => limitFallbackLine({alert: alertOf('w'), ocx: STILL, entries: [start('w', GPT, extra)],
+    settings: {...settings({roles: {'worker-hard': GPT}, fallback: {worker: list, 'worker-hard': list, reviewer: list}}),
+      runners: {...RUNNERS, claude: {...RUNNERS.claude, spawn}}}});
+  for (const [name, extra] of [['작업자', {roleProfile: 'worker'}], ['어려운 일', {roleProfile: 'worker', difficulty: 'hard'}],
+    ['검수자', {roleProfile: 'reviewer'}]]) {
+    for (const spawn of spawns) {
+      assert.match(at(extra, spawn, [OPUS, DEEP]) ?? '(없음)', /^대체 후보 2번 있음 .*--fallback 2 /, `${name} ${spawn}`);
+      assert.equal(at(extra, spawn, [OPUS]), null, `${name} ${spawn}: 남은 후보 없음`);
+    }
+    assert.match(at(extra, RUNNERS.claude.spawn, [OPUS, DEEP]), /--fallback 1 /, `${name}: 정상 틀은 1번 그대로`);
+  }
+});
+
+test('KDN-TODO-089 runWatch: codex 모델 목록은 한도 경보가 난 순회에 한 번만 읽고, 경보가 없으면 읽지 않는다', async t => {
+  const cache = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-limit-models-')), 'models_cache.json');
+  const before = process.env.KADAN_CODEX_MODELS_CACHE, readFile = fs.readFileSync;
+  process.env.KADAN_CODEX_MODELS_CACHE = cache;
+  const text = runners => JSON.stringify({...settings({roles: {conductor: OPUS}, fallback: {worker: [GPT2, SONNET], conductor: [GPT2, SONNET]}}), runners});
+  let count = 0;
+  const spy = t.mock.method(fs, 'readFileSync', (target, ...rest) => { if (target === cache) count += 1; return readFile(target, ...rest); });
+  const go = async (list, limitFrom, runners = catalogRunners) => {
+    count = 0;
+    if (list) fs.writeFileSync(cache, JSON.stringify(list)); else fs.writeFileSync(cache, '{깨짐');
+    const r = await watchLimits(t, {limitFrom, settingsAt: m => (m ? null : text(runners))});
+    return {numbers: r.sent.map(s => s.message.match(/대체 후보 (\d)번/u)?.[1]), count};
+  };
+  const all = {'qa-worker': 1, 'qa-worker-2': 1, 'qa-boss': 1};
+  try {
+    assert.deepEqual(await go(codexList('gpt-6-astra'), all), {numbers: ['1', '1', '1'], count: 1}, '경보 3건에 한 번');
+    assert.deepEqual(await go(codexList('gpt-6.1-sol'), all), {numbers: ['2', '2', '2'], count: 1}, '목록에 없음');
+    assert.deepEqual(await go(null, all), {numbers: ['2', '2', '2'], count: 1}, '못 읽어도 다시 읽지 않는다');
+    assert.deepEqual(await go(codexList('gpt-6-astra'), {}), {numbers: [], count: 0}, '경보 없음');
+    assert.deepEqual(await go(codexList('gpt-6-astra'), all, RUNNERS), {numbers: ['1', '1', '1'], count: 0}, '목록 파일을 쓰는 실행기가 없음');
+  } finally {
+    spy.mock.restore();
+    if (before === undefined) delete process.env.KADAN_CODEX_MODELS_CACHE; else process.env.KADAN_CODEX_MODELS_CACHE = before;
+  }
+});
+
+test('KDN-TODO-094 작업자·검수자 고정 프리셋 이름: 안전하면 명령에 넣고, 아니면 명령 없이 이름만, 토큰·개인 경로 꼴은 가린다', () => {
+  const at = (preset, extra = {}) => limitFallbackLine({alert: alertOf('w'), ocx: STILL,
+    entries: [start('w', GPT, {roleProfile: 'worker', presetSource: 'preset', settingsPreset: preset, ...extra})],
+    settings: {...settings(), presets: {main: {roles: {}, fallback: {}}, [preset]: {roles: {}, fallback: {worker: [GPT, OPUS], reviewer: [GPT, OPUS]}}}}});
+  for (const name of ['pinned', 'project/B', '실험-2.1', 'a_b'])
+    assert.ok(at(name).includes(` --profile worker --preset ${name} --fallback 2 `), at(name));
+  // 대괄호는 zsh가 파일 이름 꼴로 풀어 버리므로 인용한다.
+  assert.ok(at('a[1]').includes(" --preset 'a[1]' --fallback 2 "), at('a[1]'));
+  for (const [name, shown] of [['a b', 'a b'], ['x;touch y', 'x;touch y'], ['$(id)`w`', '(id) w'], ['--hidden', '--hidden']]) {
+    for (const roleProfile of ['worker', 'reviewer']) {
+      const line = at(name, {roleProfile});
+      assert.ok(!line.includes('kadan start') && !line.includes('--preset'), line);
+      assert.match(line, /^대체 후보 2번 있음 /, name);
+      assert.ok(line.includes(`고정 프리셋 ${shown}`), line);
+      assert.doesNotMatch(line, /[`$]/, name);
+    }
+  }
+  for (const name of ['sk-' + 'a1b2c3d4e5f6g7h8i9j0k1l2', ['', 'Users', 'someone', 'B'].join('/')]) {
+    const line = at(name);
+    assert.ok(line.startsWith('대체 후보 2번 있음 ') && !line.includes(name) && !line.includes('someone') && !line.includes('kadan start'), line);
+  }
 });
