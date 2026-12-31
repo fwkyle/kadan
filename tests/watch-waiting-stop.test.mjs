@@ -368,7 +368,8 @@ test('481: 강한 알림·사용자 알림으로 가지 않는다(받는 사람�
 });
 
 // 운영과 같은 읽기(SQLite 원장 + 감시 판독기 손잡이 + 카드 저장소). late(순회, append): 그 순회의 확인 직전에 다른 프로세스가 적은 기록.
-async function liveGone(late = () => {}) {
+// back: 이 순회부터 세션이 새 PID로 돌아와 있다.
+async function liveGone(late = () => {}, back = Infinity) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-waiting-gone-live-'));
   createDatabase(home); writeStorageMarker(home, 'sqlite');
   const store = new CardStore(home), made = store.create({repo: 'qa', id: 'gone-task', repoPath: home, body: '# 지시'});
@@ -383,7 +384,11 @@ async function liveGone(late = () => {}) {
   const reader = createWatchMailReader(home, null, {readCards: stores.cards.read, readWorks: stores.works.read, readRoles: () => mailRoles});
   await runWatch({signal: controller.signal, intervalMs: 60_000, stallN: 2, stallAfterMs: 300_000, idleMs: 15 * 60_000,
     parents, routes: new Map(), superRole: TOP, now: () => Date.now() + cycle * 60_000,
-    floor: {list: () => { late(cycle, append); return starts.filter(s => s.role !== WORKER).map(s => ({session: s.session, pid: s.panePid})); },
+    floor: {list: () => {
+      late(cycle, append);
+      return starts.filter(s => s.role !== WORKER || cycle >= back)
+        .map(s => ({session: s.session, pid: s.role === WORKER ? 201 : s.panePid}));
+    },
       read: () => `• 맡긴 결과를 기다립니다. ${'abcdefgh'[cycle]}\n\n${COMPOSER}`, alive: () => true},
     readEntries: reader.readEntries, readMailLetters: reader.letters, projectEntries: reader.project,
     rememberObservedRoles: roles => { mailRoles = roles; }, readCards: stores.cards.read, readWorks: stores.works.read,
@@ -399,6 +404,42 @@ test('481 운영 읽기 경로: 감시 명령의 원장 판독기로도 3순회�
   const handed = {kind: 'handover', phase: 'transferred', handoverId: 'h1', from: WORKER, to: 'qa-next', taskIds: []};
   for (const entry of [stop, handed])
     assert.deepEqual(await liveGone((cycle, append) => { if (cycle === 2) append(entry); }), [], entry.kind);
+});
+
+test('481 운영 읽기 경로: 3순회째 목록을 본 직후 복구되거나 재시작이 끝났으면 알리지 않는다', async () => {
+  const again = {...starts[0], panePid: 201, t: undefined}, stop = {kind: 'stop', role: WORKER, session: SESSION, restart: true};
+  const at = () => new Date().toISOString(), out = {};
+  for (const [name, rows] of [['복구', [again]], ['재시작', [stop, {...again, restartOf: 'x'}]]]) {
+    const late = (cycle, append) => { if (cycle === 2) for (const entry of rows) append({...entry, t: at()}); };
+    out[name] = await liveGone(late, 3);
+  }
+  assert.deepEqual(out, {복구: [], 재시작: []});
+});
+
+test('481: 없던 횟수는 세대마다 따로 센다. 새로 시작한 세대가 또 사라지면 그때부터 3순회다', async () => {
+  // 새 세대는 다시 발령받고 다시 대기를 표시했다(from분부터).
+  const renewed = from => [{...starts[0], t: stamp(from - 0.5)}, {...dispatch(), t: stamp(from - 0.4)}];
+  const card = from => minute => (minute < from ? waiting : {...waiting, activityAt: stamp(from - 0.3), at: stamp(from - 0.3)});
+  const counting = await idleGone({card: card(4), extra: minute => (minute >= 4 ? renewed(4) : [])});
+  assert.deepEqual(goneRows(counting), ['6분 사라짐'], '세는 도중 새 시작');
+  // 인계로 끝난 세대를 기억해 둔 뒤에도 새 세대는 새로 본다.
+  const handed = row(4, {kind: 'handover', phase: 'transferred', handoverId: 'h1', from: WORKER, to: 'qa-next', taskIds: []});
+  const r = await idleGone({card: card(6),
+    extra: minute => (minute >= 6 ? [handed, ...renewed(6)] : minute >= 4 ? [handed] : [])});
+  assert.deepEqual(goneRows(r), ['8분 사라짐'], '인계 뒤 새 시작');
+});
+
+test('481: 살아 있는 세션을 다시 연 시작 기록(명령 없음)이 있던 세대도 사라지면 알린다', async () => {
+  const seed = [{...starts[0], cmd: 'codex'}, ...starts.slice(1), {...starts[0], t: stamp(0.5)}, {...dispatch(), t: stamp(0.6)}];
+  assert.deepEqual(goneRows(await idleGone({seed})), ['4분 사라짐']);
+});
+
+test('481: 인계로 끝난 것을 확인한 세대는 대기 항목이 남아도 원장을 다시 읽지 않는다', async () => {
+  const handed = row(4, {kind: 'handover', phase: 'transferred', handoverId: 'h1', from: WORKER, to: 'qa-next', taskIds: []});
+  const reads = Array(9).fill(0);
+  const r = await idleGone({extra: minute => (minute >= 4 ? [handed] : []),
+    onRead: (minute, entries) => { reads[minute]++; return entries; }});
+  assert.deepEqual([goneRows(r), reads], [[], [2, 1, 1, 1, 2, 1, 1, 1, 1]]);
 });
 
 test('481: 1~2순회만 없었거나 띄엄띄엄 없으면 알리지 않는다', async () => {

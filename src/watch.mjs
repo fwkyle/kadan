@@ -263,10 +263,13 @@ export function assessRoles(
 
     // 시간 상한이 적힌 도구 줄(`Running… (… · timeout T)`)이 보이는 동안은 스피너 시계가 멈춰도 T(최대 60분) + 1분까지 정체를
     // 내지 않는다(감독 정기 확인과 같은 판독). 셈(stallCount·unchangedMs)은 그대로 쌓여 상한이 지나면 바로 정체다.
-    // 시간은 그 도구를 처음 본 뒤부터 센다(감독과 같다). 도구 줄이 사라지거나 T가 달라지면 다시 센다. 오류 낱말이 아래쪽에 있는 화면은 가리지 않는다.
+    // 시간은 그 도구를 처음 본 뒤부터 센다(감독과 같다). 도구 줄이 사라지거나 T나 PID가 달라지면 다시 센다.
+    // 오류 낱말이 아래쪽에 있는 화면은 가리지 않는다.
     const toolSeen = alive && screen != null && !anyStopWordInBottom(screen) ? readToolTimeout(screen) : null;
     const toolNow = unread ? previous.tool ?? null : toolSeen;
-    const seenMs = toolNow != null && previous?.tool?.key === toolNow.key ? previous.tool.seenMs + elapsedMs : 0;
+    const sameTool = toolNow != null && previous?.alive === true && String(current.pid) === String(previous.pid)
+      && previous.tool?.key === toolNow.key;
+    const seenMs = sameTool ? previous.tool.seenMs + elapsedMs : 0;
     const tool = toolNow && { ...toolNow, seenMs };
     const inToolTimeout = tool != null && tool.seenMs < tool.timeoutMs + TOOL_TIMEOUT_GRACE_MS;
 

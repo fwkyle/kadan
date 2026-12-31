@@ -9,7 +9,7 @@
 import { WORKER_PHRASES, phraseOfLine, currentStopPhrases } from "./watch-stop-phrases.mjs";
 import { shortDigest, changeDigest } from "./watch-roles.mjs";
 import { workingClockText, withoutWorkingResumeStops } from "./watch-status-line.mjs";
-import { lastLifecycle } from "./lifecycle-tail.mjs";
+import { lastLifecycle, startPid } from "./lifecycle-tail.mjs";
 import { watchEntries } from "./watch-ledger-handle.mjs";
 
 // 대기 표시 실행의 화면이 일하는 표시 없이 이 시간 동안 그대로면 한 번 알린다(아래 assessWaitingCap). 설정이 아닌 상수다.
@@ -62,8 +62,13 @@ export function assessWaitingStops(waitingSessions, observations) {
 export const WAITING_GONE_CYCLES = 3;
 export const waitingGoneId = (session) => `waiting-stop:${session}:gone`;
 
-// 다시 읽은 원장으로 본 "일부러 끝낸 세션": 마지막 수명 기록이 stop(끄기·재우기·재시작·교대한 선임 종료)이거나,
-// 지금 세대가 시작된 뒤 이 역할의 책임을 넘긴 인계 기록이 있다. 돌려주는 함수를 그 순회의 모든 세션이 같이 쓴다:
+// 세대: 그 세션의 마지막 수명 기록. 관측값의 startedAt과 견주지 않는다 — 살아 있는 세션을 다시 연 start(명령 없음)가 있으면
+// startedAt은 처음 띄운 시각이라 늘 다르고, 그 세대가 정말 사라져도 끝내 알리지 못한다.
+const generationOf = (last) => `${last?.kind}|${last?.t}|${startPid(last)}`;
+
+// 다시 읽은 원장으로 본 "사라진 것이 아닌 세션": 마지막 수명 기록이 stop(끄기·재우기·재시작·교대한 선임 종료)이거나,
+// 이번 순회가 본 기록(seen) 뒤에 새 start가 적혔거나(복구·끝난 재시작), 지금 세대가 시작된 뒤 이 역할의 책임을 넘긴
+// 인계 기록이 있다. 돌려주는 함수를 그 순회의 모든 세션이 같이 쓴다:
 // 인계 기록은 여기서 한 번만 읽어, 세션이 한꺼번에 많이 사라져도 세션마다 다시 읽지 않는다.
 export function endedOnPurpose(entries) {
   const handedAt = new Map();
@@ -71,28 +76,34 @@ export function endedOnPurpose(entries) {
     if (e?.kind !== "handover" || (e.phase !== "transferred" && e.phase !== "complete")) continue;
     handedAt.set(e.from, Math.max(handedAt.get(e.from) ?? 0, Date.parse(e.t) || 0));
   }
-  return ({ session, role }) => {
+  return ({ session, role }, seen) => {
     const last = lastLifecycle(entries, session);
-    return last?.kind === "stop" || handedAt.get(role) >= Date.parse(last?.t);
+    return last?.kind === "stop" || generationOf(last) !== generationOf(seen) || handedAt.get(role) >= Date.parse(last?.t);
   };
 }
 
-// previous: 세션 → {cycles, open}. 감시기 메모리에만 두고, 열린 경보만 재시작 때 원장에서 이어받는다.
-// stopped(session): 이번 순회가 읽은 원장에 끈 기록이 있는가(접힌 상태 조회 한 번). 있으면 셈도 경보도 버린다.
-// confirm(entry): 원장을 다시 읽어 일부러 끝낸 세션이 아님을 확인했으면 true. 셈이 찬 세션에만 부르고, 못 읽었으면 false(다음 순회에 다시).
+// previous: 세션 → {generation, cycles, open, ended}. 감시기 메모리에만 두고, 열린 경보만 재시작 때 원장에서 이어받는다(세대는 모름).
+// 세대가 바뀌면 앞 세대의 셈과 경보를 버리고 처음부터 센다.
+// last(session): 이번 순회가 읽은 원장의 마지막 수명 기록(접힌 상태 조회 한 번). stop이면 셈도 경보도 버린다.
+// confirm(entry, last): 원장을 다시 읽은 결과. 'alert' 알린다 / 'ended' 사라진 것이 아니다(그 세대는 다시 묻지 않는다) /
+// 'retry' 못 읽었다(다음 순회에 다시). 셈이 찬 세션에만 부른다.
 // 세션이 있거나, 대기 표시가 풀렸거나, PID만 다르면 셈하지 않는다. 한 세션에 대기 실행이 여럿이어도 경보는 하나다.
 // 이 데이터가 10배면? 메모리는 사라진 대기 세션 수에 비례한다. 원장이 10배여도 매 순회의 일은 그대로다.
-export function assessWaitingGone(previous, waitingSessions, observations, { stopped, confirm }) {
+export function assessWaitingGone(previous, waitingSessions, observations, { last, confirm }) {
   const states = new Map(), alerts = [], gone = new Map();
   for (const entry of waitingSessions ?? []) {
     if (observations.get(entry.session)?.alive !== false) continue;
     gone.set(entry.session, [...(gone.get(entry.session) ?? []), entry]);
   }
   for (const [session, [entry, ...others]] of gone) {
-    if (stopped(session)) continue;
-    const cycles = (previous.get(session)?.cycles ?? 0) + 1;
-    const open = previous.get(session)?.open === true || (cycles >= WAITING_GONE_CYCLES && confirm(entry));
-    states.set(session, { cycles, open });
+    const seen = last(session), generation = generationOf(seen), kept = previous.get(session);
+    if (seen?.kind === "stop") continue;
+    const before = kept && (kept.generation ?? generation) === generation ? kept : null;
+    const cycles = (before?.cycles ?? 0) + 1;
+    const settled = before?.open === true || before?.ended === true;
+    const answer = settled || cycles < WAITING_GONE_CYCLES ? null : confirm(entry, seen);
+    const open = before?.open === true || answer === "alert", ended = before?.ended === true || answer === "ended";
+    states.set(session, { generation, cycles, open, ended });
     if (!open) continue;
     alerts.push({
       id: waitingGoneId(session), kind: "대기중정지", level: "AMBER", role: entry.role, session,

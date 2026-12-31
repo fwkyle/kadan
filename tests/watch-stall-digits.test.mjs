@@ -117,6 +117,12 @@ test('486: 도구 시간은 처음 본 때부터 센다(시계가 돌거나 글�
   assert.equal(stallsAt(again, 40)[0], 20);
 });
 
+test('486: 같은 상한의 도구라도 PID가 바뀐 뒤에는 0부터 다시 센다(같은 PID에서 글만 바뀌면 이어 센다)', () => {
+  const output = minute => minute < 8 ? TOOL : TOOL.replace('Bash(cd <REPO>;', 'Bash(cd <OTHER>;');
+  const restarted = minute => (minute < 8 ? {} : {pid: 5, expectedPid: 5});
+  assert.deepEqual([stallsAt(output, 40)[0], stallsAt(output, 40, {over: restarted})[0]], [13, 19]);
+});
+
 test('486: 시간 상한이 없거나 못 읽는 도구 줄, 인용한 도구 줄은 지금처럼 5회에 정체다', () => {
   assert.equal(stallsAt(() => TOOL.replace(' · timeout 10m', ''), 12)[0], 5);
   assert.equal(stallsAt(() => TOOL.replace('timeout 10m', 'timeout soon'), 12)[0], 5);

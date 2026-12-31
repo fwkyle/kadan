@@ -184,15 +184,18 @@ function restartUnderway({session, alive, expectedPid, home, readEntries}) {
 
 // 재시작 근거가 없어도 새로 시작한 지 1분 안이고 프로세스가 살아 있으면 죽음이 아니다(`kadan stop` 뒤 `kadan start`, KDN-TODO-244).
 // 순회가 원장이나 세션 목록을 읽은 뒤 새로 시작했거나, 세션은 떴는데 시작 기록이 아직이면 그 순회에는 없거나 PID가 다르게 보인다.
-// 근거는 둘 중 하나다: 이번 세션 목록의 생성 시각, 다시 읽은 원장의 마지막 수명 기록인 start와 지금 살아 있는 PID가 같음.
+// 근거는 다시 읽은 원장의 마지막 수명 기록이다: 1분 안의 start이고 그 PID가 지금 살아 있는 PID와 같다.
+// 이번 세션의 시작 기록이 아직이면(마지막 기록이 이 세션의 생성보다 앞선다) 세션 목록의 생성 시각이 1분 안인 것으로 대신한다.
+// 생성 시각은 초 단위로 버린 값이라 이 세션의 시작 기록보다 늦지 않다. 기록이 이미 있는데 PID가 다르면 가리지 않는다.
 // 목록에 없던 세션은 지금 살아 있는지 바닥에 한 번 더 묻는다. 확인하지 못하면 근거 없음이다(가리지 않는다).
 // 이 데이터가 10배면? 위 restartUnderway와 같다: 새로 사라졌거나 어긋난 세션에만 원장 재읽기 한 번과 PID 조회 한 번까지다.
 const JUST_STARTED_MS = 60_000;
 function justStarted({session, seen, created, now, floor, readEntries}) {
   const recent = at => Math.abs(now - at) < JUST_STARTED_MS;
   try {
-    if (seen.alive === true && recent(created * 1000)) return true;
     const last = lastLifecycle(readEntries(), session);
+    const recorded = last?.kind === "start" && !(Date.parse(last.t) < created * 1000);
+    if (!recorded && seen.alive === true && recent(created * 1000)) return true;
     if (last?.kind !== "start" || !recent(Date.parse(last.t))) return false;
     const pid = seen.alive === true ? seen.pid : floor.pid(session);
     return pid != null && String(pid) === String(startPid(last));
@@ -383,7 +386,7 @@ export async function runWatch({
   const holdWorkingAlerted = new Set();
   // 대기 시간 상한: 대기 실행마다 화면이 그대로인 시간(경보 id → 상태). 메모리에만 둔다(재시작하면 첫 판정에서 대기 표시 시각부터 이어 센다).
   let waitingCapStates = new Map();
-  let waitingGoneStates = new Map();   // 사라진 대기 세션 → {cycles, open}(assessWaitingGone)
+  let waitingGoneStates = new Map();   // 사라진 대기 세션 → {generation, cycles, open, ended}(assessWaitingGone)
   let waitingCapJudged = false; // 켜진 뒤 대기 시간 상한을 한 번이라도 판정했는가(첫 판정만 대기 표시 시각부터 이어 센다)
   const pendingCompletions = new Map();
   // 재시작 첫 순회에 같은 경보를 다시 본내지 않게, 원장의 미해소 경보를 직전 상태로 복원한다.
@@ -1168,14 +1171,17 @@ export async function runWatch({
     // 관찰 실패 주기에는 판정하지 않는다(열린 경보는 아래 observationError 이월이 그대로 둔다).
     const waitingStops=observationError||!scope ? [] : assessWaitingStops(scope.waitingSessions,withoutDrafts(roles.observations));
     // 대기 세션이 사라졌는가. 매 순회에는 이미 읽은 세션 목록과 접힌 수명 상태만 본다. 셈이 찬 세션이 있는 순회에만 원장을 한 번 다시
-    // 읽어(그 순회의 모든 세션이 같이 쓴다) 그 사이 적힌 끄기·인계를 확인한다. 원장이 10배면 그 한 번이 읽는 인계 건수만 10배다.
+    // 읽어(그 순회의 모든 세션이 같이 쓴다) 그 사이 적힌 끄기·인계·새 시작을 확인한다. 원장이 10배면 그 한 번이 읽는 인계 건수만 10배다.
     let ended = null;
     const waitingGone = observationError || !scope
       ? {states: waitingGoneStates, alerts: []}
       : assessWaitingGone(waitingGoneStates, scope.waitingSessions, roles.observations, {
-          stopped: session => lastLifecycle(entries, session)?.kind === 'stop',
-          confirm: entry => {
-            try { return !(ended ??= endedOnPurpose(readEntries()))(entry); } catch { return false; }
+          last: session => lastLifecycle(entries, session),
+          confirm: (entry, seen) => {
+            try {
+              ended ??= endedOnPurpose(readEntries());
+              return ended(entry, seen) ? 'ended' : 'alert';
+            } catch { return 'retry'; }
           },
         });
     waitingGoneStates = waitingGone.states;

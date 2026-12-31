@@ -229,3 +229,23 @@ test('244: 이미 열린 죽음은 새 시작 근거로 닫히지 않고, 시작
     : minute === 3 ? at['세션은 떴고 시작 기록은 아직'] : at.end));
   assert.deepEqual([out.alerts, out.sent.length], [['2분 죽음', '4분 죽음 해소'], 1]);
 });
+
+// 세션 목록의 생성 시각은 초 단위로 버린 값이라 그 세션의 시작 기록보다 늦지 않다.
+const createdAt = minute => Math.floor((T0 + minute * MIN) / 1000);
+
+test('244: 생성 시각이 1분 안이어도, 같은 세션의 PID가 시작 기록과 달라지면 바로 죽음이다', async () => {
+  const same = pid => ({entries: base(), pid, created: createdAt(0), locked: false});
+  opensAt(await watch(minute => same(minute < 0.25 ? '1' : '999'), {step: 0.25, cycles: 2}), 0.25);
+});
+
+test('244: 옛 원장을 읽은 순회에 새 시작 기록과 다른 PID가 보이면, 생성 시각이 1분 안이어도 바로 죽음이다', async () => {
+  const at = fresh(AT - 0.2), swapped = {...at.end, first: alive.entries, pid: '999', created: createdAt(AT - 0.2)};
+  opensAt(await watch(minute => (minute < AT ? alive : swapped)), AT);
+});
+
+test('244: 시작 기록이 아직인 틈은 앞 세대의 기록이 끄기든 시작이든 그대로 봐준다', async () => {
+  // 스스로 죽은 역할을 다시 띄우면 끄기 기록이 없다: 마지막 기록이 앞 세대의 start다.
+  const pending = {entries: base(), pid: '200', created: createdAt(AT - 0.2), locked: false};
+  const end = {...pending, entries: [...base(), startRow(AT - 0.1)]};
+  assert.deepEqual(await watch(minute => (minute < AT ? alive : minute === AT ? pending : end)), quiet);
+});
