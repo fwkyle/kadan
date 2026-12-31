@@ -22,6 +22,7 @@ import {closeReplyWaits} from '../src/work-reply-wait-close.mjs';
 import {rowsAffect} from '../src/ledger-delta.mjs';
 
 const OWNER = 'p-감독', WORKER = 'p-작업자', HEIR = 'p-후임', SUPER = 'p-슈퍼감독', CHIEF = 'p-총괄';
+const SUPER2 = 'p-슈퍼감독-2', SUPER3 = 'p-슈퍼감독-3';
 const FULL = ['ledger.jsonl', 'tasks/events.jsonl', 'mail/events.jsonl', 'system/events.jsonl',
   'decisions/events.jsonl'];
 
@@ -319,6 +320,21 @@ const paths = {
         out => { fine(out); assert.equal(out.value.cancelledProfile, undefined); }],
     },
     skipDamaged: true,
+  },
+  'decision cancel(넘겨받은 후임 슈퍼)': {
+    prepare: f => {
+      const d = f.decisions.request(null, {question: '합칠까요?', chat: true}, SUPER);
+      f.handover(SUPER, SUPER2);
+      return {d};
+    },
+    run: (f, {d}) => f.decisions.cancel(d.id, {revision: 1, reason: '취소'}, SUPER2),
+    ok: out => assert.deepEqual([out.value.status, out.value.cancelledBy], ['cancelled', SUPER2]),
+    related: {
+      '다음 후임에게 다시 넘김': [f => f.handover(SUPER2, SUPER3), isDone(/요청자 또는 사용자만/)],
+      '선임에게 되돌려줌': [f => f.handover(SUPER2, SUPER), isDone(/요청자 또는 사용자만/)],
+      '두 갈래가 됨': [f => f.handover(SUPER, SUPER3), isDone(/요청자 또는 사용자만/)],
+      '사용자 답변': [(f, {d}) => f.decisions.answer(d.id, {revision: 1, text: '네'}, '사람'), isDone(/요청 상태\/버전 변경|요청자 또는/)],
+    },
   },
 };
 

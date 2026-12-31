@@ -1,7 +1,8 @@
 import "./helpers/isolated-home.mjs";
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {readMailLedger} from '../src/ledger.mjs';
+import {appendLedger,readMailLedger} from '../src/ledger.mjs';
+import {createDatabase,writeStorageMarker} from '../src/storage.mjs';
 import {CardStore} from '../src/card-store.mjs';
 test('09-07 실제 decision CLI 답변은 격리된 슈퍼 세션에 한번 통지한다',{skip:spawnSync('tmux',['-V']).status!==0},()=>{
  const home=fs.mkdtempSync(path.join(os.tmpdir(),'kadan-decision-cli-'));new CardStore(home).create({repo:'qa',id:'card-a',repoPath:home,body:'# 시험'});
@@ -26,4 +27,38 @@ test('09-24 decision request CLI는 확인 경로 없는 요청을 원장에 쓰
  assert.notEqual(r.status,0);assert.match(r.stderr+r.stdout,/확인 경로 필요/);
  const list=spawnSync(process.execPath,[cli,'decision','list'],{env:{...env,KADAN_ROLE:'사람'},encoding:'utf8'});
  assert.equal(list.status,0,list.stderr);assert.deepEqual(JSON.parse(list.stdout),[]);
+});
+// KDN-TODO-1160: 세션은 띄우지 않는다. 우편은 받는 이름의 우편함에 보관된다.
+test('1160 실제 CLI: 옛 이름 --reply-to는 stderr 한 줄로 알리고, 답은 후임 우편함으로 간다', t => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-decision-cli-'));
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
+  const env = {...process.env, KADAN_HOME: home, KADAN_SOCKET: path.basename(home), KADAN_WINDOW: 'none', KADAN_FLOOR: 'tmux', KADAN_NOTIFY: 'off'};
+  delete env.TMUX; delete env.TMUX_PANE;
+  const run = (by, ...args) => spawnSync(process.execPath, [cli, 'decision', ...args], {env: {...env, KADAN_ROLE: by}, encoding: 'utf8'});
+  createDatabase(home); writeStorageMarker(home, 'sqlite');
+  for (const role of ['qa-슈퍼감독', 'qa-감독', 'qa-감독2', 'qa-감독3'])
+    appendLedger({kind: 'start', role, session: `kadan-${role}`, panePid: '4242'}, home);
+  const hand = (from, to) => appendLedger({kind: 'handover', phase: 'transferred', from, to, taskIds: [], handoverId: `${from}-${to}`}, home);
+  hand('qa-감독', 'qa-감독2');
+  const asked = run('qa-슈퍼감독', 'request', '--chat', '--question', '정할까요?', '--reply-to', 'qa-감독');
+  assert.equal(asked.status, 0, asked.stderr);
+  const d = JSON.parse(asked.stdout), lines = asked.stderr.split('\n').filter(line => line.includes('qa-감독'));
+  assert.equal(d.replyTo, 'qa-감독2');
+  assert.equal(lines.length, 1, asked.stderr);
+  assert.match(lines[0], /qa-감독은\(는\).*qa-감독2/);
+  const answered = run('사람', 'answer', d.id, '--revision', '1', '--text', '네');
+  assert.equal(answered.status, 0, answered.stderr);
+  assert.deepEqual(JSON.parse(answered.stdout).replyDelivery, {status: 'stored', role: 'qa-감독2'});
+  const letters = readMailLedger(home).filter(e => e.kind === 'send').map(e => e.role);
+  assert.deepEqual(letters, ['qa-슈퍼감독', 'qa-감독2']);
+  t.diagnostic(`request stderr: ${asked.stderr.trim()}`);
+  t.diagnostic(`request stdout replyTo: ${d.replyTo}`);
+  t.diagnostic(`answer replyDelivery: ${JSON.stringify(JSON.parse(answered.stdout).replyDelivery)} / 우편 받는이: ${letters.join(', ')}`);
+  // 하나로 정할 수 없으면 저장하지 않는다.
+  hand('qa-감독', 'qa-감독3');
+  const refused = run('qa-슈퍼감독', 'request', '--chat', '--question', '두 갈래?', '--reply-to', 'qa-감독');
+  assert.notEqual(refused.status, 0); assert.equal(refused.stdout, '');
+  assert.match(refused.stderr, /지금 담당을 하나로 정할 수 없습니다.*두 갈래/);
+  assert.equal(JSON.parse(run('사람', 'list').stdout).length, 1);
+  t.diagnostic(`두 갈래 stderr: ${refused.stderr.trim()}`);
 });

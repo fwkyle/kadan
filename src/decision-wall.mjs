@@ -36,7 +36,7 @@ export const splitQuestion=value=>{
 };
 const time=x=>x?new Date(x).toLocaleString('ko-KR',{timeZone:'Asia/Seoul',hour12:false}):'모름';
 // 채팅 질문(decision request --chat)은 카드가 없다: 꼬리표 '채팅'과 업무, 안 닫힌 채 흐른 시간을 보인다.
-const chatAge=at=>{const m=Math.floor((Date.now()-Date.parse(at))/60000);return !(m>=0)?'':m<1?'방금':m<60?`${m}분 경과`:m<2880?`${Math.floor(m/60)}시간 경과`:`${Math.floor(m/1440)}일 경과`;};
+const chatAge=(at,now)=>{const m=Math.floor((now-Date.parse(at))/60000);return !(m>=0)?'':m<1?'방금':m<60?`${m}분 경과`:m<2880?`${Math.floor(m/60)}시간 경과`:`${Math.floor(m/1440)}일 경과`;};
 const keyLink=d=>d.chat===true?`<span class="dc-chat">채팅</span><span class="dc-key">${d.work?`업무 ${e(d.work)}`:'업무 없음'}</span>`:`<a class="dc-key" href="?card=${encodeURIComponent(d.card)}#detail">${e(d.card)}</a>`;
 export const RUN_STATE_LABELS={failed:'실패 기록',unconfirmed:'완료 미확인',orphaned:'세션 없음·미완료',done:'완료 기록'};
 // 방금 답한 결정의 전달 결과를 오른쪽 위 토스트로 알린다. 성공·확인 중은 15초 뒤 사라지고(마우스를 올리면 멈춤),
@@ -216,17 +216,17 @@ const renderDecisionHistory=past=>{
  return `<dialog id="decision-history" class="decision-drawer" aria-labelledby="decision-history-title"><header class="dh-top"><h2 id="decision-history-title">이전 결정 ${past.length}건</h2><form method="dialog"><button type="submit" value="close">닫기</button></form></header>`+
   (sorted.length?`<div class="dh-list">${sorted.map(historyItem).join('')}</div>`:'<p class="dh-empty">지난 결정이 없습니다.</p>')+'</dialog>';
 };
-export function renderDecisions(items,error,token,answered=null,warning=null){
+export function renderDecisions(items,error,token,answered=null,warning=null,now=Date.now()){
  if(error)return `<section class="panel" id="decisions" data-view="decisions"><h2>내 결정 필요</h2><p role="alert">모름: ${e(error)}</p></section>`;
  // 기본은 오래된 요청부터(요청 시각 순, 같으면 들어온 순). 화면에서 최신 순으로 바꿀 수 있다(2026-09-26 kyle).
  const open=items.map((d,i)=>[d,i]).filter(([d])=>d.status==='open').sort(([a,i],[b,j])=>(Date.parse(a.at)||0)-(Date.parse(b.at)||0)||i-j).map(([d])=>d);
  const one=d=>{const [title,body]=splitQuestion(d.question);
   const options=d.options.map(o=>`<label class="dc-opt"><input type="radio" name="choice" value="${e(o)}"><span class="dc-dot" aria-hidden="true"></span><span class="dc-opt-text">${e(o)}${o===d.recommendation?'<span class="dc-rec">추천</span>':''}</span></label>`).join('');
-  return `<article class="dc-card" id="decision-${e(d.id)}" data-at="${Date.parse(d.at)||0}"><div class="dc-top"><span class="dc-chip">요청 ${e(d.requestedBy)}</span>${keyLink(d)}${d.at?`<span class="dc-age">${e(time(d.at))}${d.chat===true?` · ${e(chatAge(d.at))}`:''}</span>`:''}</div><h3>${e(title)}</h3>${body?questionBody(body):''}<dl class="dc-fields"><dt>추천 이유</dt><dd class="dc-pre">${linked(d.reason)}</dd></dl>`+
+  return `<article class="dc-card" id="decision-${e(d.id)}" data-at="${Date.parse(d.at)||0}"><div class="dc-top"><span class="dc-chip">요청 ${e(d.requestedBy)}</span>${keyLink(d)}${d.at?`<span class="dc-age">${e(time(d.at))}${d.chat===true?` · ${e(chatAge(d.at,now))}`:''}</span>`:''}</div><h3>${e(title)}</h3>${body?questionBody(body):''}<dl class="dc-fields"><dt>추천 이유</dt><dd class="dc-pre">${linked(d.reason)}</dd></dl>`+
    `<form method="post" action="/decisions/answer" class="dc-form"><input type="hidden" name="token" value="${e(token)}"><input type="hidden" name="id" value="${e(d.id)}"><input type="hidden" name="revision" value="${d.revision}"><fieldset class="dc-opts"><legend class="dw-sr">선택지</legend>${options}<label class="dc-opt dc-opt-free"><input type="radio" name="choice" value="" checked><span class="dc-dot" aria-hidden="true"></span><span class="dc-opt-text">선택지 없이 메모로 답변</span></label></fieldset><textarea name="text" rows="2" placeholder="메모 (선택) · 선택지 없이 보내려면 여기에 답을 적으세요"></textarea><div class="dc-actions"><button>답변 전달</button><small>누를 때만 보냅니다. 요청한 슈퍼감독에게 한 번 알립니다.</small></div></form></article>`;};
  const skipNotice=warning?`<p role="status">${e(warning)}</p>`:'';
  // 오늘(서울) 답한 수와 남은 수로 진행 막대를 그린다.
- const today=new Date(Date.now()+9*3600_000).toISOString().slice(0,10);
+ const today=new Date(now+9*3600_000).toISOString().slice(0,10);
  const answeredToday=items.filter(d=>d.status==='answered'&&typeof d.answer?.at==='string'&&new Date(Date.parse(d.answer.at)+9*3600_000).toISOString().slice(0,10)===today).length;
  const meter=`<div class="dc-meter"><span>대기 ${open.length}건 · 오늘 답함 ${answeredToday}건</span><div class="dc-bar" aria-hidden="true"><i style="width:${open.length+answeredToday?Math.round(answeredToday/(open.length+answeredToday)*100):0}%"></i></div>${open.length>1?'<button type="button" class="dc-sort" data-decision-sort aria-pressed="false" title="누르면 오래된 순과 최신 순을 바꿉니다">정렬: 오래된 순</button>':''}</div>`;
  return `<section class="panel" id="decisions" data-view="decisions"><h2>내 결정 필요 ${open.length}건</h2>${answeredNotice(answered&&items.find(d=>d.id===answered))}${skipNotice}<p class="muted">슈퍼감독이 [kyle]에게 명시적으로 요청한 결정만 표시합니다.</p>${meter}<div class="dc-list">${open.map(one).join('')||'<p>결정을 기다리는 요청이 없습니다.</p>'}</div><button type="button" class="decision-history-open" data-decision-history-open>이전 결정 ${items.length-open.length}건 보기</button></section>${renderDecisionHistory(items.filter(d=>d.status!=='open'))}`;

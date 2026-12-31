@@ -9,7 +9,8 @@ import path from 'node:path';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {CardStore} from '../src/card-store.mjs';
-import {currentHolder, DecisionStore} from '../src/decisions.mjs';
+import {currentHolder, DecisionStore, decisionCommand} from '../src/decisions.mjs';
+import {successorOf} from '../src/commands/send.mjs';
 
 const SUPER = 'p-슈퍼감독', NEXT = 'p-슈퍼감독2', THIRD = 'p-슈퍼감독3', ASKER = 'p-감독', HEIR = 'p-감독2';
 const MOVED = /원래 .* 역할: /;
@@ -34,7 +35,14 @@ function fixture(t, notify) {
   const hand = (from, to, seconds, more = {}) => appendLedger({kind: 'handover', phase: 'transferred', from, to, taskIds: [],
     handoverId: `${from}-${to}-${seconds}`, t: new Date(Date.now() + seconds * 1000).toISOString(), ...more}, home);
   const answer = d => store.answer(d.id, {revision: 1, text: '예'}, '사람');
-  return {home, calls, store, chat, card, hand, answer};
+  // 같은 이름으로 새 대화를 연다(우편 세대의 새 세대).
+  const reborn = (role, more = {}) => appendLedger({kind: 'start', role, session: `kadan-${role}`, cmd: 'claude',
+    panePid: `new-${role}-${Math.random()}`, ...more}, home);
+  // 고치기 전에 옛 이름 그대로 저장된 결정.
+  const old = (replyTo, seconds = 0) => store.write({id: `old-${Math.random()}`, revision: 1, card: null, chat: true, work: '', to: '@user',
+    requestedBy: SUPER, question: '옛 결정', options: ['예', '아니오'], recommendation: '예', reason: '이유', status: 'open',
+    at: new Date(Date.now() + seconds * 1000).toISOString(), replyTo});
+  return {home, calls, store, chat, card, hand, answer, reborn, old};
 }
 
 test('538: 실제 kadan send — 채팅·카드 결정의 답과 replyTo 통지가 마지막 후임에게 한 통씩 가고, 다시 답해도 더 보내지 않는다', t => {
@@ -106,6 +114,120 @@ test('538: 요청 시각이 없거나 같은 인계 ID의 대상이 다르면 �
   g.hand(SUPER, NEXT, 60, {handoverId: 'h'}); g.hand(SUPER, THIRD, 120, {handoverId: 'h'});
   assert.match(g.answer(other).delivery.error, /같은 인계 ID에 서로 다른 대상/);
   assert.equal(f.calls.length + g.calls.length, 0);
+});
+
+// ── KDN-TODO-1160: 묻기 전에 이미 인계를 끝낸 옛 이름을 --reply-to로 적은 결정 ──
+const A = ASKER, B = HEIR, C = THIRD;
+const decisions = f => f.store.list().length;
+
+test('1160: 인계가 끝난 옛 이름은 지금 담당으로 바꿔 저장하고 한 줄로 알린다', t => {
+  for (const [moves, expected] of [[[[A, B]], B], [[[A, B], [B, C]], C]]) {
+    const f = fixture(t), lines = [];
+    moves.forEach(([from, to], i) => f.hand(from, to, i - 60));
+    const d = decisionCommand(['request'], {chat: true, question: '옛 이름으로 물음', 'reply-to': A},
+      {home: f.home, by: SUPER, notify: () => {}, userNotify: () => null, warn: line => lines.push(line)});
+    assert.equal(d.replyTo, expected);
+    assert.equal(f.store.get(d.id).replyTo, expected);
+    assert.equal(lines.length, 1);
+    assert.ok(lines[0].includes(A) && lines[0].includes(expected) && !lines[0].includes('\n'), lines[0]);
+    assert.equal(expected, successorOf(readLedger(f.home), A), 'kadan send가 아는 지금 담당과 같다');
+    assert.deepEqual(f.answer(d).replyDelivery, {status: 'sent', role: expected});
+  }
+});
+
+test('1160: 옛 이름이 아니면 그대로 저장하고 알리지 않는다(인계 없음·확정 전·새 대화·되돌려받음·재접속)', t => {
+  const cases = {
+    '인계 없음': () => {},
+    '확정 전 인계': f => { for (const phase of ['prepared', 'accepted', 'aborted']) f.hand(A, B, -60, {phase}); },
+    '인계 뒤 새 대화': f => { f.hand(A, B, -60); f.reborn(A); },
+    '두 갈래 인계 뒤 새 대화': f => { f.hand(A, B, -60); f.hand(A, C, -50); f.reborn(A); },
+    '새 대화 뒤 같은 인계 재등장': f => {
+      f.hand(A, B, -60, {handoverId: 'h'}); f.reborn(A); f.hand(A, B, -60, {handoverId: 'h'});
+    },
+    '되돌려받음': f => { f.hand(A, B, -60); f.hand(B, A, -50); },
+  };
+  for (const [name, build] of Object.entries(cases)) {
+    const f = fixture(t), lines = [], store = new DecisionStore(f.home, {notify: () => {}, warn: line => lines.push(line)});
+    build(f);
+    const d = store.request(null, {question: name, chat: true, replyTo: A}, SUPER);
+    assert.deepEqual([d.replyTo, lines], [A, []], name);
+    assert.equal(successorOf(readLedger(f.home), A), null, name);
+  }
+  // 살아 있는 세션 재접속은 새 대화가 아니다: 여전히 옛 이름이다.
+  const f = fixture(t); f.hand(A, B, -60);
+  appendLedger({kind: 'start', role: A, session: `kadan-${A}`, panePid: '4242'}, f.home);
+  assert.equal(f.chat('재접속', A).replyTo, B);
+});
+
+test('1160: 새 대화가 다시 넘긴 인계와, 중간 이름의 새 대화가 따로 넘긴 인계를 가른다', t => {
+  const f = fixture(t);
+  f.hand(A, B, -60); f.reborn(A); f.hand(A, C, -30);
+  assert.equal(f.chat('새 대화가 다시 넘김', A).replyTo, C);
+  const g = fixture(t);
+  g.hand(A, B, -60); g.hand(B, C, -50); g.reborn(B); g.hand(B, NEXT, -30);
+  assert.equal(g.chat('중간 이름 재사용', A).replyTo, C, 'B의 새 대화가 넘긴 일은 A의 일이 아니다');
+  assert.equal(g.chat('재사용한 이름', B).replyTo, NEXT);
+});
+
+test('1160: 지금 담당을 하나로 정할 수 없으면 저장하지 않고 이유를 알린다', t => {
+  const cases = {
+    '두 갈래': [f => { f.hand(A, B, -60); f.hand(A, C, -50); }, /두 갈래/],
+    '같은 인계 ID, 다른 대상': [f => { f.hand(A, B, -60, {handoverId: 'h'}); f.hand(A, C, -50, {handoverId: 'h'}); }, /같은 인계 ID/],
+    '인계받은 이름 없음': [f => f.hand(A, undefined, -60), /이름 없음/],
+    '인계 시각 없음': [f => f.hand(A, B, -60, {t: '모름'}), /시각 없음/],
+  };
+  for (const [name, [build, why]] of Object.entries(cases)) {
+    const f = fixture(t); build(f);
+    assert.throws(() => f.chat(name, A), error => why.test(error.message) && error.message.includes(A), name);
+    assert.equal(decisions(f), 0, name);
+  }
+});
+
+test('1160: 같은 질문을 옛 이름과 지금 이름으로 다시 요청해도 한 건이고, 다른 담당이면 거절한다', t => {
+  const f = fixture(t); f.hand(A, B, -60);
+  const first = f.chat('한 번만', A);
+  assert.equal(f.chat('한 번만', B).id, first.id);
+  assert.equal(f.chat('한 번만', A).id, first.id);
+  assert.throws(() => f.chat('한 번만', C), /같은 질문의 다른 내용/);
+  f.hand(B, C, -30); // 등록 뒤 담당이 한 번 더 바뀌어도 같은 요청이다
+  assert.equal(f.chat('한 번만', A).id, first.id);
+  assert.equal(f.chat('한 번만', C).id, first.id);
+  assert.equal(decisions(f), 1);
+});
+
+test('1160: 옛 이름으로 이미 저장된 결정의 답도 지금 담당에게 가고, 저장된 요청 줄은 그대로다', t => {
+  const f = fixture(t); f.hand(A, B, -60);
+  const before = f.old(A), after = f.old(A);
+  assert.deepEqual(f.answer(before).replyDelivery, {status: 'sent', role: B});
+  assert.match(f.calls.at(-1).message, /원래 답을 기다리던 역할: p-감독 \(인계되어 지금 담당인 p-감독2에게 보냅니다\)$/);
+  f.hand(B, C, 60);
+  const saved = f.answer(after);
+  assert.deepEqual([saved.replyTo, saved.replyDelivery], [A, {status: 'sent', role: C}]);
+  assert.deepEqual(f.calls.map(call => call.role), [SUPER, B, SUPER, C]);
+});
+
+test('1160: 실제 kadan send — 옛 이름으로 저장된 결정의 답이 후임 우편함에 보관된다', t => {
+  const f = fixture(t, 'real'); f.hand(A, B, -60);
+  const saved = f.answer(f.old(A));
+  assert.deepEqual(saved.replyDelivery, {status: 'stored', role: B});
+  assert.deepEqual(readLedger(f.home).filter(entry => entry.kind === 'send').map(entry => entry.role), [SUPER, B]);
+});
+
+test('1160: 저장된 옛 결정 — 묻기 전 새 대화면 그 이름, 물은 뒤 새 대화면 넘겨받은 담당에게 간다', t => {
+  const f = fixture(t); f.hand(A, B, -60); f.reborn(A);
+  assert.equal(f.answer(f.old(A, 30)).replyDelivery.role, A);
+  const g = fixture(t); g.hand(A, B, -60);
+  const asked = g.old(A); g.reborn(A, {t: new Date(Date.now() + 60_000).toISOString()});
+  assert.equal(g.answer(asked).replyDelivery.role, B);
+});
+
+test('1160: 저장된 옛 결정의 담당이 모호하면 답은 저장하고 요청자 통지는 보내며 replyDelivery만 실패다', t => {
+  const f = fixture(t); f.hand(A, B, -60); f.hand(A, C, -50);
+  const saved = f.answer(f.old(A));
+  assert.deepEqual([saved.status, saved.delivery], ['answered', {status: 'sent', role: SUPER}]);
+  assert.deepEqual([saved.replyDelivery.status, saved.replyDelivery.role], ['failed', A]);
+  assert.match(saved.replyDelivery.error, /두 갈래/);
+  assert.deepEqual(f.calls.map(call => call.role), [SUPER]);
 });
 
 test('538: 지금 담당 찾기 — 되돌려받기·같은 인계 재등장·묻기 전 인계·깨진 줄', () => {

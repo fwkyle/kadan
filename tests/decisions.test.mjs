@@ -169,6 +169,23 @@ test('09-24 지난 결정은 접힘 목록 대신 오른쪽 드로어 — 최근
   const empty = renderDecisions([{id:'open1', status:'open', revision:1, question:'열린 결정?', ...base}], null, 't');
   assert.match(empty, /이전 결정 0건 보기/);assert.match(empty, /<p class="dh-empty">지난 결정이 없습니다\.<\/p>/);
 });
+test('406: 결정 화면의 오늘 답한 수와 채팅 경과는 넘겨준 시각으로 센다(KST 자정 경계)', async t => {
+  const {renderDecisions} = await import('../src/decision-wall.mjs');
+  const base = {card: 'r/c', requestedBy: '슈퍼', recommendation: '승인', options: ['승인', '보류'], reason: 'r'};
+  const answered = (id, at) => ({...base, id, status: 'answered', question: `${id}?`, at, answer: {by: '사람', text: '승인', at}});
+  const items = [answered('a', '2026-03-10T14:59:59Z'), answered('b', '2026-03-10T15:00:00Z'), answered('c', '2026-03-10T15:30:00Z'),
+    {...base, id: 'd', status: 'open', revision: 1, question: '열림?', at: '2026-03-10T14:00:00Z', card: null, chat: true, work: ''}];
+  const view = (...now) => renderDecisions(items, null, 't', null, null, ...now);
+  const seen = html => [Number(html.match(/오늘 답함 (\d+)건/)?.[1]), html.match(/(방금|\d+(?:분|시간|일) 경과)/)?.[1]];
+  assert.deepEqual(seen(view(Date.parse('2026-03-10T14:59:00Z'))), [1, '59분 경과'], 'KST 23:59');
+  assert.deepEqual(seen(view(Date.parse('2026-03-10T15:00:00Z'))), [2, '1시간 경과'], 'KST 00:00');
+  assert.deepEqual(seen(view(Date.parse('2026-03-12T14:00:00Z'))), [0, '2일 경과']);
+  // 시각을 주지 않으면 지금처럼 실제 시계를 쓴다.
+  const now = Date.parse('2026-03-10T15:10:00Z');
+  t.mock.method(Date, 'now', () => now);
+  assert.equal(view(), view(now));
+  assert.deepEqual(seen(view()), [2, '1시간 경과']);
+});
 test('09-24 위 메뉴: 우편함을 올리고 답을 기다리는 질문 수를 배지로, 실행 모델은 운영 메뉴로(작업별 실행 중복 제거)',()=>{
  const entries=[
   {kind:'send',by:'작업자',role:'감독',mailId:'q1',digest:'dq1',expectReply:true,t:'2026-09-24T00:00:00Z'},
