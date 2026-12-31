@@ -534,23 +534,22 @@ export const yieldToWriter = chunks => new Promise(resolve => {
 // 예열 단계 하나를 청크로 나눠 돈다(상태표·슬림 입력·화면 수집 사실이 같이 쓴다). step()은 청크 하나를 하고 더 남았으면 참을
 // 돌린다. 청크마다 pause로 양보하고, stop()이 참이면(서버가 닫힘) 다음 청크 전에 멈춘다.
 // step은 캐시를 busyMs 0으로 연다. 기본 15초 대기는 동기라 그대로 기다리면 서버가 통째로 서는데, 감시기 첫 순회는 캐시를
-// 수십 번 나눠 쥔다. 잠겨 있으면 0.1초 뒤 다시 하고, 한 청크를 limitMs까지 못 하면 잠금 오류를 던진다(첫 요청이 만든다).
+// 수십 번 나눠 쥔다. 잠겨 있으면 0.1초 뒤 다시 하고, 한 청크를 limitMs 동안 못 하면 잠금 오류를 던진다(첫 요청이 만든다).
 export async function prewarmChunks(step, {pause = yieldToWriter, stop = () => false, retryMs = 100,
-  limitMs = 120_000} = {}) {
-  let chunks = 0, waited = 0;
+  limitMs = 120_000, now = () => performance.now()} = {}) {
+  let chunks = 0, from = now();
   while (!stop()) {
     try {
       const more = step();
       chunks++;
-      waited = 0;
       if (!more) return {chunks};
     } catch (error) {
-      if (!isBusy(error) || waited >= limitMs) throw error;
-      waited += retryMs;
+      if (!isBusy(error) || now() - from >= limitMs) throw error;
       await new Promise(resolve => setTimeout(resolve, retryMs).unref());
       continue;
     }
     await pause(chunks);
+    from = now();
   }
   return {chunks, stopped: true};
 }

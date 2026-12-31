@@ -547,12 +547,17 @@ test('[R2 E] 새 사건 한 줄: 실제로 훑은 줄 수와 stats.events가 같
   assert.deepEqual([scans, rows, read.info().events - before], [1, 1, 1]);
 });
 
-test('[R2 F] 저장소 없는 홈의 슬림 예열은 바로 끝난다(무한 반복 없음)', async () => {
-  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-slim-empty-')));
-  homes.push(home);
-  let pauses = 0;
-  const out = await prewarmSlimInputs(home, {pause: async () => { if (++pauses >= 3) throw new Error('무한 반복'); }});
-  assert.deepEqual([pauses, out.chunks], [0, 1]);
+test('[R2 F] 저장소가 없거나 손상·이상 시각이 든 홈의 슬림 예열은 바로 끝난다(무한 반복 없음)', async () => {
+  const empty = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-slim-empty-')));
+  homes.push(empty);
+  const corrupt = makeHome(), odd = makeHome();
+  appendStream(corrupt, 'ledger.jsonl', {broken: true});
+  appendLedger({kind: 'ping', role: 'demo-숫자', t: 12345}, odd);
+  for (const home of [empty, corrupt, odd]) {
+    let pauses = 0;
+    const out = await prewarmSlimInputs(home, {pause: async () => { if (++pauses >= 3) throw new Error('무한 반복'); }});
+    assert.deepEqual([pauses, out.chunks], [0, 1]);
+  }
 });
 
 test('[R2 G·N] 비ASCII·이모지·사용자 영역 시각도 JS 문자열 비교라 옛 트리와 같다(activityOdd 아님)', () => {
@@ -748,9 +753,10 @@ test('예열 청크는 잠금만 한도까지 다시 하고, 다른 오류면 �
   const run = async (results, options) => {
     let tries = 0;
     const pauses = [];
+    // 한 번 해 볼 때마다 시계가 1씩 간다. 한도 3은 한 청크를 세 번째 못 하는 때다.
     const step = () => { const out = results[tries++];if (out instanceof Error) throw out;return out; };
-    const out = await prewarmChunks(step, {retryMs: 1, limitMs: 2, pause: async n => { pauses.push(n); }, ...options})
-      .catch(error => ({error}));
+    const out = await prewarmChunks(step, {retryMs: 1, limitMs: 3, now: () => tries,
+      pause: async n => { pauses.push(n); }, ...options}).catch(error => ({error}));
     return {...out, tries, pauses};
   };
   assert.deepEqual(await run([busy, busy, true, busy, busy, false]), {chunks: 2, tries: 6, pauses: [1]},
