@@ -13,6 +13,8 @@ import {createProcessCollections} from '../src/process-collections.mjs';
 import {attachWatchLedgerHandle,createWatchLedgerHandle,watchLedgerFold} from '../src/watch-ledger-handle.mjs';
 import {watchFolds} from '../src/watch-collection.mjs';
 import {MAIL_RULE} from '../src/mail-rule.mjs';
+import {Mailbox} from '../src/mailbox.mjs';
+import {readMailLedger} from '../src/ledger.mjs';
 
 const at = n => new Date(n).toISOString();
 const question = (mailId, more={}) => ({kind:'send',mailId,role:'worker',by:'boss',t:at(0),expectReply:true,...more});
@@ -798,6 +800,19 @@ test('슈퍼감독이 비서에게 보낸 저장 우편은 유예 없이 다음 
   // 프로필 기록이 없는 옛 역할은 다른 곳과 같이 관계표(상위가 @user)로 본다.
   const old=secretaryFixture({},{profile:null,parents:new Map([['boss','@user']])});
   old.run();assert.equal(old.sent.length,1);
+});
+
+test('실제 우편함이 저장한 비서 우편은 키 전달 기록이 없어 슈퍼감독이 보낸 것만 바로 알린다',()=>{
+  for(const [profile,count] of [['super',1],['worker',0]]) {
+    const home=fs.mkdtempSync(path.join(os.tmpdir(),'kadan-watch-mail-secretary-'));
+    new Mailbox(home,'비서').send({by:'boss',message:'급한 보고'});
+    const mail=readMailLedger(home).find(e=>e.kind==='send');
+    assert.deepEqual([mail.transport,'keyDelivery' in mail],['mailbox',false]);
+    const f=secretaryFixture({},{profile});
+    f.entries.splice(f.entries.findIndex(e=>e.mailId==='s'),1,mail);
+    f.now=Date.parse(mail.t)+60000;f.run();
+    assert.equal(f.sent.length,count,profile);
+  }
 });
 
 test('비서 앞 우편: 일반 역할이 보냈거나 키로 전달된 우편은 5분 유예 그대로다',()=>{

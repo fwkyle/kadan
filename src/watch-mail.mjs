@@ -54,8 +54,11 @@ const failureCode = error => /^[A-Z][A-Z0-9_]*$/.test(String(error?.code ?? ''))
 const FAILURE_LINE_MAX = 200;
 function failureLine(message) {
   const first = String(message ?? '').split(/[\r\n]/).find(line => line.trim()) ?? '';
-  const text = scrubForAI(first.replace(/\btmux (\S+) .*? 실패: /u, 'tmux $1 실패: ').replace(/\bCommand failed: .*/u, 'Command failed')
-    .replace(/\b[A-Z][A-Z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)/g, '[환경 값 가림]')).replace(/\p{Cc}+/gu, ' ').trim();
+  const plain = first
+    .replace(/\btmux (\S+) .*? 실패: /u, 'tmux $1 실패: ')
+    .replace(/\bCommand failed: .*/u, 'Command failed')
+    .replace(/\b[A-Z][A-Z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)/g, '[환경 값 가림]');
+  const text = scrubForAI(plain).replace(/\p{Cc}+/gu, ' ').trim();
   return text.length > FAILURE_LINE_MAX ? `${text.slice(0, FAILURE_LINE_MAX)}…` : text || '오류 문장 없음';
 }
 
