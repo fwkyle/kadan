@@ -29,11 +29,13 @@ export const RESOLVE_WORK_ACTIONS=Object.freeze(['complete','cancel']);
 const filled=value=>typeof value==='string'&&value.trim()!=='';
 // 사람이 읽을 이유: 제어문자를 빈칸으로 바꾼 뒤 남는 글. 제어문자만 든 이유는 없는 것으로 본다(검수 96404b6d-5).
 export const readableReason=value=>typeof value==='string'?value.replace(/[\x00-\x1f\x7f]/g,' ').trim():'';
-export function validMailResolve(e,{parent,currentRecipient,waiting,canAct:allowed}){
+export function validMailResolve(e,{parent,currentSender,currentRecipient,waiting,canAct:allowed}){
  if(!parent||parent.expectReply!==true||!waiting||e.role!==currentRecipient)return false;
  if(!filled(e.by)||!readableReason(e.reason))return false;
  if(e.mode==='manual')return allowed(e.by,currentRecipient);
  if(e.mode==='work-close')return filled(e.workKey)&&RESOLVE_WORK_ACTIONS.includes(e.workAction)&&(!parent.workKey||parent.workKey===e.workKey);
+ // 인계로 묻는 쪽과 답할 쪽이 같은 역할이 된 질문(handover.mjs closeSelfQuestions). 그 순간 양쪽 담당이 정말 같을 때만 닫는다.
+ if(e.mode==='handover')return filled(e.handoverId)&&currentSender===currentRecipient;
  return false;
 }
 // 닫힌 질문에 붙는 칸. finalReplyId는 두지 않는다(질문한 쪽에 '답이 왔다'로 보이지 않게).
@@ -77,7 +79,8 @@ function projectLetters(entries){
   }else if(e.kind==='mail-resolve'){
    const parent=byId.get(e.mailId);
    const owner=routing.get(parent);
-   if(owner&&validMailResolve(e,{parent,currentRecipient:owner.currentRecipient,waiting:!claims.has(parent),canAct}))claims.set(parent,resolvedFields(e));
+   const resolved=owner&&validMailResolve(e,{parent,...owner,waiting:!claims.has(parent),canAct});
+   if(resolved)claims.set(parent,resolvedFields(e));
   }else if(e.kind==='send'&&e.replyFinal===true){
    const parent=refs.get(e.replyTo);
    const owner=routing.get(parent);

@@ -3,7 +3,7 @@ import { notifyUser } from "../watch-system.mjs";
 import { SecretaryMailbox } from "../secretary-mailbox.mjs";
 import { Mailbox } from "../mailbox.mjs";
 import { isNotificationHold } from "../notification-guard.mjs";
-import { Handover } from "../handover.mjs";
+import { Handover, HANDOVER_ID_ENV } from "../handover.mjs";
 import { HandoverRunner } from "../handover-runner.mjs";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -33,7 +33,7 @@ export function createHandoverRunner({ asSpec, reason } = {}) {
     throw new Error('후임을 --as로 띄우려면 실행기:모델[:강도]와 --reason <이유>가 함께 필요하다');
   const operation = new Handover({ home: ledgerHome(), floor, readEntries: readLedger,
     record: entry => appendLedger({ ...entry, by: resolveLedgerBy({env:operation.env}) }),
-    start: (role, command, cwd, roleProfile) => {
+    start: (role, command, cwd, roleProfile, id) => {
       // 아래에서 창을 추정해 하위 start에 명시로 넘기므로, 손상 설정은 여기서 먼저 막는다.
       const blocked = windowSettingBlock();
       if (blocked) throw new Error(blocked);
@@ -43,7 +43,10 @@ export function createHandoverRunner({ asSpec, reason } = {}) {
         fileURLToPath(new URL("../cli.mjs", import.meta.url)),
         ...handoverStartArgs({role, command, roleProfile, asSpec, reason})
       ],
-        {cwd, env:{...process.env,KADAN_WINDOW:window},encoding:"utf8"});
+        // 인계 ID: 후임 시작 기록에 선임의 난이도를 잇게 한다(handover.mjs successorDifficulty).
+        // --as 후임은 어려운 일 자리로 뜨지 않아 넘기지 않는다.
+        {cwd, env:{...process.env,KADAN_WINDOW:window,...(asSpec === undefined && id ? {[HANDOVER_ID_ENV]:id} : {})},
+          encoding:"utf8"});
       if (result.status !== 0) throw new Error(`후임 생성 실패: ${result.stderr || result.stdout}`);
     },
     send: (role,message,expectedPid) => guardedSend({floor,session:sessionName(role),role,message,env:operation.env,

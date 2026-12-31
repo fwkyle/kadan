@@ -363,3 +363,19 @@ test('1160: 시각이 없는 start는 앞줄이 물은 시각보다 뒤면 묻�
   // 물은 시각이 없으면 인계가 있을 때 정하지 않고 던진다(538).
   for (const missing of [undefined, null, '']) assert.throws(() => replyHolder('a', missing, [...early, start(2)]), /요청 시각 없음/);
 });
+
+// ── KDN-TODO-1165: 중간 이름이 새 대화로 다시 쓰인 뒤 넘긴 일은 요청자의 일이 아니다 ──
+test('1165: S→B→C 뒤 B의 새 대화가 P에게 넘겨도 --reply-to 없는 답은 C에게 간다', t => {
+  for (const kind of ['chat', 'card']) {
+    const f = fixture(t), d = f[kind](`${kind}로 물음`);
+    f.hand(SUPER, NEXT, 60); f.hand(NEXT, THIRD, 61);
+    f.reborn(NEXT, {t: new Date(Date.now() + 62000).toISOString()});
+    f.hand(NEXT, HEIR, 63);
+    assert.deepEqual(f.answer(d).delivery, {status: 'sent', role: THIRD}, kind);
+    assert.deepEqual(f.calls.map(call => call.role), [THIRD]);
+  }
+  // 새 대화 없이 같은 이름이 두 번 넘겼으면 지금처럼 정하지 않는다.
+  const g = fixture(t), asked = g.chat('두 갈래');
+  g.hand(SUPER, NEXT, 60); g.hand(NEXT, THIRD, 61); g.hand(NEXT, HEIR, 63);
+  assert.match(g.answer(asked).delivery.error, /두 갈래/);
+});

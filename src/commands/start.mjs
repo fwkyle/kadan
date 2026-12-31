@@ -1,5 +1,6 @@
 // kadan start (HW-3-impl: cli.mjs에서 옮김)
 import { startRoleProfile } from "../role-instructions.mjs";
+import { HANDOVER_ID_ENV, successorDifficulty } from "../handover.mjs";
 import { reviewerLaunchAs } from "../reviewer-launch.mjs";
 import { pickReviewerLaunch, releaseExtraReviewerPicks } from "../extra-reviewer-picks.mjs";
 import { pickCompareLaunch } from "../runner-compare.mjs";
@@ -430,6 +431,12 @@ export function cmdStart(argv, flags, { createOnly = false, unusedOnly = false }
     if (effectivePresetWorkKey) launchRecord.presetWorkKey = effectivePresetWorkKey;
   }
   if (hard && (fallback || (useSettings && hardLaunch))) launchRecord.difficulty = "hard";
+  // 인계가 띄운 후임이면 선임의 난이도를 잇는다. 이 값이 뜨는 세션의 환경에 새지 않게 읽고 바로 지운다.
+  const handoverId = process.env[HANDOVER_ID_ENV];
+  delete process.env[HANDOVER_ID_ENV];
+  const inherited = !reusing && !asChoice && roleProfile === "worker" && handoverId
+    ? successorDifficulty(ledgerHome(), handoverId, role) : null;
+  if (inherited) launchRecord.difficulty = inherited;
   if (useSettings && launch.compareMode) {
     launchRecord.compareMode = true;
     launchRecord.pickId = launch.pickId;

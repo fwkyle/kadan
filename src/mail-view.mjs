@@ -111,7 +111,8 @@ function applyMail(store, entry, position, completionReply, actorEnv) {
     // (옛 판독기는 reply_status가 answered일 때만 final_reply를 읽는다).
     const parentAt = ref('mail_ids', entry.mailId), owner = parentAt ? state(parentAt) : null;
     if (!owner) return false;
-    const valid = validMailResolve(entry, {parent:load(parentAt), currentRecipient:decodeMailValue(owner.recipient_value),
+    const valid = validMailResolve(entry, {parent:load(parentAt),
+      currentSender:decodeMailValue(owner.sender_value), currentRecipient:decodeMailValue(owner.recipient_value),
       waiting:owner.reply_status === 'waiting', canAct:(by, role) => canAct(by, role, actorEnv)});
     if (!valid) return false;
     prepare(`UPDATE mail_current SET reply_status='resolved',final_reply=?

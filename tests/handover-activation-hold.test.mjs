@@ -427,11 +427,16 @@ for (const phase of Object.keys(BEFORE)) for (const name of ['source-gone', 'sou
     const rows = f.rows.filter(e => e.kind === 'handover' && e.phase === 'aborted');
     assert.deepEqual(rows.map(e => [e.from, e.to, e.sourceGone]), [[FROM, TO, s.sourceGone]]);
     assert.deepEqual(JSON.parse(fs.readFileSync(f.hierarchy, 'utf8')), TABLE, '관계표는 준비 때 그대로다');
-    assert.deepEqual([[...f.live], f.delivered.length], [live, sent], '세션을 끄거나 띄우지 않고 편지도 보내지 않는다');
+    assert.deepEqual([...f.live], live, '세션을 끄거나 띄우지 않는다');
+    // 준비를 마친 후임에게만 중단을 한 번 알린다(KDN-TODO-540).
+    const told = f.delivered.slice(sent);
+    assert.deepEqual(told.map(x => x.session), phase === 'preparing' ? [] : [session(TO)]);
+    assert.ok(told.every(x => x.message.includes('인계 중단: ')));
     assert.equal(f.rows.some(e => e.phase === 'transferred'), false, '책임은 선임에게 남는다');
     assert.ok(s.warning.includes(restarted ? '다시 떠 있는 선임' : `kadan swap ${FROM} --source-ended --to <새 후임>`), s.warning);
     assert.equal(handoverInProgress(f.home, FROM), false);
     abortGone(f);
+    assert.equal(f.delivered.length, sent + told.length, '다시 불러도 더 보내지 않는다');
     assert.equal(f.rows.filter(e => e.phase === 'aborted').length, 1, '다시 불러도 한 번만 적는다');
     // 같은 선임으로 새 인계를 시작할 수 있다.
     f.startFails = false;

@@ -66,9 +66,10 @@ test('채팅 질문의 답은 물은 역할의 지금 담당이 받는다(KDN-TO
   assert.deepEqual(f.answer().delivery, {status: 'sent', role: NEXT});
 });
 
-test('받는 역할은 인계 기록과 카드 주소만 읽어 찾는다', t => {
+// 시작·종료 줄은 확정 인계가 있을 때만 한 번 더 읽는다(KDN-TODO-1165).
+for (const moved of [false, true]) test(`받는 역할은 필요한 기록만 읽어 찾는다(확정 인계 ${moved ? '있음' : '없음'})`, t => {
   const f = fixture(), asked = [], sqlOf = new WeakMap(), {prepare} = DatabaseSync.prototype;
-  f.say(f.handover(SUPER, NEXT, ['repo/a']));
+  f.say(moved ? f.handover(SUPER, NEXT, ['repo/a']) : {...f.handover(SUPER, NEXT, ['repo/a']), phase: 'prepared'});
   t.mock.method(DatabaseSync.prototype, 'prepare', function (...args) {
     const statement = prepare.apply(this, args); sqlOf.set(statement, args[0]); return statement;
   });
@@ -81,9 +82,14 @@ test('받는 역할은 인계 기록과 카드 주소만 읽어 찾는다', t =>
   }
   const list = t.mock.method(CardStore.prototype, 'list');
   f.answer();
-  assert.deepEqual(f.calls, [NEXT]);
+  assert.deepEqual(f.calls, [moved ? NEXT : SUPER]);
   assert.equal(list.mock.callCount(), 0);
-  assert.deepEqual(asked.filter(args => args.some(arg => [TASKS, MAIL, SYSTEM].includes(arg))), [[SYSTEM, 'handover']]);
+  const domains = asked.filter(args => args.some(arg => [TASKS, MAIL, SYSTEM].includes(arg)));
+  assert.deepEqual(domains[0], [SYSTEM, 'handover']);
+  assert.equal(domains.length, moved ? 2 : 1);
+  const kinds = domains.flat().filter(arg => ['handover', 'start', 'stop'].includes(arg));
+  assert.deepEqual([...new Set(kinds)].sort(), moved ? ['handover', 'start', 'stop'] : ['handover']);
+  assert.ok(!domains.flat().some(arg => [TASKS, MAIL].includes(arg)), '업무·우편 영역은 읽지 않는다');
 });
 test('무관한 카드의 card.md가 없어도 답을 전한다', () => {
   const f = fixture(), file = path.join(f.home, 'cards/other/b/card.md');
