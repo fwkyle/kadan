@@ -52,6 +52,7 @@ export function limitFallbackLine({ alert, entries, settings, ocx, works = null,
   if (alert?.kind !== "한도" || !settings) return null;
   // 일시적 429(자동 재개 대상)는 재개 경로가 먼저다 — 교대 안내는 실제 사용 한도 줄과, 재개를 포기한 경보
   // (watch-rate-limit.mjs가 만드는 `rate-limit:` 경보: 명시 한도·재개 3회 소진·재개 전달 실패)에만 붙인다.
+  // 읽지 못한 Retry-After(`rate-limit-unread:`)는 한도인지 몰라 붙이지 않는다.
   if (phraseOfLine(alert.line)?.id !== "usage-limit" && !String(alert.id ?? "").startsWith("rate-limit:")) return null;
   // 아래 계산은 start·stop·인계만 읽고, 같은 목록 안의 자리(앞뒤 순서)로 세대를 거슬러 오른다.
   // 감시 수집 손잡이면 그 종류만 한 번 읽어 같은 목록을 끝까지 쓴다(한도 경보를 만들 때만 불린다).

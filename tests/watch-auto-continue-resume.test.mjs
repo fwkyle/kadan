@@ -18,6 +18,7 @@ import {createWatchSenders} from '../src/commands/watch.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
+import {watchLedgerQueryStats} from '../src/watch-ledger-query.mjs';
 import {listOf} from './helpers/watch-entries.mjs';
 import {renderLedgerTable, eventLabel} from '../src/ledger-table.mjs';
 import {ledgerDomain, classifyLedgerEntry} from '../src/ledger-domains.mjs';
@@ -326,6 +327,35 @@ test('비용: 원장이 주기마다 자라도 훑기는 멈춤을 처음 본 �
   for (let i = 0; i < 10; i += 1) cycle(other);
   assert.equal(scans, first + 1);
   assert.deepEqual(sends, [ROLE, 'qa-other']);
+});
+
+// KDN-TODO-526: 비서가 풀어 준 뒤 다시 뜬 멈춤. 실제 감시 판독기로 칸이 남는지와 원장 조회 횟수를 함께 본다.
+test('비서가 풀어 준 뒤 다시 뜬 멈춤: 실제 판독기에서도 막고, 발령·완료 조회는 멈춤당 한 번뿐이다', () => {
+  for (const [name, instructed, holds] of [['새 지시 없음', false, false], ['새 지시 뒤 보류가 이어짐', true, true]]) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-secretary-release-'));
+    createDatabase(home); writeStorageMarker(home, 'sqlite');
+    const add = (row, ms) => appendLedger({...row, t: stamp(ms)}, home);
+    add({kind: 'start', role: ROLE, session: SESSION, panePid: '11', harness: 'claude'}, EPOCH);
+    const row = {kind: AUTO_CONTINUE_RESUME_KIND, by: 'qa-sec', role: ROLE, session: SESSION, pid: '11', startedAt: stamp(EPOCH),
+      fingerprint: 'earlier', stopKind: 'auto-continue', at: EPOCH + MINUTE};
+    add({...row, phase: 'attempt'}, EPOCH + MINUTE);
+    add({kind: 'send', role: ROLE, session: SESSION, by: 'qa-sec', nudge: true, digest: 'd', bytes: 1}, EPOCH + MINUTE + 1000);
+    add({...row, result: 'sent'}, EPOCH + MINUTE + 9000);
+    if (instructed) add({kind: 'send', role: ROLE, session: SESSION, by: 'qa-boss', digest: 'e', bytes: 1}, EPOCH + 2 * MINUTE);
+    const reader = createWatchMailReader(home), sends = [];
+    const watch = new AutoContinueResume({record: r => add(r, EPOCH + 5 * MINUTE), home,
+      sender: {hold: () => holds ? 'human-input' : null, send: role => sends.push(role)}});
+    const opens = [];
+    for (let i = 5; i < 12; i += 1) {
+      const entries = reader.readEntries(), before = watchLedgerQueryStats.opens;
+      watch.tick({observations: observe(A.WORKER_STOP), entries, now: EPOCH + i * MINUTE});
+      opens.push(watchLedgerQueryStats.opens - before);
+    }
+    assert.equal(sends.length, 0, name);
+    assert.deepEqual(readLedger(home).filter(e => e.by === 'watch').map(e => e.reason), instructed ? [] : ['secretary-same-stop'], name);
+    assert.ok(opens[0] >= 1 && opens[0] <= 2, `${name}: 처음 본 주기 조회 ${opens[0]}회(이 종류 줄 1 + 발령·완료 1)`);
+    assert.deepEqual(opens.slice(1), [0, 0, 0, 0, 0, 0], `${name}: 뒤 주기 조회`);
+  }
 });
 
 // --- 전송 묶음(src/commands/watch.mjs createWatchSenders) ---

@@ -35,7 +35,7 @@ import { CLAUDE_RESPONSE_HEADS } from "./done-marker.mjs";
 import { readStatusLine } from "./watch-status-line.mjs";
 import { superProfiles } from "./super-role.mjs";
 import { SECRETARY } from "./mailbox.mjs";
-import { watchLedgerHandle } from "./watch-ledger-handle.mjs";
+import { watchEntries, watchLedgerHandle } from "./watch-ledger-handle.mjs";
 
 export const AUTO_CONTINUE_RESUME_KIND = "auto-continue-resume";
 export const AUTO_CONTINUE_RESUME_OFF = "auto-continue-resume.off";
@@ -141,6 +141,30 @@ export const rowAt = (row) => (Number.isFinite(row?.at) ? row.at : Date.parse(ro
 export const sameStop = (row, base) => row.session === base.session && String(row.pid) === base.pid
   && (row.startedAt ?? null) === base.startedAt
   && (row.fingerprint === base.fingerprint || row.afterFingerprint === base.fingerprint);
+
+// 비서가 풀어 준 뒤 60분 안에 같은 종류로 다시 뜬 멈춤은 화면이 달라도 같은 멈춤이다(KDN-TODO-526).
+// 그 사이 새 지시나 완료가 있었으면 새 멈춤이다.
+// 종류는 비서가 자기 줄의 stopKind에 적는다: 자동 계속 멈춤 줄이면 auto-continue, 그 밖의 한도 문구·메뉴는 limit.
+export const stopKindOf = (screen) =>
+  (isAutoContinueStopLine(claudeLimitLine(screen)?.line) ? "auto-continue" : "limit");
+// rows(이 종류의 줄)에서 그 비서 시도의 시도 줄. 없으면 null.
+// 보내지 않은 것이 확실한 시도(건너뜀·not-sent)는 빼고, 시각을 못 읽으면 최근으로 본다.
+export function secretaryRelease(rows, base, stopKind) {
+  const mine = rows.filter((row) => row.by !== "watch" && row.session === base.session
+    && String(row.pid) === base.pid && (row.startedAt ?? null) === base.startedAt);
+  return mine.findLast((attempt) => {
+    if (attempt.phase !== "attempt" || base.at - rowAt(attempt) >= RESUME_WINDOW_MS) return false;
+    const own = mine.filter((row) => row.by === attempt.by && row.at === attempt.at);
+    const last = own.findLast((row) => row.result);
+    if (last?.result === "skipped" || (last?.result === "failed" && last.delivery === "not-sent")) return false;
+    return own.some((row) => row.stopKind === stopKind);
+  }) ?? null;
+}
+// since 뒤에 그 역할이 새 지시나 완료를 받았는가. 우편함 보관과 재개 깨움은 새 지시가 아니다
+// (창에 들어간 우편 알림은 429 재개와 같이 입력이다).
+export const instructedSince = (entries, role, since) => entries.some((entry) => entry?.role === role
+  && Date.parse(entry.t) > since && (entry.kind === "done"
+    || (entry.kind === "send" && entry.transport !== "mailbox" && entry.nudge !== true)));
 const reasonOf = (error) => String(error?.code ?? error?.message ?? error).split("\n")[0].slice(0, 120);
 
 export class AutoContinueResume {
@@ -153,6 +177,7 @@ export class AutoContinueResume {
     this.rows = null;              // 원장의 auto-continue-resume 줄(처음 대상을 본 주기에 한 번 채운다)
     this.scanned = 0;              // 원장 배열에서 여기까지 훑었다
     this.secretaries = new Map();  // 세션 세대(세션:PID:시작 시각) → 비서 프로필인가(세대마다 한 번 정한다)
+    this.instructed = new Set();   // 비서가 풀어 준 뒤 새 지시·완료가 있었던 시도(세션:시각) — 원장을 다시 보지 않는다
     this.drafts = new Map();       // 이번 주기에 재개 문구가 입력창에 남은 세션 → 입력창을 비운 화면(경보 판정용)
   }
 
@@ -230,6 +255,18 @@ export class AutoContinueResume {
     this.print(`[감시sh] 자동 계속 멈춤 재개 ${session}: failed(draft-left) — 재개 문구가 입력창에 남음`);
   }
 
+  // 비서가 풀어 준 같은 멈춤인가. 최근 비서 시도가 있을 때만 발령·완료 줄을 한 번 읽는다
+  // (그 뒤로는 건너뜀 줄이나 instructed가 막는다).
+  // 이 데이터가 10배면? 발령은 종류 색인에 없어 그 한 번이 원장을 흘려 읽는 시간만 10배다. 주기마다 하는 읽기는 없다.
+  releasedBySecretary(entries, base) {
+    const release = secretaryRelease(this.rows, base, "auto-continue");
+    const key = release && `${base.session}:${release.at}`;
+    if (!release || this.instructed.has(key)) return false;
+    if (!instructedSince(watchEntries(entries, ["send", "done"]), base.role, rowAt(release))) return true;
+    this.instructed.add(key);
+    return false;
+  }
+
   baseRow(session, seen, fingerprint, now) {
     return { kind: AUTO_CONTINUE_RESUME_KIND, by: "watch", role: seen.role, session, pid: String(seen.pid),
       startedAt: seen.startedAt ?? null, fingerprint, at: now };
@@ -274,6 +311,7 @@ export class AutoContinueResume {
       if (blocked.has(session)) continue;
       const attempts = this.rows.filter((row) => row.phase === "attempt" && now - rowAt(row) < RESUME_WINDOW_MS);
       const skip = this.switchedOff() ? "switch-off"
+        : this.releasedBySecretary(entries, base) ? "secretary-same-stop"
         : attempts.filter((row) => row.session === session).length >= SESSION_RESUMES_PER_WINDOW ? "session-hourly-cap"
         : attempts.length >= TOTAL_RESUMES_PER_WINDOW ? "total-hourly-cap" : null;
       if (skip) {

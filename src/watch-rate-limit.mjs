@@ -17,12 +17,39 @@ export const USAGE_LIMIT_LINE = new RegExp(
   "iu"
 );
 
+const FINAL_429 = /^\s*[■✕×]\s*.*(?:exceeded retry limit|429 Too Many Requests)/iu;
+const last429 = lines => lines.findLastIndex(line => FINAL_429.test(line));
+
+// 429 줄과 입력창 사이에 AI의 확실한 새 응답이 있는가(KDN-TODO-034). 있으면 이미 회복된 화면이다.
+// 확실한 응답 = 첫 칸 `• ` 뒤가 한글로 시작하거나 문장 부호로 끝나는 줄. codex는 도구 실행·상태 안내에도 `•`를 쓰므로
+// 아는 머리말과 바로 아래에 `└`·`│`가 붙은 줄은 뺀다. 우편 안내 블록 안의 줄, 뒤에 다른 오류 줄이 있는 화면도 확실하지 않다.
+// 확실하지 않으면 모두 지금처럼 429로 본다.
+const CODEX_STATUS = new RegExp('^•\\s+(?:Ran|Running|Explor(?:ed|ing)|Edited|Added|Deleted|Updated|Proposed|Call(?:ed|ing)'
+  + '|Search(?:ed|ing)|Open(?:ed|ing)|Brows(?:ed|ing)|View(?:ed|ing)|Generated|Wait(?:ed|ing)|Interacted|Spawned'
+  + '|Work(?:ed|ing)|Reconnecting|Context|Model|Fast|Permissions|You)\\b', 'u');
+const AI_REPLY = /^•\s+(?:\p{Script=Hangul}|\S.*[.!?]\s*$)/u;
+function repliedAfter(lines, index) {
+  let replied = false, notice = false;
+  for (let at = index + 1; at < lines.length && !/^\s*›/u.test(lines[at]); at++) {
+    const line = lines[at];
+    if (/^\s*\[감시sh\]/u.test(line)) notice = true;
+    if (notice) { if (/별개입니다\.?\s*$/u.test(line)) notice = false; continue; }
+    if (/^\s*[■✕×]/u.test(line)) replied = false;
+    else if (AI_REPLY.test(line) && !CODEX_STATUS.test(line) && !/^\s*[└│]/u.test(lines[at + 1] ?? '')) replied = true;
+  }
+  return replied;
+}
+const recovered429 = screen => {
+  const lines = typeof screen === 'string' ? screen.split('\n') : [], index = last429(lines);
+  return index >= 0 && repliedAfter(lines, index);
+};
+
 // Only a terminal CLI error followed by an empty prompt; tool/API output is not a resume signal.
 export function terminal429(screen, now) {
   if (typeof screen !== 'string') return null;
   const lines = screen.split('\n');
-  const index = lines.findLastIndex(line => /^\s*[■✕×]\s*.*(?:exceeded retry limit|429 Too Many Requests)/iu.test(line));
-  if (index < 0) return null;
+  const index = last429(lines);
+  if (index < 0 || repliedAfter(lines, index)) return null;
   // 그 429보다 아래(더 최근)에 사용 한도 줄이 있으면 지금의 오류는 사용 한도다 — 지난 429를 다시 재개하지 않는다(재개해도 같은 한도에 걸린다).
   if (lines.slice(index + 1).some(line => USAGE_LIMIT_LINE.test(line))) return null;
   const tail = lines.slice(index).join('\n');
@@ -38,7 +65,8 @@ export function terminal429(screen, now) {
   let afterMs = 0;
   if (retry !== undefined) {
     afterMs = /^\d+(?:\.\d+)?$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - now;
-    if (!Number.isFinite(afterMs)) return {blocked: true};
+    // 값을 못 읽으면 재개하지 않는다. 명시 한도 문구가 함께 있을 때만 실제 한도다(KDN-TODO-035).
+    if (!Number.isFinite(afterMs)) return hardLimit.test(error) ? {blocked: true} : {blocked: true, unreadRetry: true};
   }
   // Include preceding error occurrences to distinguish a new failure from retained scrollback.
   const fingerprint = createHash('sha256').update(lines.slice(0,index + 1).filter(line => /^\s*[■✕×]/u.test(line)).join('\n') + error).digest('hex');
@@ -109,9 +137,14 @@ export class RateLimitRetry {
       const emit = (action, more = {}) => this.record({kind:'rate-limit-retry', by:'watch', key, role:seen.role,
         session, pid:seen.pid, at:now, action, ...(solo ? {solo:true} : {}), ...more});
       const pending = last?.action === 'scheduled';
-      const notify = reason => solo || this.alerts.push({id:`rate-limit:${key}`,kind:'한도',level:'AMBER',
+      const notify = (reason, id = 'rate-limit') => solo || this.alerts.push({id:`${id}:${key}`,kind:'한도',level:'AMBER',
         role:seen.role,session,line:reason});
-      if(eligible && error?.blocked)notify('명시 한도/재시도 시각 확인 필요 — 자동 재개 제외');
+      // 읽지 못한 Retry-After는 한도인지 모른다. id를 달리해 교대 명령이 붙지 않고(watch-limit-fallback.mjs는 `rate-limit:`만 본다)
+      // 같은 세대에 실제 한도가 뒤따르면 그 경보가 중복으로 가려지지 않는다.
+      if(eligible && error?.unreadRetry) {
+        notify('다시 시도할 시각을 읽지 못함 — 사용 한도인지는 모름. 자동 재개하지 않으니 창을 확인하세요', 'rate-limit-unread');
+      }
+      else if(eligible && error?.blocked)notify('명시 한도/재시도 시각 확인 필요 — 자동 재개 제외');
       const inputAfter = since => (handle?.view === 'projected' ? handle.facts.inputs.get(seen.role) > since
         : entries.some(e => e.kind === 'send' && e.transport !== 'mailbox' && e.role === seen.role && Date.parse(e.t) > since));
       const newInput = pending && inputAfter(last.at);
@@ -122,8 +155,10 @@ export class RateLimitRetry {
       const prior = () => ({priorFingerprint:last.fingerprint, scheduledAt:last.at});
       if (!eligible || !error || error.blocked) {
         // 새 지시와 화면 변경(입력창 글자·작업 중 표시)이 겹치면 새 지시로 본다.
+        // 회복된 화면(새 응답)이면 지문을 남긴다: 같은 429 화면이 다시 보여도 다시 예약하지 않는다(재개를 늘리지 않는다).
         if (newInput) cancelForInput();
-        else if (pending) emit('cancelled', {reason:'inactive-or-screen-changed', ...prior()});
+        else if (pending) emit('cancelled', {reason:'inactive-or-screen-changed',
+          ...(eligible && recovered429(seen.screen) ? {fingerprint:last.fingerprint} : prior())});
         continue;
       }
       const taskId = assigned[0]?.taskId, execution = solo ? undefined : executionOf(assigned[0]);
