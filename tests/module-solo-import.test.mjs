@@ -66,6 +66,8 @@ test('우편함과 업무 상태 메시지를 불러와도 바닥 모듈은 읽�
   }
   // 우편함 쪽 모듈(watch-role-state·handover 등)이 잠금·지문을 가져다 쓰는 파일이다. 여기가 바닥을 부르면 위 경계가 다시 뚫린다.
   assert.equal(loaded('secretary-resume.mjs').includes('floor.mjs'), false, 'secretary-resume.mjs가 바닥을 불러온다');
+  // 시작 명령(start-as.mjs)은 설정을 불러온다. 설정이 거꾸로 부르면 순환이 된다(KDN-TODO-390 검수).
+  assert.equal(loaded('runner-settings.mjs').includes('start-as.mjs'), false, 'runner-settings.mjs가 시작 명령을 불러온다');
 });
 
 // 명령은 시간당 수백 번 시작한다. 쓰지 않는 준비를 시작할 때 하면 모든 명령이 늦어진다(네 가지에 약 25ms, KDN-TODO-1127).

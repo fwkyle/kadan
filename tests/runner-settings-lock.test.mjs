@@ -10,6 +10,7 @@ import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
 import {setTimeout as delay} from 'node:timers/promises';
 import {lockedSettings, readSettings, setFavorites} from '../src/runner-settings.mjs';
+import {acquireOwnedDirLock} from '../src/dir-lock.mjs';
 import {processStartToken} from '../src/heavy-limit.mjs';
 
 const MODULE = JSON.stringify(new URL('../src/runner-settings.mjs', import.meta.url).href);
@@ -213,4 +214,76 @@ test('풀 때 남의 잠금은 건드리지 않는다: 쥔 사이 사람이 치�
     leave(home, other);
   }, quiet);
   assert.deepEqual(snapshot(lockOf(home)), [[OWNER, JSON.stringify(other)]]);
+});
+
+// 주인 파일을 쓰는 첫 번째 호출만 실패시킨다. leavePartial이면 파일이 생긴 뒤(디스크 가득 참) 실패한다.
+function failOwnerWriteOnce(run, {leavePartial = false} = {}) {
+  const real = fs.writeFileSync;
+  let failed = 0;
+  fs.writeFileSync = (file, ...rest) => {
+    if (!failed && path.basename(String(file)).startsWith('owner-')) {
+      failed++;
+      if (leavePartial) real(file, '{');
+      throw Object.assign(new Error('주인 쓰기 실패'), {code: leavePartial ? 'ENOSPC' : 'EMFILE'});
+    }
+    return real(file, ...rest);
+  };
+  try { run(); } finally { fs.writeFileSync = real; }
+  assert.equal(failed, 1, '주인 쓰기를 한 번 실패시켰다');
+}
+
+test('주인 파일을 쓰지 못하면 방금 만든 잠금 폴더를 치워 다음 저장이 막히지 않는다', () => {
+  for (const leavePartial of [false, true]) {
+    const home = newHome();
+    failOwnerWriteOnce(() => assert.throws(
+      () => lockedSettings(home, () => assert.fail('잡지 못했다'), quiet), /주인 쓰기 실패/), {leavePartial});
+    assert.equal(fs.existsSync(lockOf(home)), false, `부분 쓰기 ${leavePartial}`);
+    assert.equal(saveFavorite(home).revision, 2);
+    // 복원 잠금이 쓰는 기본 해제 방식도 같다.
+    const lock = path.join(home, 'plain-lock');
+    failOwnerWriteOnce(() => assert.throws(
+      () => acquireOwnedDirLock(lock, {waitMs: 0, bootTime: () => BOOT}), /주인 쓰기 실패/), {leavePartial});
+    assert.equal(fs.existsSync(lock), false, `기본 해제, 부분 쓰기 ${leavePartial}`);
+  }
+  // 되찾은 잠금에 새 주인을 못 적은 경우도 빈 폴더를 남기지 않는다.
+  const home = newHome();
+  leave(home, {pid: deadPid(), bootTimeMs: BOOT, startedAt: BOOT + 1000});
+  failOwnerWriteOnce(() => assert.throws(
+    () => lockedSettings(home, () => assert.fail('잡지 못했다'), quiet), /주인 쓰기 실패/));
+  assert.equal(fs.existsSync(lockOf(home)), false);
+  assert.equal(trashed(home).length, 1);
+});
+
+test('휴지통으로 옮기지 못하면 기다리는 시간을 다 쓰지 않고 한 번만 해 보고 거절한다', () => {
+  const home = newHome(), lock = lockOf(home);
+  leave(home, {pid: deadPid(), bootTimeMs: BOOT, startedAt: BOOT + 1000});
+  const before = snapshot(lock);
+  let calls = 0;
+  const discard = () => { calls++; throw new Error('못 옮김'); };
+  const from = performance.now();
+  assert.equal(acquireOwnedDirLock(lock, {waitMs: 5000, platform: 'darwin', bootTime: () => BOOT, discard, reclaimEnded: true}), null);
+  assert.equal(calls, 1);
+  fs.writeFileSync(path.join(home, 'trash-setting.json'), '{깨짐');
+  assert.throws(() => lockedSettings(home, () => assert.fail('되찾음'), {...quiet, waitMs: 5000}), /TRASH_SETTING_CORRUPT/);
+  const took = performance.now() - from;
+  assert.ok(took < 2500, `둘 다 기다리지 않고 끝난다: ${took.toFixed(0)}ms`);
+  assert.deepEqual(snapshot(lock), before);
+});
+
+test('부팅 시각·시작 표지를 읽다 예외가 나도 저장은 되고, 남은 잠금은 주인 모름으로 보아 손대지 않는다', () => {
+  const boom = () => { throw new Error('boom'); };
+  const free = newHome();
+  assert.equal(lockedSettings(free, () => {
+    const owner = JSON.parse(snapshot(lockOf(free))[0][1]);
+    assert.deepEqual([owner.pid, owner.bootTimeMs, owner.startToken], [process.pid, null, null]);
+    return 'ran';
+  }, {...quiet, bootTime: boom, startToken: boom}), 'ran');
+  assert.equal(fs.existsSync(lockOf(free)), false);
+  const home = newHome();
+  leave(home, {pid: deadPid(), bootTimeMs: BOOT, startedAt: BOOT + 1000});
+  const before = snapshot(lockOf(home));
+  assert.throws(() => lockedSettings(home, () => assert.fail('되찾음'), {...quiet, bootTime: boom, startToken: boom}),
+    /주인을 확인할 수 없는 잠금/);
+  assert.deepEqual(snapshot(lockOf(home)), before);
+  assert.deepEqual(trashed(home), []);
 });

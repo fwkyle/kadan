@@ -4,7 +4,9 @@
 // 기존처럼 실패한다. 멈춘 잠금은 지우지 않는다 — 원인을 모르는 잠금은 사람이 확인한다.
 // 주인을 적는 잠금은 아래 acquireOwnedDirLock이 따로 맡는다(secretary-resume의 복원 잠금, runner-settings의 설정 잠금). acquireDirLock의 동작은 그대로다.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import {spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {lockOwnerState, processStartToken} from './heavy-limit.mjs';
 
@@ -57,6 +59,15 @@ const attempt = read => { try { return read(); } catch { return null; } };
 const OWNER_RECHECK_MS = 500;
 const positive = value => Number.isFinite(value) && value > 0;
 
+// 이번 부팅 시각(ms, 모르면 NaN).
+export function systemBootTime({platform = process.platform, run = spawnSync, now = Date.now(),
+  uptime = os.uptime} = {}) {
+  if (platform !== 'darwin') return now - uptime() * 1000;
+  const result = run('sysctl', ['-n', 'kern.boottime'], {encoding: 'utf8', timeout: 5000});
+  const seconds = result.status === 0 && String(result.stdout).match(/\bsec\s*=\s*(\d+)/)?.[1];
+  return seconds ? Number(seconds) * 1000 : NaN;
+}
+
 // 잠금 폴더의 주인 상태(읽기만 한다). 되찾기와 doctor가 같은 판정을 쓴다. {state, pid, file}
 //   alive: 주인이 살아 있다(다른 프로세스라고 증명하지 못한 것 포함) · past-boot: 지난 부팅의 주인이고 지금 없다
 //   ended: 이번 부팅의 주인인데 끝났다 · unknown: 그 밖의 전부(주인 없음·깨짐·너무 큼·시각이 서로 맞지 않음·부팅을 모름)
@@ -101,26 +112,33 @@ export function ownedLockState(lock, {platform = process.platform, bootTime, boo
 // 지우기(unlink)로 겨루지 않는다: macOS는 같은 파일을 동시에 지운 여럿에게 모두 성공을 준다(2026-12-31 실측, 300판 중 299판).
 // 옮기지 못하면 원래 이름으로 되돌린다. 이 사이에 죽으면 모르는 파일이 든 잠금으로 남아 사람이 확인한다.
 // reclaimEnded(기본 꺼짐): 이번 부팅에서 끝난 주인의 잠금도 되찾고, 기다리는 동안 주인이 죽는 것도 본다.
+//   휴지통으로 못 옮기면 다시 해도 같으므로 기다리지 않고 끝낸다.
 // releaseByRename(기본 꺼짐): 풀 때 폴더 이름부터 바꾼다. 이름이 바뀌는 순간 풀리므로 도중에 죽어도 빈 잠금이 남지 않고,
 //   옮긴 폴더(.released-*)는 못 지워도 해제는 성공이다.
 export function acquireOwnedDirLock(lock, { waitMs = LOCK_WAIT_MS, discard, platform = process.platform, bootTime,
   bootId = readBootId, startToken = processStartToken, reclaimEnded = false, releaseByRename = false }) {
+  let stuck = false;   // 옛 주인 기록을 휴지통으로 옮기지 못했다
   const takeOver = () => {
     const {state, file: stale} = ownedLockState(lock, { platform, bootTime, bootId, startToken });
     if (state !== 'past-boot' && !(reclaimEnded && state === 'ended')) return false;
     const claimed = path.join(lock, `claimed-${randomUUID()}.json`);
     try { fs.renameSync(stale, claimed); } catch { return false; }
     try { discard(claimed, path.basename(stale)); return true; }
-    catch { try { fs.renameSync(claimed, stale); } catch { /* 모르는 파일이 든 잠금으로 남는다 */ } return false; }
+    catch {
+      stuck = true;
+      try { fs.renameSync(claimed, stale); } catch { /* 모르는 파일이 든 잠금으로 남는다 */ }
+      return false;
+    }
   };
   const waitOrTakeOver = () => {
     if (!reclaimEnded) return acquireDirLock(lock, { waitMs });
     const deadline = Date.now() + waitMs;
-    for (;;) {
+    while (!stuck) {
       const left = Math.max(0, deadline - Date.now());
       if (acquireDirLock(lock, { waitMs: Math.min(OWNER_RECHECK_MS, left) }) || takeOver()) return true;
       if (!left) return false;
     }
+    return false;
   };
   if (!acquireDirLock(lock, { waitMs: 0 }) && !takeOver() && !waitOrTakeOver()) return null;
   const owner = path.join(lock, `owner-${randomUUID()}.json`);
@@ -145,7 +163,8 @@ export function acquireOwnedDirLock(lock, { waitMs = LOCK_WAIT_MS, discard, plat
       bootTimeMs: attempt(bootTime), ...(platform === 'linux' ? { bootId: attempt(bootId) } : {}), startedAt: Date.now() }) + '\n';
     fs.writeFileSync(owner, body, { flag: 'wx', mode: 0o600 });
   } catch (error) {
-    try { release(); } catch { /* 원래 오류를 알린다 */ }
+    // 주인 파일이 생기기 전에 실패했으면 방금 얻은 폴더는 비어 있다. rmdir은 빈 폴더만 지운다.
+    try { if (fs.existsSync(owner)) release(); else fs.rmdirSync(lock); } catch { /* 원래 오류를 알린다 */ }
     throw error;
   }
   return release;

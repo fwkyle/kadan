@@ -7,13 +7,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {
-  blockModel, isArgvSafeModel, readSettings, readSettingsFile, removeRunnerModel, setExtraReviewers, setFallback,
+  addPreset, blockModel, isArgvSafeModel, readSettings, readSettingsFile, removeRunnerModel, setExtraReviewers, setFallback,
   setFavorites, setRole, setRunnerModel, setSeniors, settingsPath, SETTINGS_ROLES, unblockModel,
 } from '../src/runner-settings.mjs';
 import {importPreset} from '../src/runner-export.mjs';
 import {saveMachine} from '../src/runner-machine.mjs';
 import {MACHINE_ROLES} from '../src/runner-slots.mjs';
 import {NAME_PATTERN} from '../src/runner-table.mjs';
+import {createWallServer} from '../src/wall.mjs';
 
 const OPTION_LIKE = ['-p', '--print', '-model[1m]'], SPACED = ['good one', ' good', 'good\t', '--print x'];
 const BAD = [...OPTION_LIKE, ...SPACED];
@@ -107,6 +108,81 @@ test('이미 저장된 나쁜 이름: 읽기는 그대로 되고, 지우기·차
   setFavorites(home, {items: [], ...meta(home)});
   for (const model of ['-p', '--print', 'good one']) removeRunnerModel(home, {runner: 'demo', model, ...meta(home)});
   assert.ok(!readSettings(home).runners.demo.models.some(item => ['-p', '--print', 'good one'].includes(item.model)));
+});
+
+test('프리셋 복사: 원본에 옛 이름이 남아 있으면 새 프리셋에 옮기지 않고 거절한다', () => {
+  const slots = {
+    '역할 값': settings => { settings.presets.A.roles.worker.model = '-p'; },
+    '빈칸 든 역할 값': settings => { settings.presets.A.roles.worker.model = 'good one'; },
+    '시니어 목록': settings => { settings.presets.A.roles.senior = [{runner: 'agy', model: 'good'}, {runner: 'codex', model: '-p'}]; },
+    '대체 후보': settings => { settings.presets.A.fallback = {worker: [{runner: 'demo', model: 'other'}, {runner: 'demo', model: '--print'}]}; },
+  };
+  for (const [label, edit] of Object.entries(slots)) {
+    const home = makeHome({edit}), before = fs.readFileSync(settingsPath(home), 'utf8');
+    for (const from of [undefined, 'A'])
+      assert.throws(() => addPreset(home, {name: 'Copy', from, ...meta(home)}), /복사할 프리셋 A의 .*모델 이름/, label);
+    assert.equal(fs.readFileSync(settingsPath(home), 'utf8'), before, label);
+  }
+  const home = makeHome({edit: settings => { settings.presets.A.fallback = {worker: [{runner: 'demo', model: 'other'}]}; }});
+  assert.deepEqual(addPreset(home, {name: 'Copy', ...meta(home)}).presets.Copy.fallback.worker, [{runner: 'demo', model: 'other'}]);
+  // machine 칸이 있으면 옮기지 않는 자리(슈퍼감독 등)에 남은 옛 값은 복사를 막지 않는다.
+  const split = makeHome({machine: true, edit: settings => { settings.presets.A.roles.super = {runner: 'demo', model: '-p'}; }});
+  assert.equal(addPreset(split, {name: 'Copy', ...meta(split)}).presets.Copy.roles.super, undefined);
+});
+
+// 세 목록의 저장 함수·지금 값·이 목록에 쓸 이름. 옛 값이 둘 이상이어도 하나씩 뺄 수 있어야 한다.
+const LISTS = {
+  '즐겨찾기': {save: setFavorites, read: s => s.favorites ?? [], put: (s, list) => { s.favorites = list; }},
+  '대체 후보': {save: (home, args) => setFallback(home, {role: 'worker', ...args}),
+    read: s => s.presets.A.fallback?.worker ?? [], put: (s, list) => { s.presets.A.fallback = {worker: list}; }},
+  '추가 검수자': {save: setExtraReviewers, read: s => s.extraReviewers ?? [], put: (s, list) => { s.extraReviewers = list; }},
+};
+test('목록에 옛 이름이 둘 이상 남아도 하나씩 뺄 수 있고, 새로 넣거나 바꿔 넣는 것은 계속 거절한다', () => {
+  const item = model => ({runner: 'demo', model}), [p, print, x, good] = ['-p', '--print', '-model[1m]', 'good'].map(item);
+  for (const [label, {save, read, put}] of Object.entries(LISTS)) {
+    const home = makeHome({edit: settings => put(settings, [p, print, good])});
+    const set = items => save(home, {items, ...meta(home)});
+    for (const [what, items] of Object.entries({
+      '새 이름 추가': [p, print, good, x], '하나 빼고 새 이름': [print, x], '같은 수로 바꾸기': [p, print, x],
+      '옛 값이 남은 채 순서만 바꾸기': [print, p, good], '옛 값을 두고 바른 이름 추가': [p, item('other')],
+    })) refused(home, () => set(items), `${label}: ${what}`);
+    set([print, good]);
+    set([print]);
+    set([]);
+    assert.deepEqual(read(readSettings(home)), [], label);
+    refused(home, () => set([p]), `${label}: 뺀 이름을 다시 넣기`);
+  }
+});
+
+test('대시보드 저장도 같다: 옛 즐겨찾기·대체 후보를 하나씩 빼고, 새 옵션 이름과 프리셋 복사는 409로 거절한다', async () => {
+  const old = ['-p', '--print'].map(model => ({runner: 'demo', model}));
+  const home = makeHome({edit: settings => { settings.favorites = old; settings.presets.A.fallback = {worker: old}; }});
+  const snapshot = () => ({center: null, entries: [], tree: [], ledgerLines: 0, collectedAt: new Date()});
+  const server = createWallServer(snapshot, {home, cacheSec: 0});
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const token = (await (await fetch(base)).text()).match(/name="token" value="([a-f0-9]+)"/)[1];
+    const post = async (route, form) => {
+      const response = await fetch(base + route, {method: 'POST', redirect: 'manual', headers: {origin: base},
+        body: new URLSearchParams({token, revision: readSettings(home).revision, reason: '시험', ...form})});
+      return {status: response.status, text: await response.text()};
+    };
+    const copy = await post('/runners/preset-add', {preset: 'Copy', from: 'A'});
+    assert.equal(copy.status, 409, copy.text); assert.match(copy.text, /복사할 프리셋 A의 worker/);
+    const lists = {'/runners/favorite': {}, '/runners/fallback': {role: 'worker'}};
+    for (const [route, form] of Object.entries(lists)) {
+      const added = await post(route, {...form, op: 'add', runner: 'demo', model: OPTION_LIKE[2]});
+      assert.equal(added.status, 409, `${route}: ${added.text}`);
+      for (const step of [1, 2]) {
+        const removed = await post(route, {...form, op: 'remove:1'});
+        assert.ok(removed.status < 400, `${route} ${step}번째 빼기: ${removed.status} ${removed.text}`);
+      }
+    }
+    const saved = readSettings(home);
+    assert.equal(saved.favorites, undefined); assert.equal(saved.presets.A.fallback.worker, undefined);
+    assert.deepEqual(Object.keys(saved.presets), ['A']);
+  } finally { await new Promise(resolve => server.close(resolve)); }
 });
 
 // 새 검사가 쓰던 이름을 막지 않는지: 저장소의 예시 설정·시험 자료에서 모델 이름을 모두 뽑아 본다.

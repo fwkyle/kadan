@@ -7,9 +7,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {shellArg} from './adopt-permissions.mjs';
-import {LOCK_WAIT_MS, acquireOwnedDirLock, ownedLockState} from './dir-lock.mjs';
+import {LOCK_WAIT_MS, acquireOwnedDirLock, ownedLockState, systemBootTime} from './dir-lock.mjs';
 import {processStartToken} from './heavy-limit.mjs';
-import {systemBootTime} from './server-restore-runtime.mjs';
 import {TRASH_RECOVERY_HINT, moveToTrash, resolveTrash} from './trash-dir.mjs';
 import {assertCompareShape, assertCompareUnchanged, assertComparePresetMutable} from './compare-policy.mjs';
 import {withInlineScreen} from './inline-screen.mjs';
@@ -215,8 +214,17 @@ export function assertSeniorShape(list) {
 export const isArgvSafeModel = value => typeof value === 'string' && NAME_PATTERN.test(value) && !value.startsWith('-');
 // 저장할 때 모든 역할·대체 후보·실행기 모델 목록이 같이 쓰는 이름 검사(KDN-TODO-470). 이미 저장된 설정을 읽을 때는 부르지 않는다.
 function assertModelName(model) {
+  if (typeof model !== 'string' || !VALUE.test(model))
+    throw new Error(`모델 이름에는 영문·숫자·./-[]만 쓴다: ${JSON.stringify(model)}`);
   if (!isArgvSafeModel(model))
     throw new Error(`모델 이름은 \`-\`로 시작할 수 없다(실행 명령에서 옵션으로 읽힌다): ${JSON.stringify(model)}`);
+}
+// 목록에서 빼기만 하는 저장인가: 지금 목록보다 짧고 새 항목이 없다. 그때는 남는 옛 이름을 다시 따지지 않는다.
+// 따지면 옛 이름이 둘 이상일 때 하나씩 뺄 수 없다.
+function onlyRemoves(before, list) {
+  const key = item => JSON.stringify([item?.runner, item?.model, item?.effort || null]);
+  const kept = new Set([].concat(before).map(key));
+  return list.length < before.length && list.every(item => kept.has(key(item)));
 }
 export function assertSeniorModel({runner, model}) {
   if (runner === SENIOR_SCRIPT_RUNNER || isArgvSafeModel(model)) return;
@@ -247,7 +255,8 @@ const takesEffort = (settings, role, runner, key = role === 'explain' ? 'exec' :
 export const lacksEffort = (settings, role, {runner, effort}, key) =>
   takesEffort(settings, role, runner, key) && !String(effort ?? '').trim();
 
-export function checkChoice(settings, role, {runner, model, effort}, options, {checkBlocked = true} = {}) {
+export function checkChoice(settings, role, {runner, model, effort}, options,
+  {checkBlocked = true, checkName = true} = {}) {
   if (![runner, model].every(v => typeof v === 'string' && VALUE.test(v)) || (effort != null && !VALUE.test(effort)))
     throw new Error('실행기·모델·강도에는 영문·숫자·./-[]만 쓴다');
   const choices = runnerChoices(settings, runner, options);
@@ -256,7 +265,7 @@ export function checkChoice(settings, role, {runner, model, effort}, options, {c
   else if (role === SECRETARY_ROLE && secretaryRunnerProblem(settings, runner))
     throw new Error(`비서 자리는 같은 대화로 다시 열 수 있는 실행기만 고를 수 있다: ${runner} — ${secretaryRunnerProblem(settings, runner)}`
       + `(지금 고를 수 있는 실행기: ${secretaryRunners(settings).join(', ') || '없음'})`);
-  assertModelName(model);
+  if (checkName) assertModelName(model);
   if (!choices.has(model)) throw new Error(`${runner}에서 고를 수 없는 모델: ${model}`);
   const efforts = choices.get(model);
   // 설명 AI는 대화형 spawn 틀이 아니라 한 번 호출(exec) 틀로 부른다. 틀이 없으면 이 실행기는 고를 수 없다.
@@ -462,7 +471,9 @@ export function lockedSettings(home, apply, {waitMs = LOCK_WAIT_MS, bootTime = s
   };
   // 주인 기록에 적을 값은 외부 명령(ps·sysctl)으로 읽는다. 잡기 전에 읽어 두어,
   // 잡은 뒤 기록하기 전에 죽어 주인 없는 잠금이 남을 틈을 줄인다.
-  const boot = bootTime(), own = startToken(process.pid);
+  // 읽다 예외가 나면 모르는 값(null)으로 둔다.
+  const read = run => { try { return run(); } catch { return null; } };
+  const boot = read(bootTime), own = read(() => startToken(process.pid));
   const known = {...identity, bootTime: () => boot, startToken: pid => (pid === process.pid ? own : startToken(pid))};
   const release = acquireOwnedDirLock(lock, {...known, waitMs, discard, reclaimEnded: true, releaseByRename: true});
   if (!release) throw new Error(lockRefusal(home, lock, known, blocked));
@@ -829,7 +840,18 @@ export function addPreset(home, {name, from, ...meta}) {
     const source = from ?? next.activePreset;
     if (!Object.hasOwn(next.presets, source)) throw new Error(`복사할 프리셋이 없다: ${source}`);
     // machine 칸이 있는 파일에서는 원본에 다섯 자리 값이 남아 있어도 네 자리만 복제한다(runner-slots.mjs).
-    next.presets[name] = {...presetSlotsOnly(next, structuredClone(next.presets[source])), label: `${source} 복사`};
+    const copy = presetSlotsOnly(next, structuredClone(next.presets[source]));
+    // 옛 설정에 남은 옵션 모양 이름을 새 프리셋으로 옮기지 않는다.
+    const copied = [...Object.entries(copy.roles ?? {}),
+      ...Object.entries(copy.fallback ?? {}).map(([role, items]) => [`${role} 대체 후보`, items])];
+    for (const [where, value] of copied) {
+      for (const item of [].concat(value)) {
+        if (item?.model == null) continue;
+        try { assertModelName(item.model); }
+        catch (error) { throw new Error(`복사할 프리셋 ${source}의 ${where}: ${error.message}`); }
+      }
+    }
+    next.presets[name] = {...copy, label: `${source} 복사`};
     return {preset: name, from: source, after: next.presets[name]};
   });
 }
@@ -938,14 +960,14 @@ export function setFallback(home, {role, items, preset, ...meta}) {
     if (!machine && !Object.hasOwn(next.presets, name)) throw new Error(`없는 프리셋: ${name}`);
     const slot = machine ?? next.presets[name];
     const list = items.map(({runner, model, effort}) => ({runner, model, ...(effort != null && effort !== '' ? {effort} : {})}));
+    const before = slot.fallback?.[role] ?? [], checkName = !onlyRemoves(before, list);
     if (role === HARD_ROLE) assertHardFallbackHasSlot(Boolean(slot.roles[HARD_ROLE]), list);
     list.forEach((item, i) => {
-      try { checkChoice(next, role, item, readCodexModels ? {readCodexModels} : {}); }
+      try { checkChoice(next, role, item, readCodexModels ? {readCodexModels} : {}, {checkName}); }
       catch (error) { throw new Error(`폴백 ${i + 1}번: ${error.message}`); }
     });
     const seen = new Set(list.map(item => JSON.stringify(item)));
     if (seen.size !== list.length) throw new Error('같은 폴백 항목이 두 번 있다');
-    const before = slot.fallback?.[role] ?? [];
     if (JSON.stringify(before) === JSON.stringify(list)) throw new Error('바뀐 것이 없다');
     slot.fallback = {...(slot.fallback ?? {}), [role]: list};
     if (!list.length) delete slot.fallback[role];
@@ -961,14 +983,14 @@ export function setExtraReviewers(home, {items, ...meta}) {
   const {readCodexModels, ...rest} = meta;
   return change(home, {...rest, action: 'extra-reviewers'}, next => {
     const list = items.map(({runner, model, effort}) => ({runner, model, ...(effort != null && effort !== '' ? {effort} : {})}));
+    const before = next.extraReviewers ?? [], checkName = !onlyRemoves(before, list);
     list.forEach((item, i) => {
       try {
-        checkChoice(next, 'reviewer', item, readCodexModels ? {readCodexModels} : {});
+        checkChoice(next, 'reviewer', item, readCodexModels ? {readCodexModels} : {}, {checkName});
         if (!modelFamily(item.model, next.families)) throw new Error(`${item.model}의 계열을 모른다 — 작업자와 다른 계열인지 확인할 수 없다(설정의 families 규칙에 없는 이름)`);
       } catch (error) { throw new Error(`추가 검수자 ${i + 1}번: ${error.message}`); }
     });
     if (new Set(list.map(item => `${item.runner}:${item.model}`)).size !== list.length) throw new Error('같은 실행기·모델 추가 검수자가 두 번 있다');
-    const before = next.extraReviewers ?? [];
     if (JSON.stringify(before) === JSON.stringify(list)) throw new Error('바뀐 것이 없다');
     next.extraReviewers = list;
     if (!list.length) delete next.extraReviewers;
@@ -988,12 +1010,12 @@ export function setFavorites(home, {items, ...meta}) {
   const {readCodexModels, ...rest} = meta;
   return change(home, {...rest, action: 'favorite'}, next => {
     const list = items.map(({runner, model, effort}) => ({runner, model, ...(effort != null && effort !== '' ? {effort} : {})}));
+    const before = next.favorites ?? [], checkName = !onlyRemoves(before, list);
     list.forEach((item, i) => {
-      try { checkChoice(next, null, item, readCodexModels ? {readCodexModels} : {}, {checkBlocked: false}); }
+      try { checkChoice(next, null, item, readCodexModels ? {readCodexModels} : {}, {checkBlocked: false, checkName}); }
       catch (error) { throw new Error(`즐겨찾기 ${i + 1}번: ${error.message}`); }
     });
     if (new Set(list.map(item => JSON.stringify(item))).size !== list.length) throw new Error('이미 즐겨찾기에 있다');
-    const before = next.favorites ?? [];
     if (JSON.stringify(before) === JSON.stringify(list)) throw new Error('바뀐 것이 없다');
     next.favorites = list;
     if (!list.length) delete next.favorites;
