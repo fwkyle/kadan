@@ -146,6 +146,12 @@ export class ChoiceDialogWatch {
       ? { result: "skipped", reason: "already-attempted" }
       : { result: outcome.result, reason: outcome.reason });
     let prev = this.attempts.get(session);
+    // 처음 본 화면이 fenceUnsure면 여기서 끝낸다: 다시 읽은 화면은 접힌 줄을 합쳐 누를 수 있는 창으로 보일 수 있다(tmux `-J`).
+    // 원장 조회·화면 재읽기·키가 모두 없다. 이 세대에 이미 시도한 결과가 메모리에 있으면 그 이유를 먼저 쓴다.
+    if (dialog?.fenceUnsure) {
+      if (prev?.generation === generation && !accountPairGate(prev.outcome, dialog.account, null)) return again(prev.outcome);
+      return this.copy && CLAUDE.test(String(seen.harness ?? "")) ? { result: "skipped", reason: "fence-unsure" } : null;
+    }
     if (prev?.generation !== generation) {
       // 자동 선택을 아예 하지 않는 역할(키 묶음 없음·claude가 아님)은 원장도 찾아보지 않는다.
       if (!this.copy || !CLAUDE.test(String(seen.harness ?? ""))) return null;

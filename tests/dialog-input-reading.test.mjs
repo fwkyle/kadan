@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import {claudeLimitLine} from '../src/claude-limit-line.mjs';
 import {accountSwitchDialog, accountCopyConfirm, choiceDialog, genericChoiceDialog, normalPromptAtEnd} from '../src/choice-dialog.mjs';
 import {ChoiceDialogWatch} from '../src/watch-choice-dialog.mjs';
+import {autoCopyAccount} from '../src/account-copy.mjs';
+import {attachWatchLedgerHandle} from '../src/watch-ledger-handle.mjs';
 import {formatAlertBody} from '../src/watch-alert-body.mjs';
 import {dedupAlerts} from '../src/watch.mjs';
 import {HOLD_REASONS} from '../src/dashboard-band.mjs';
@@ -71,6 +73,83 @@ test('552 새로 알아본 창은 같은 계정 쌍을 다시 누르는 근거(�
       assert.equal(choiceDialog(screen).fenceUnsure, true, name);
       watch.trackWindow('kadan-qa-a', seen(screen), choiceDialog(screen), 2);
       assert.equal(watch.windows.has('kadan-qa-a'), false, name);
+    }
+  }
+});
+
+// 감시기가 처음 본 화면(observed)과 누르기 직전에 다시 읽은 화면(reread)이 다를 때. 키를 받으면 실제처럼 다음 화면으로 넘어간다.
+async function observeThenReread(observed, reread, {prior = [], attempt = null} = {}) {
+  const f = {keys: [], records: [], reads: 0, lookups: 0}, entries = [];
+  const frames = [reread, S.copyConfirm({marked: 0}), `${RULE}\n❯ \n${RULE}`];
+  attachWatchLedgerHandle(entries, {kind: () => { f.lookups++; return prior; }});
+  const watch = new ChoiceDialogWatch({home: process.env.KADAN_HOME, sleep: async () => {}, writeSample: () => null,
+    record: e => f.records.push(e.phase ?? e.result),
+    copy: {read: () => { f.reads++; return frames[Math.min(f.keys.length, 2)]; }, paneLive: () => true,
+      key: (_role, name, _pid, verify) => { verify?.(); f.keys.push(name); }}});
+  if (attempt) watch.attempts.set('kadan-qa-a', {generation: ':7', outcome: attempt});
+  const observations = new Map([['kadan-qa-a', {role: 'qa-a', harness: 'claude', alive: true, pid: 7, screen: observed}]]);
+  const {alerts} = await watch.tick({observations, entries});
+  return {...f, reasons: alerts.map(a => a.copy?.reason ?? a.dialogReasons?.['qa-a'])};
+}
+const titleOnly = S.accountDialog().split('\n').slice(0, 2).join('\n');
+
+test('552 처음 본 화면이 불확실하면 다시 읽은 화면이 누를 수 있는 창이어도 읽기·조회·키가 모두 0이다', async () => {
+  const clear = S.accountDialog({marked: 2});
+  const accepted = [{kind: 'account-copy', session: 'kadan-qa-a', startedAt: null, pid: 7, result: 'accepted',
+    from: '<다른 계정>', to: S.NOW, t: '2026-01-01T00:00:00.000Z'}];
+  // tmux는 처음 볼 때 줄바꿈을 두고, 다시 읽을 때 접힌 줄을 합친다: 폭 끝의 글 뒤에 붙은 ```가 처음에만 한 줄로 보인다.
+  const wrapped = ['````md', 'x'.repeat(120), '```', '````', ''], joined = ['````md', `${'x'.repeat(120)}\`\`\``, '````', ''];
+  const cases = [['접힌 줄', under(wrapped, clear), under(joined, clear)]];
+  for (const [name, lines] of Object.entries(BLOCKS)) {
+    for (const dialog of [clear, S.copyConfirm(), S.rememberConfirm(), titleOnly]) cases.push([name, under(lines, dialog), clear]);
+  }
+  for (const [name, observed, reread] of cases) {
+    assert.equal(choiceDialog(observed).fenceUnsure, true, name);
+    assert.equal(accountSwitchDialog(reread).strict, true, name);
+    for (const prior of [[], accepted]) {
+      assert.deepEqual(await observeThenReread(observed, reread, {prior}),
+        {keys: [], records: [], reads: 0, lookups: 0, reasons: ['fence-unsure', 'fence-unsure']}, name);
+    }
+  }
+  const control = await observeThenReread(clear, clear);
+  assert.deepEqual([control.keys, control.records], [['Enter', 'Enter'], ['attempt', 'accepted']], '대조: 확실한 창은 전처럼 누른다');
+});
+
+test('552 이미 시도한 세대의 불확실한 창은 메모리에 있는 앞 이유를 그대로 알린다', async () => {
+  const lines = Object.values(BLOCKS)[0], pair = {from: S.STARTED, to: S.NOW, at: 1};
+  for (const [attempt, reason] of [
+    [{result: 'failed', reason: 'key-refused', ...pair}, 'key-refused'],
+    [{result: 'accepted', reason: 'copied', ...pair}, 'already-attempted'],
+    [{result: 'accepted', reason: 'copied', ...pair, from: '<다른 계정>'}, 'fence-unsure'],
+  ]) {
+    const seen = await observeThenReread(under(lines, S.accountDialog()), S.accountDialog(), {attempt});
+    assert.deepEqual(seen, {keys: [], records: [], reads: 0, lookups: 0, reasons: [reason, reason]});
+  }
+});
+
+test('552·080 불확실한 창은 직접 불러도 모두 fence-unsure이고, 확실한 창의 이유는 그대로다', async () => {
+  const reasonOf = async screen => {
+    const keys = [];
+    const outcome = await autoCopyAccount({home: process.env.KADAN_HOME, sleep: async () => {}, read: () => screen,
+      paneLive: () => true, key: name => keys.push(name)});
+    assert.deepEqual([outcome.result, keys], ['unrecognized', []]);
+    return outcome.reason;
+  };
+  for (const [name, lines] of Object.entries(BLOCKS)) {
+    for (const dialog of [S.accountDialog(), S.copyConfirm(), S.rememberConfirm(), titleOnly])
+      assert.equal(await reasonOf(under(lines, dialog)), 'fence-unsure', name);
+  }
+  for (const [screen, reason] of [[S.copyConfirm(), 'confirm-waiting'], [S.rememberConfirm(), 'confirm-waiting'],
+    [S.copyConfirm().split('\n').slice(0, 2).join('\n'), 'shape-unknown'], [titleOnly, 'shape-unknown']])
+    assert.equal(await reasonOf(screen), reason);
+});
+
+test('552 잘린 앞 블록의 닫는 줄 뒤에 아직 열린 블록 안의 창 인용은 창이 아니다', async () => {
+  for (const open of ['````md', '~~~md']) {
+    for (const dialog of [S.accountDialog(), S.copyConfirm(), S.genericDialog(), titleOnly]) {
+      const screen = under(['```', '', open, '```', ''], dialog);
+      assert.equal(choiceDialog(screen), null, open);
+      assert.deepEqual((await watchRole([screen, screen])).ticks.map(tick => tick.alerts), [[], []], open);
     }
   }
 });

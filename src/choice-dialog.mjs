@@ -40,9 +40,10 @@ function screenLines(screen) {
 // 선택 창은 들여쓴 울타리를 다음 맨 앞 머리표에서도 닫는다(headCloses). 한도·멈춤 줄 판독은 그러지 않는다.
 // 울타리 줄을 홀짝으로 세면 안인데 짝(문자·길이)을 맞추면 밖인 자리는 창으로 알리되 누르지 않는다(KDN-TODO-552): 누르는 쪽(strict)은
 // 홀짝으로도 밖일 때만 참이다(oddFence). 그래서 누르는 화면은 짝을 맞추기 전보다 늘지 않는다.
+// 화면 위로 잘린 블록의 닫는 줄을 여는 줄로 잡으면 그 뒤의 여는 줄(````md)을 놓친다: 정보 문자열이 붙은 블록이 열려 있으면 안이다.
 const oddFence = (lines, at) => openFenceAt(lines, at, { headCloses: true }) !== null;
 const insideFence = (lines, at) => oddFence(lines, at) &&
-  openFenceAt(lines, at, { headCloses: true, paired: true }) !== null;
+  (openFenceAt(lines, at, { headCloses: true, paired: true }) !== null || insideOpenExplicitFence(lines, at));
 
 // Claude 선택 창의 바닥 줄로 아는 문구(실행 파일의 안내 문구와 실측 2장): 확인 안내, 그리고 밀려 들어온 글·키를 버린 뒤의 표시.
 const CLAUDE_FOOTERS = [
