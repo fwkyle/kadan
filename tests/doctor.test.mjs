@@ -12,15 +12,18 @@ import {autostartCommand} from '../src/autostart.mjs';
 import {runDoctor, renderDoctor, doctorJson} from '../src/doctor.mjs';
 import {appendLedger, readSystemLedger} from '../src/ledger.mjs';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
+import {withHierarchyLock} from '../src/hierarchy-lock.mjs';
 import {acquireRecoveryLock, recoveryLockPath, startDigest} from '../src/secretary-resume.mjs';
 import {DASHBOARD_BUILD_COMMAND} from '../src/dashboard-static.mjs';
+import {REVIVE_LOCK_NAME} from '../src/revive.mjs';
 import {TABLE} from './helpers/runner-table.mjs';
 
 const tmp = prefix => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 
 // 격리된 가짜 세상: 데이터 폴더·사용자 홈·저장소 폴더가 모두 임시 폴더다. 실제 tmux·AI는 쓰지 않는다.
-function world({build = true, alive = ['비서', '대시보드'], bridge = 'no-secret', settings = true, skills = true} = {}) {
-  const root = tmp('kadan-doctor-');
+function world({build = true, alive = ['비서', '대시보드'], bridge = 'no-secret', settings = true, skills = true,
+  prefix = 'kadan-doctor-'} = {}) {
+  const root = tmp(prefix);
   const home = path.join(root, 'home'), userHome = path.join(root, 'user'), repoRoot = path.join(root, 'repo');
   for (const dir of [home, userHome, repoRoot]) fs.mkdirSync(dir, {recursive: true});
   if (build) {
@@ -82,7 +85,7 @@ test('정상: 막힘이 없으면 종료 코드 0이고 정상·해당 없음만
   const report = runDoctor(w.deps);
   assert.equal(report.exitCode, 0);
   assert.deepEqual(report.checks.filter(c => !['ok', 'na'].includes(c.state)), []);
-  assert.equal(report.checks.length, 12, '기본이 아닌 홈이라 12개가 모두 보인다');
+  assert.equal(report.checks.length, 13, '기본이 아닌 홈이라 13개가 모두 보인다');
   assert.equal(byId(report, 'dashboard-build').state, 'ok');
   assert.equal(byId(report, 'secretary-checkpoint').state, 'na');
   assert.match(renderDoctor(report), /대시보드 화면 \| 정상 \| .+ \| -/);
@@ -136,6 +139,14 @@ function assertOnlyWords(row, lock) {
   assertAllUsers(row);
 }
 
+// 잠금을 쥔 채 끝난 프로세스가 남긴 복원 잠금(같은 부팅)을 만들고 그 경로를 돌려준다.
+function leaveEndedLock(home, session) {
+  const source = `import {acquireRecoveryLock} from ${JSON.stringify(new URL('../src/secretary-resume.mjs', import.meta.url).href)};
+    if (!acquireRecoveryLock(${JSON.stringify(home)}, ${JSON.stringify(session)}, {waitMs: 0})) process.exit(3);`;
+  assert.equal(spawnSync(process.execPath, ['--input-type=module', '-e', source]).status, 0);
+  return recoveryLockPath(home, session);
+}
+
 // 검수 exec-ac6de289 지적 3.
 test('복원 잠금: 산 주인의 잠금에는 옮기라고 하지 않고, 주인이 끝난 것이 확실할 때만 옮기는 명령을 보인다', () => {
   const w = world(), session = 'kadan-doctor-lock', lock = recoveryLockPath(w.home, session);
@@ -145,9 +156,7 @@ test('복원 잠금: 산 주인의 잠금에는 옮기라고 하지 않고, 주�
   assert.doesNotMatch(row().fix, /\b(mv|mkdir|rmdir|rm)\b/);
   release();
   // 잠금을 쥔 채 끝난 프로세스(같은 부팅).
-  const source = `import {acquireRecoveryLock} from ${JSON.stringify(new URL('../src/secretary-resume.mjs', import.meta.url).href)};
-    if (!acquireRecoveryLock(${JSON.stringify(w.home)}, ${JSON.stringify(session)}, {waitMs: 0})) process.exit(3);`;
-  assert.equal(spawnSync(process.execPath, ['--input-type=module', '-e', source]).status, 0);
+  leaveEndedLock(w.home, session);
   const before = fs.readdirSync(lock);
   assert.ok(row().fix.includes(`mv -n '${lock}' '${path.join(w.home, '.trash')}/'`), row().fix);
   assertAllUsers(row());
@@ -188,7 +197,12 @@ test('비서가 claude면 체크포인트는 해당 없음, codex인데 파일�
 
   const living = world();
   startEntry(living.home, 'codex --model x');
-  assert.equal(byId(runDoctor(living.deps), 'secretary-checkpoint').state, 'warn', '살아 있는 비서면 주의');
+  const livingRow = byId(runDoctor(living.deps), 'secretary-checkpoint');
+  assert.equal(livingRow.state, 'warn', '살아 있는 비서면 주의');
+  // kadan up이 대화 파일을 못 찾을 때 볼 곳. 실행기 이름으로 가르지 않으므로 문구에도 실행기 이름이 없다.
+  assert.ok(livingRow.fix.startsWith('kadan up'), livingRow.fix);
+  assert.ok(livingRow.fix.endsWith('대화 파일을 찾지 못한다고 나오면 실행기 표의 conversation 값을 확인한다: docs/recovery.md'), livingRow.fix);
+  assert.doesNotMatch(livingRow.fix, /agy|codex|claude|\n/);
 
   const dead = world({alive: ['대시보드']});
   startEntry(dead.home, 'codex --model x');
@@ -354,13 +368,144 @@ test('autostart: plist의 사라진 경로(stale)는 주의, 풀려면은 autost
   }
 });
 
-test('조회가 실패하면 확인 불가이고 종료 코드는 막힘만 센다', () => {
+test('조회가 실패하면 확인 불가이고, 막힘이 없으면 종료 코드 2, 막힘이 함께 있으면 1이다', () => {
   const w = world();
   w.deps.probes.alive = () => { throw new Error('tmux 조회 실패'); };
   const report = runDoctor(w.deps);
   assert.equal(byId(report, 'base').state, 'unknown');
   assert.match(byId(report, 'base').reason, /조회 실패: tmux 조회 실패/);
-  assert.equal(report.exitCode, 0);
+  assert.equal(report.exitCode, 2);
+  assert.deepEqual(report.checks.filter(c => c.state === 'unknown').map(c => c.id), ['base', 'secretary-checkpoint'], '둘 다 세션을 조회한다');
+  const json = doctorJson(report);
+  assert.deepEqual([json.ok, json.blocked, json.unknown], [false, 0, 2]);
+
+  const both = world({build: false});
+  both.deps.probes.alive = w.deps.probes.alive;
+  const mixed = runDoctor(both.deps);
+  assert.equal(byId(mixed, 'base').state, 'unknown');
+  assert.equal(mixed.exitCode, 1, '막힘이 먼저다');
+  const clear = doctorJson(runDoctor(world().deps));
+  assert.deepEqual([clear.ok, clear.blocked, clear.unknown], [true, 0, 0]);
+});
+
+// 시스템 원장 읽기 한 번은 옛 원장 영역('ledger.jsonl')을 정확히 한 번 훑는다. 그 횟수를 실제 SQLite 호출에서 센다.
+function countLedgerReads(run) {
+  const {DatabaseSync} = createRequire(import.meta.url)('node:sqlite');
+  const original = DatabaseSync.prototype.prepare;
+  let reads = 0;
+  DatabaseSync.prototype.prepare = function (...args) {
+    const statement = original.apply(this, args), iterate = statement.iterate;
+    statement.iterate = (...params) => {
+      if (params.includes('ledger.jsonl')) reads++;
+      return iterate.apply(statement, params);
+    };
+    return statement;
+  };
+  try { return {value: run(), reads: () => reads}; } finally { DatabaseSync.prototype.prepare = original; }
+}
+
+test('점검 한 번은 시스템 원장을 한 번만 읽고, 못 읽으면 원장을 쓰는 점검만 확인 불가이며 나머지는 계속된다', () => {
+  const w = world();
+  startEntry(w.home, 'codex --model x');
+  const single = countLedgerReads(() => readSystemLedger(w.home));
+  assert.equal(single.reads(), 1, '대조군: 읽기 한 번을 한 번으로 센다');
+  const good = countLedgerReads(() => runDoctor(w.deps));
+  assert.equal(good.reads(), 1);
+  assert.equal(byId(good.value, 'secretary-checkpoint').state, 'warn');
+  assert.equal(byId(good.value, 'hierarchy-lock').state, 'na');
+  startEntry(w.home, 'claude --model x');
+  assert.equal(byId(runDoctor(w.deps), 'secretary-checkpoint').state, 'na', '다음 점검은 새로 읽는다');
+
+  const {DatabaseSync} = createRequire(import.meta.url)('node:sqlite');
+  const db = new DatabaseSync(path.join(w.home, 'kadan.sqlite'));
+  try { db.exec("INSERT INTO events(stream,seq,payload) VALUES('system/events.jsonl',99,'{}')"); } finally { db.close(); }
+  assert.throws(() => readSystemLedger(w.home), '대조군: 이 원장은 읽을 수 없다');
+  const broken = countLedgerReads(() => runDoctor(w.deps));
+  assert.ok(broken.reads() <= 1, `실패한 읽기도 되풀이하지 않는다: ${broken.reads()}`);
+  const unknown = broken.value.checks.filter(c => c.state === 'unknown').map(c => c.id);
+  assert.deepEqual(unknown, ['secretary-checkpoint', 'hierarchy-lock']);
+  assert.equal(broken.value.checks.length, 13);
+  assert.equal(byId(broken.value, 'storage').state, 'ok');
+  assert.equal(broken.value.exitCode, 2);
+});
+
+test('되살리기 잠금을 되찾다 남은 링크는 주의로 개수·경로만 보이고 지우지 않는다', () => {
+  const w = world();
+  assert.equal(byId(runDoctor(w.deps), 'revive-links').state, 'ok');
+  // 지금 쥔 잠금과 링크가 아닌 것은 남은 링크가 아니다.
+  fs.symlinkSync(JSON.stringify({pid: process.pid, startedAt: 1}), path.join(w.home, REVIVE_LOCK_NAME));
+  fs.writeFileSync(path.join(w.home, `${REVIVE_LOCK_NAME}.stale-file`), '');
+  assert.equal(byId(runDoctor(w.deps), 'revive-links').state, 'ok');
+  const links = ['1-a', '2-b'].map(tail => path.join(w.home, `${REVIVE_LOCK_NAME}.stale-${tail}`));
+  for (const link of links) fs.symlinkSync(JSON.stringify({pid: 999999, startedAt: 1}), link);
+  const before = snapshot(w.root);
+  const report = runDoctor(w.deps);
+  const row = byId(report, 'revive-links');
+  assert.equal(row.state, 'warn');
+  assert.match(row.reason, /링크 2개/);
+  for (const link of links) assert.ok(row.reason.includes(link), row.reason);
+  assert.equal(report.exitCode, 0, '주의는 종료 코드를 바꾸지 않는다');
+  assert.deepEqual(snapshot(w.root), before, '읽기 전용');
+});
+
+// 안내에 섞인 설명은 빼고 셸에 붙여 넣을 명령만 뗀다.
+const commandIn = fix => fix.match(/(?:ls -l|mkdir -p|rm) '.*$/s)?.[0];
+// 셸이 실제로 읽은 낱말 목록. 명령은 실행하지 않는다(각 명령 앞에 printf를 둔다).
+const shellWords = command => {
+  const script = command.split(' && ').map(part => `printf '%s\\n' ${part}`).join(' && ');
+  const run = spawnSync('/bin/sh', ['-c', script], {encoding: 'utf8'});
+  assert.equal(run.status, 0, `${command}\n${run.stderr}`);
+  return run.stdout.trimEnd().split('\n');
+};
+test('치우기·확인 명령은 경로에 작은따옴표가 있어도 그대로 붙여 넣을 수 있다', () => {
+  for (const prefix of ['kadan-doctor-', "kadan-doc'tor-"]) {
+    const w = world({prefix, skills: false});
+    const link = path.join(w.userHome, '.codex', 'skills', 'kadan-go');
+    fs.symlinkSync(path.join(w.root, 'gone'), link);
+    const lock = leaveEndedLock(w.home, 'kadan-doctor-quote'), trash = path.join(w.home, '.trash');
+    const stale = path.join(w.home, `${REVIVE_LOCK_NAME}.stale-1-a`);
+    fs.symlinkSync('{}', stale);
+    const table = path.join(w.root, 'hierarchy.json'), tableLock = path.join(w.root, 'hierarchy-register.lock');
+    fs.writeFileSync(table, '{}');
+    fs.writeFileSync(tableLock, '');
+    appendLedger({kind: 'hierarchy-loaded', by: 'watch', path: table, t: new Date().toISOString()}, w.home);
+    const report = runDoctor(w.deps);
+    const expected = {
+      skills: ['ls', '-l', link],
+      'recovery-locks': ['mkdir', '-p', trash, 'mv', '-n', lock, `${trash}/`],
+      'revive-links': ['mkdir', '-p', trash, 'mv', '-n', stale, `${trash}/`],
+      'hierarchy-lock': ['rm', tableLock],
+    };
+    for (const [id, words] of Object.entries(expected)) {
+      const command = commandIn(byId(report, id)?.fix ?? '');
+      assert.ok(command, `${id}: 명령이 없다 — ${byId(report, id)?.fix}`);
+      assert.deepEqual(shellWords(command), words, id);
+      if (!fs.existsSync('/bin/zsh')) continue; // CI ubuntu에는 zsh가 없다
+      const zsh = spawnSync('/bin/zsh', ['-fn', '-c', command], {encoding: 'utf8'});
+      assert.equal(zsh.status, 0, `${id}: ${zsh.stderr}`);
+    }
+  }
+});
+
+test('관계표가 다른 폴더를 가리키는 링크면 등록·정리·인계와 같은 실제 폴더에서 잠금을 찾는다', () => {
+  const w = world();
+  const real = path.join(w.root, 'real'), alias = path.join(w.root, 'alias');
+  fs.mkdirSync(real); fs.mkdirSync(alias);
+  const link = path.join(alias, 'hierarchy.json');
+  fs.symlinkSync(path.join(real, 'table.json'), link);
+  appendLedger({kind: 'hierarchy-loaded', by: 'watch', path: link, t: new Date().toISOString()}, w.home);
+  const row = () => byId(runDoctor(w.deps), 'hierarchy-lock');
+  assert.equal(row().state, 'ok', '깨진 링크면 원래 경로로 본다');
+  fs.writeFileSync(path.join(alias, 'hierarchy-register.lock'), '');
+  assert.equal(row().state, 'warn', '깨진 링크면 원래 경로로 본다');
+  fs.writeFileSync(path.join(real, 'table.json'), '{}');
+  assert.equal(row().state, 'ok', '링크 쪽 폴더의 파일은 이 관계표의 잠금이 아니다');
+  const lock = path.join(real, 'hierarchy-register.lock');
+  withHierarchyLock(fs.realpathSync(link), () => {
+    assert.equal(row().state, 'warn');
+    assert.ok(row().reason.includes(lock), row().reason);
+  });
+  assert.equal(row().state, 'ok');
 });
 
 test('--json 꼴: 같은 내용을 id·state·stateLabel·reason·fix로 낸다', () => {
@@ -448,7 +593,7 @@ test('CLI: kadan doctor --json은 격리 홈에서 JSON을 내고, 막힘이 있
   const before = snapshot(root);
   const run = spawnSync(process.execPath, [cli, 'doctor', '--json'], {env, encoding: 'utf8', timeout: 30000});
   const json = JSON.parse(run.stdout);
-  assert.equal(json.checks.length, 12);
+  assert.equal(json.checks.length, 13);
   assert.equal(json.checks.find(c => c.id === 'base').state, 'blocked', '세션이 하나도 없다');
   assert.equal(run.status, 1, run.stdout + run.stderr);
   assert.deepEqual(snapshot(root), before, '홈과 사용자 폴더의 데이터·상태가 같다');
