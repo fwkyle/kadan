@@ -79,7 +79,11 @@ function world(t, tag) {
   fs.writeFileSync(fake, `#!${process.execPath}
 const fs=require('fs');for(const f of ${JSON.stringify(files)})fs.openSync(f,'r');
 console.log('›');fs.writeFileSync(${JSON.stringify(ready)},JSON.stringify({argv:process.argv.slice(2),role:process.env.KADAN_ROLE}));
-const pp=process.ppid;setInterval(()=>{try{process.kill(pp,0)}catch{process.exit(0)}},200);`, {mode: 0o700});
+const ask=${JSON.stringify(ready + '.ask')};
+const pp=process.ppid;setInterval(()=>{try{process.kill(pp,0)}catch{process.exit(0)}
+if(fs.existsSync(ask)){const a=JSON.parse(fs.readFileSync(ask,'utf8'));fs.unlinkSync(ask);
+const r=require('child_process').spawnSync(process.execPath,[${JSON.stringify(cli)},...a.args],{encoding:'utf8',env:{...process.env,...a.env}});
+fs.writeFileSync(ask+'.out',JSON.stringify({status:r.status,stderr:r.stderr}));}},200);`, {mode: 0o700});
   fs.writeFileSync(path.join(home, 'runner-settings.json'), JSON.stringify(settingsWith({codex: {
     spawn: `${fake} --model {model} -c e={effort}`, resume: `${fake} --model {model} -c e={effort} resume {conversation}`,
     models: [{model: 'test-model', efforts: ['low']}],
@@ -100,10 +104,19 @@ const pp=process.ppid;setInterval(()=>{try{process.kill(pp,0)}catch{process.exit
       env: {...process.env, KADAN_WINDOW: 'none', KADAN_FLOOR: 'tmux', KADAN_ROLE: caller, KADAN_NOTIFY: 'off', KADAN_ALT_CHECK_MS: '0'}});
     return {...r, all: r.stdout + r.stderr};
   };
+  // 그 역할의 세션 안에서 명령을 친다(KADAN_ROLE은 caller).
+  const inPane = (caller, ...args) => {
+    const env = Object.fromEntries(['KADAN_HOME', 'KADAN_SOCKET', 'TMUX_TMPDIR', 'PATH', 'KADAN_TEST_RUN'].filter(k => process.env[k]).map(k => [k, process.env[k]]));
+    fs.rmSync(`${ready}.ask.out`, {force: true});
+    fs.writeFileSync(`${ready}.tmp`, JSON.stringify({args, env: {...env, KADAN_WINDOW: 'none', KADAN_FLOOR: 'tmux', KADAN_NOTIFY: 'off', KADAN_ROLE: caller}}));
+    fs.renameSync(`${ready}.tmp`, `${ready}.ask`);
+    until(() => fs.existsSync(`${ready}.ask.out`) && fs.readFileSync(`${ready}.ask.out`, 'utf8'), '세션 안 명령의 결과');
+    return JSON.parse(fs.readFileSync(`${ready}.ask.out`, 'utf8'));
+  };
   const seen = () => { until(() => fs.existsSync(ready) && fs.readFileSync(ready, 'utf8'), '다시 뜬 가짜 실행기'); return JSON.parse(fs.readFileSync(ready, 'utf8')); };
   const rows = session => readLedger(home).filter(e => e.session === session && (e.kind === 'start' || e.kind === 'stop'));
   const other = (...args) => kadanIn(path.join(work, 'qa-app'), '', ...args); // 정규화하면 같은 이름이 되는 다른 폴더
-  return {launch, kadan, kadanAs, other, seen, rows};
+  return {launch, kadan, kadanAs, inPane, other, seen, rows};
 }
 
 for (const [tag, given] of [['old', OLD], ['new', NEW]]) {
@@ -174,20 +187,26 @@ test('실제 CLI: 자기 세션 잠재우기를 넘겨받은 프로세스는 옛
   const slept = w.kadan('sleep', OLD, '--self-stop-tail', body(OLD));
   assert.equal(slept.status, 0, slept.all);
   assert.equal(w.rows(SESSION).at(-1).sleep, true);
-  assert.ok(fs.readdirSync(path.join(ledgerHome(), 'diagnostics')).some(name => name.startsWith(`self-stop-${SESSION}-`)), '기록 파일 이름은 정규화한 세션 이름이다');
+  // 가짜 실행기는 대화 파일을 확인할 수 없어 경고가 남으므로 기록 파일을 지우지 않는다(KDN-TODO-464). 파일 이름은 정규화한 세션 이름이다.
+  const dir = path.join(ledgerHome(), 'diagnostics'), logs = fs.readdirSync(dir).filter(name => name.startsWith('self-stop-'));
+  assert.deepEqual(logs, [`self-stop-${SESSION}-999999.log`]);
+  assert.match(fs.readFileSync(path.join(dir, logs[0]), 'utf8'), /"step":"out","text":"경고\(stored-unchecked\)/);
 });
 
-test('실제 CLI: 옛 이름 슈퍼감독도 자기 자신은 restart할 수 없다(KADAN_ROLE은 정규화한 이름이다)', {skip}, t => {
+test('실제 CLI: 옛 이름 슈퍼감독도 자기 세션 안에서는 restart할 수 없고, KADAN_ROLE만 같은 바깥 명령은 막지 않는다', {skip}, t => {
   const w = world(t, 'self');
   w.launch(OLD);
   const before = w.rows(SESSION).length;
-  for (const given of [OLD, NEW]) {
-    const r = w.kadanAs(NEW, 'restart', given);
-    assert.notEqual(r.status, 0, given);
+  for (const given of [OLD, NEW]) for (const caller of [NEW, '다른-역할']) {
+    const r = w.inPane(caller, 'restart', given);
+    assert.notEqual(r.status, 0, `${caller} → ${given}`);
     assert.match(r.stderr, /자기 자신은 restart할 수 없다/);
   }
   assert.equal(tmuxFloor.alive(SESSION), true);
   assert.equal(w.rows(SESSION).length, before);
+  const outside = w.kadanAs(NEW, 'restart', OLD);
+  assert.equal(outside.status, 0, outside.all);
+  assert.equal(w.seen().argv.includes(ID), true);
 });
 
 // ---- 교대(refresh)와 인계 본체 ----
@@ -206,7 +225,7 @@ function handoverWorld(profile = 'super') {
   fs.writeFileSync(hierarchy, JSON.stringify({[OLD]: '@user', 'qa-작업자': OLD}));
   fs.writeFileSync(context, '기준');
   const rows = [start(OLD, home, {panePid: 10, roleProfile: profile, cmd: 'codex'})], live = new Map([[SESSION, 10]]), stops = [], env = {};
-  const h = new Handover({home, env, readEntries: () => rows, record: e => rows.push(e), sleep: () => {}, watchAlive: () => true, send: () => {},
+  const h = new Handover({readTable: () => new Map([[process.pid, {ppid: 1}]]), home, env, readEntries: () => rows, record: e => rows.push(e), sleep: () => {}, watchAlive: () => true, send: () => {},
     floor: {name: 'tmux', alive: s => live.has(s), pid: s => live.get(s), stop: s => { stops.push(s); live.delete(s); }},
     start: (role, cmd, cwd) => { live.set(`kadan-${role}`, 30); rows.push({kind: 'start', role, session: `kadan-${role}`, panePid: 30, cmd, cwd}); }});
   const begin = (from, to) => h.begin(from, {to, hierarchy, context, atBoundary: true});
@@ -221,8 +240,10 @@ test('인계 본체: 옛 이름 슈퍼감독에서 정규화한 후임으로 끝
   const receipt = path.join(w.home, 'receipt.json');
   fs.writeFileSync(receipt, JSON.stringify({taskIds: s.taskIds, evidencePaths: [w.context], nextAction: '이어서 진행'}));
   w.h.accept(s.id, receipt);
-  w.env.KADAN_ROLE = NEW; // 선임 세션 안의 KADAN_ROLE은 정규화한 이름이다
+  w.env.KADAN_ROLE = '비서'; // 이름이 아니라 실제 세션(선임 pane PID 10)으로 판단한다
+  w.h.readTable = () => new Map([[process.pid, {ppid: 10}], [10, {ppid: 1}]]);
   assert.throws(() => w.h.finish(s.id, {timeout: 0}), /선임 자기 종료 금지/);
+  w.h.readTable = () => new Map([[process.pid, {ppid: 1}]]);
   assert.deepEqual(w.stops, []);
   w.env.KADAN_ROLE = '비서';
   const loaded = () => w.rows.push({kind: 'hierarchy-loaded', path: w.hierarchy, pid: 100, hash: w.h.graph(w.hierarchy).hash});

@@ -242,7 +242,7 @@ test('인계는 선임을 끄기 직전 같은 조회를 부르고 stop 사건�
   for (const alive of [true, false]) {
     const order = [], records = [];
     let up = alive;
-    const handover = new Handover({home: ledgerHome(),
+    const handover = new Handover({readTable: () => new Map([[process.pid, {ppid: 1}]]), home: ledgerHome(),
       floor: {alive: name => name === 'kadan-new' || up, pid: name => name === 'kadan-new' ? '200' : '100',
         stop: () => { order.push('stop'); up = false; }},
       readEntries: () => [], record: entry => records.push(entry), start() {}, send() {},
@@ -336,9 +336,11 @@ test('겹친 꺼짐 기록: 두 호출이 겹쳐도 stop은 1건이고, 관측�
   const begin = (role, panePid) => appendLedger({kind: 'start', floor: 'tmux', role, session: `kadan-${role}`, cmd: 'x', panePid, by: '사람'}, home);
   const life = role => readLedger(home).filter(e => e.session === `kadan-${role}` && ['start', 'stop'].includes(e.kind))
     .map(e => [e.kind, e.panePid ?? null, e.sessionGone ?? false]);
-  // (1) 첫 호출이 원장을 읽은 뒤, 두 번째 호출이 먼저 끝까지 기록한다.
+  // (1) 원장을 읽은 뒤 다른 쓰기가 먼저 꺼짐을 적는다. 겹친 kadan stop 둘은 복원 잠금이 차례를 세운다(stop-owner-mail.test.mjs).
   begin('겹침-둘', '100');
-  const first = run('겹침-둘', {...gone, list: () => { assert.equal(run('겹침-둘').recordOnly, true); return []; }});
+  const first = run('겹침-둘', {...gone, list: () => {
+    appendLedger({kind: 'stop', role: '겹침-둘', session: 'kadan-겹침-둘', by: '사람', sessionGone: true}, home); return [];
+  }});
   assert.deepEqual([first.ok, first.alreadyRecorded, first.recordOnly], [true, true, undefined], '늦은 쪽은 중복 없이 안내만 한다');
   assert.deepEqual(life('겹침-둘'), [['start', '100', false], ['stop', null, true]], 'stop은 1건');
   // (2) 관측과 쓰기 사이에 같은 이름의 새 세대가 시작된다.

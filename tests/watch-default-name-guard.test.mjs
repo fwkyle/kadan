@@ -73,19 +73,18 @@ function assertLeftFailure(w, result, pids, label) {
 
 // ── CC1: 같은 이름 프로세스가 정지 뒤에도 하나라도 남으면(세션 소속이든 아니든) 띄우지 않고 실패한다.
 test('CC1 restart watch: 같은 이름 프로세스가 정지 뒤에도 남으면 새로 띄우지 않고, 남은 PID 전부와 "확인 뒤 끄고 다시"를 알리며 실패한다', async () => {
-  // 세션 밖 낯선 프로세스만 남음(오늘 사고의 꼴: 운영 감시기는 꺼졌고 같은 이름의 탐침이 남았다).
-  const stranger = world({strangers: [STRANGER]});
-  assertLeftFailure(stranger, await stranger.run(), [STRANGER], '세션 밖 프로세스만 남음');
-  assert.equal(stranger.state.stops, 1);
+  // 끄기 전에 둘 이상 보이면 아예 끄지 않는다(아래 KDN-TODO-099 시험). 여기는 끄기 전에 하나만 보인 경우다.
   // 끈 세션의 감시기가 아직 살아 있음.
   const slow = world({oldDies: false});
   assertLeftFailure(slow, await slow.run(), [501], '기존 감시기가 남음');
-  // 둘 다 남음: 가리지 않고 전부 싣는다.
-  const both = world({strangers: [STRANGER, 81], oldDies: false});
+  // 끄는 사이에 둘이 더 나타남: 가리지 않고 전부 싣는다.
+  const both = world({oldDies: false, override: state => ({stopSession: () => {
+    state.stops++; state.sessionAlive = false; state.processes.push({pid: STRANGER, startedAt: null}, {pid: 81, startedAt: null});
+  }})});
   assertLeftFailure(both, await both.run(), [501, STRANGER, 81], '기존 감시기와 세션 밖 프로세스가 남음');
   // 세션이 처음부터 없는데 같은 이름 프로세스가 있음(끌 것이 없다): 마찬가지로 띄우지 않는다.
-  const noSession = world({strangers: [STRANGER], sessionAlive: false, oldDies: false});
-  assertLeftFailure(noSession, await noSession.run(), [501, STRANGER], '세션 없이 같은 이름만 있음');
+  const noSession = world({sessionAlive: false, oldDies: false});
+  assertLeftFailure(noSession, await noSession.run(), [501], '세션 없이 같은 이름만 있음');
   assert.equal(noSession.state.stops, 0);
 });
 
@@ -265,4 +264,25 @@ test('X1 감시기 본체: home 없이 불리면(시험 표시 없는 실행) �
 test('X1 운영 진입점은 home을 명시한다: kadan watch가 본체에 지금 홈을 넘긴다', () => {
   const source = fs.readFileSync(new URL('../src/commands/watch.mjs', import.meta.url), 'utf8');
   assert.match(source, /return runWatch\(\{\n\s*home: ?ledgerHome\(\),/);
+});
+
+// ── KDN-TODO-099: 끄기 전에 같은 이름 감시기가 둘 이상이면 아무것도 끄지 않고 거절한다(자동으로 끄지 않는다).
+test('KDN-TODO-099 restart watch: 같은 이름 감시기가 둘 이상이면 끄기 전에 PID를 알리며 거절하고, 하나이거나 없으면 지금과 같다', async () => {
+  const two = world({strangers: [STRANGER]});
+  const result = await two.run();
+  assert.deepEqual([result.ok, result.result, result.code], [false, 'refused', 1], result.message);
+  assert.match(result.message, new RegExp(`2개.*아무것도 끄지 않았습니다.*PID 501, ${STRANGER}.*kadan restart watch`));
+  assert.deepEqual([two.state.stops, two.state.creates, two.state.signals.length], [0, 0, 0], '끄지도 띄우지도 신호를 보내지도 않는다');
+  assert.deepEqual(two.state.processes.map(item => item.pid), [501, STRANGER]);
+  assert.deepEqual([two.notices, two.records], [[], []], '거절은 알림·원장 기록이 없다(다른 거절과 같다)');
+  assert.equal(fs.existsSync(path.join(two.home, 'revive-state.json')), false, '상태 파일(역할 재시작 횟수)도 건드리지 않는다');
+  // 하나: 지금처럼 끄고 다시 띄운다. 없음: 지금처럼 띄운다.
+  const one = world();
+  assert.equal((await one.run()).result, 'started');
+  const none = world({sessionAlive: false, override: state => { state.processes = []; return {}; }});
+  assert.equal((await none.run()).result, 'started');
+  // 목록을 못 읽으면 둘인지 알 수 없다(띄우기도 같은 목록을 읽어 실패한다): 끄기 전에 거절한다.
+  const blind = world({override: () => ({watchProcesses: () => { throw new Error('프로세스 목록 조회 실패'); }})});
+  const refused = await blind.run();
+  assert.deepEqual([refused.result, blind.state.stops], ['refused', 0], refused.message);
 });

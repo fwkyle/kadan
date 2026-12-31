@@ -12,6 +12,13 @@ import {formatAlertBody} from '../src/watch-alert-body.mjs';
 import {settingsPath} from '../src/runner-settings.mjs';
 import {runWatch} from '../src/watch-runner.mjs';
 import {taskIdentity} from '../src/task-identity.mjs';
+import {appendLedger} from '../src/ledger.mjs';
+import {withEffectiveOwner} from '../src/handover-state.mjs';
+import {isWatchLedgerHandle} from '../src/watch-ledger-handle.mjs';
+import {createWatchMailReader} from '../src/watch-mail-reader.mjs';
+import {createWatchStoreReaders} from '../src/watch-store-cache.mjs';
+import {workCommand} from '../src/work-command.mjs';
+import {makeCard, makeHome, makeSettings, workFields, writeSettings} from './helpers/preset-pin-rig.mjs';
 
 const RUNNERS = {
   codex: {spawn: 'codex --model {model} -c model_reasoning_effort="{effort}"'},
@@ -511,4 +518,48 @@ test('runWatch: 보류 사유가 바뀌어 보류 줄이 더 남아도 처음 �
   const row = records.find(e => e.kind === 'alert' && e.held);
   const closed = [refreshRow(-120, 98), {...row, t: stampOf(-119)}, {...row, held: undefined, resolved: true, t: stampOf(-118)}];
   assert.deepEqual(await restoredCase(t, 3, {seed: closed}), {calls: 1, held: 1, usage: '주간 3%', swap: false});
+});
+
+// ── KDN-TODO-497: 시작 기록에 지정 프리셋이 없으면 감시가 이미 읽은 업무·카드로 맡은 업무의 고정 프리셋을 본다.
+test('KDN-TODO-497 대체 후보 안내: 맡은 업무의 고정 프리셋, 서로 다르면 안내 없음, 못 읽은 주기·맡은 업무 없음은 기본', () => {
+  const s = settings({fallback: {worker: [OPUS]}});
+  s.presets.pinned = {roles: {worker: GPT, reviewer: OPUS}, fallback: {worker: [DEEP, SONNET]}};
+  const item = (id, preset, role = 'w') => ({work: {key: `r/${id}`, status: 'open', owner: 'boss', ...(preset ? {preset} : {}), executions: [{key: `r/c-${id}`}]},
+    card: {key: `r/c-${id}`, id: `c-${id}`, role, status: 'assigned'}});
+  const line = (items, extra = {}) => limitFallbackLine({alert: alertOf('w'), entries: [start('w', GPT, {roleProfile: 'worker', ...extra})], settings: s, ocx: STILL,
+    ...(items ? {works: items.map(i => i.work), cards: items.map(i => i.card)} : {works: [], cards: null})});
+  const pinned = line([item('one', 'pinned')]);
+  assert.match(pinned, /--profile worker --preset pinned --fallback 1 /);
+  assert.equal(line([item('one', 'pinned'), item('two', 'main')]), null, '서로 다르면 안내하지 않는다');
+  const base = line(null);
+  assert.match(base, /--profile worker --fallback 1 /); assert.doesNotMatch(base, /--preset/);
+  assert.equal(line([]), base); assert.equal(line([item('x', 'pinned', 'other')]), base);
+  assert.equal(limitFallbackLine({alert: alertOf('w'), entries: [start('w', GPT, {roleProfile: 'worker'})], settings: s, ocx: STILL}), base, '업무·카드를 넘기지 않는 호출');
+  assert.equal(line([item('one', 'main')], {presetSource: 'preset', settingsPreset: 'pinned'}), pinned, '시작 기록의 지정 프리셋이 먼저다');
+});
+test('KDN-TODO-497 감시기는 이미 읽은 업무·카드를 두 호출에 넘긴다(새로 읽지 않는다)', () => {
+  const source = fs.readFileSync(new URL('../src/watch-runner.mjs', import.meta.url), 'utf8');
+  const calls = source.split('\n').filter(line => line.includes('limitFallbackLine({'));
+  assert.equal(calls.length, 2);
+  for (const call of calls) assert.match(call, /,works,cards\}\)/);
+});
+test('KDN-TODO-497 실제 저장소·감시 판독기의 값으로도 맡은 업무의 프리셋을 안내하고, 확정 인계 뒤에는 후임의 것이다', () => {
+  const {home, repo} = makeHome({withSettings: false});
+  const s = makeSettings(), codex = s.presets.B.roles.worker;
+  s.presets.C.fallback = {worker: [{runner: 'claude', model: 'claude-fable-5-2', effort: 'high'}]};
+  writeSettings(home, s);
+  workCommand(['create', 'pin/w'], {...workFields(repo), preset: 'C'}, {home, by: 'boss'});
+  makeCard(home, repo, 'c1', 'w', 'implementation', 'pin/w');
+  const seed = role => appendLedger({kind: 'start', role, session: `kadan-${role}`, floor: 'fake', panePid: '100', roleProfile: 'worker',
+    cmd: `codex -p lite --model ${codex.model} -c model_reasoning_effort=high`}, home);
+  seed('w'); seed('w2');
+  const line = role => {
+    const stores = createWatchStoreReaders(home), entries = createWatchMailReader(home).readEntries();
+    assert.equal(isWatchLedgerHandle(entries), true, '감시기가 넘기는 것과 같은 손잡이');
+    return limitFallbackLine({alert: alertOf(role), entries, settings: s, ocx: STILL, cards: stores.cards.read(),
+      works: stores.works.read().map(w => withEffectiveOwner(w, entries))}) ?? '';
+  };
+  assert.match(line('w'), /--preset C --fallback 1 /); assert.doesNotMatch(line('w2'), /--preset/);
+  appendLedger({kind: 'handover', phase: 'transferred', from: 'w', to: 'w2', taskIds: ['pin/c1'], by: 'boss'}, home);
+  assert.match(line('w2'), /--preset C --fallback 1 /); assert.doesNotMatch(line('w'), /--preset/);
 });

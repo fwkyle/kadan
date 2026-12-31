@@ -130,7 +130,7 @@ for(const mode of ['sqlite']){
   const q=box('lead').send({by:'asker',message:'진행 질문',expectReply:true});
   const live=new Map([['kadan-lead','10']]);
   record({kind:'start',role:'lead',panePid:'10',floor:'fake',cmd:'cat',cwd:home});
-  const env={KADAN_ROLE:'사람'},h=new Handover({home,env,readEntries:()=>readLedger(home),record,watchAlive:()=>true,
+  const env={KADAN_ROLE:'사람'},h=new Handover({readTable: () => new Map([[process.pid, {ppid: 1}]]), home,env,readEntries:()=>readLedger(home),record,watchAlive:()=>true,
    floor:{name:'fake',alive:s=>live.has(s),pid:s=>live.get(s),stop:s=>live.delete(s)},
    start:(role,cmd,cwd)=>{live.set(`kadan-${role}`,'20');record({kind:'start',role,panePid:'20',cmd,cwd});},send:()=>({})});
   const aborted=h.begin('lead',{to:'aborted',hierarchy,context,atBoundary:true});h.abort(aborted.id);

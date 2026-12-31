@@ -23,6 +23,10 @@ import {buildStartLedgerEntry, buildStopLedgerEntry, workdirInsideHome, workdirI
 import {sessionOwner, assertSessionOwner} from './session-ownership.mjs';
 import {hasBackgroundMarker} from './watch-status-line.mjs';
 import {dedupeResumeCommand} from './codex-option-merge.mjs';
+import {isInPaneTree, readProcessTable} from './pane-tree.mjs';
+import {assignedPreset} from './watch-limit-fallback.mjs';
+import {WorkStore} from './work-store.mjs';
+import {CardStore} from './card-store.mjs';
 import {secretaryCommandFromSettings, secretarySlotWhere, SECRETARY_SKIP_REASONS} from './secretary-settings.mjs';
 
 const SECRETARY = '비서';
@@ -53,8 +57,12 @@ function currentStart(entries, session) {
 
 function ensureReady({role, session, floor, entries, deps, expectPid}) {
   if (floor.name !== 'tmux') fail('restart는 tmux 바닥에서만 쓴다');
-  if (process.env.KADAN_ROLE === role) fail('자기 자신은 restart할 수 없다 — 다른 역할이나 사람이 실행한다(끄는 순간 이 명령도 같이 끝난다)');
   if (!floor.alive(session)) fail(`세션 없음: ${session} — 죽은 역할은 restart가 아니라 start/recovery로 되살린다`);
+  // 자기 자신인지는 KADAN_ROLE이 아니라 이 프로세스가 그 세션 안에서 도는지로 본다(환경변수는 앞에 붙여 바꿀 수 있다).
+  const table = (deps.readTable ?? readProcessTable)();
+  if (!table) fail('프로세스 목록을 읽지 못해 이 명령이 그 역할의 세션 안에서 도는지 확인할 수 없다 — 끄지 않았다. 잠시 뒤 다시 한다');
+  if (isInPaneTree(floor.pid(session), {table}))
+    fail('자기 자신은 restart할 수 없다 — 다른 역할이나 사람이 실행한다(끄는 순간 이 명령도 같이 끝난다)');
   const start = currentStart(entries, session);
   if ((start.floor && start.floor !== 'tmux') || !start.panePid) fail('tmux 역할 시작 기록이 불완전하다');
   // 화면(대시보드 '다시 띄우기')이 본 세대와 원장의 최신 시작을 대조한다. 그 사이 다시 띄워졌거나 멈췄으면
@@ -197,7 +205,11 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
   if (!fs.statSync(start.cwd).isDirectory()) fail('역할 작업 폴더를 찾을 수 없다');
   const insideHome = workdirInsideHome(start.cwd, home);
   if (insideHome) fail(workdirInsideHomeMessage(insideHome));
-  const launch = flags[MODEL_FROM_SETTINGS] === true ? settingsLaunch({start, settings, harness}) : null;
+  // 맡은 업무는 지정 프리셋이 없는 작업자·검수자에게 설정값을 정할 때만 읽는다(명령 한 번에 한 번, 업무·카드가 10배면 읽는 줄도 10배).
+  const assignments = deps.assignments
+    ?? (() => ({works: new WorkStore(home).listWatch(), cards: new CardStore(home).listSummaries()}));
+  const fromSettings = () => settingsLaunch({start, settings, harness, role, entries, assignments});
+  const launch = flags[MODEL_FROM_SETTINGS] === true ? fromSettings() : null;
   // 직접 지정(--as) 세션을 같은 모델로 다시 띄우기 전에 그 값을 지금 설정으로 다시 검사한다(끄기 전). 띄운 뒤 막았거나 목록에서 뺀 모델은
   // 저장된 명령으로 다시 뜨지 않는다. 설정값으로 바꾸는 재시작(--model-from-settings)은 대상이 아니다.
   if (!launch) {
@@ -205,7 +217,7 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
     catch (error) {
       // 안내하는 길(설정값 재시작)이 실제로 되는지 본다. 설정값도 막혀 있으면 그 길을 권하지 않고 설정을 바꾸라고 알린다.
       let message = error.message;
-      try { settingsLaunch({start, settings, harness}); }
+      try { fromSettings(); }
       catch (settingsError) {
         const hint = settingsError.message.startsWith('설정값 모델')
           ? `설정값 모델도 막혀 있습니다 — 실행 모델 설정을 바꾸세요(${settingsError.message})`
@@ -297,24 +309,41 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
       ...(isAsStart(start) ? {asCleared: true} : {})}} : {})};
 }
 
-// --model-from-settings가 쓸 설정값: 마지막 start의 프로필 + 지정 프리셋(없으면 활성 프리셋)의 모델·강도. 설정 명령(cmd)은 실행기 확인에만 쓴다.
+// 시작 기록에 지정 프리셋이 없는 작업자·검수자가 지금 맡은 열린 업무의 고정 프리셋(없으면 null). 기본 프리셋으로 띄우면 그 업무의
+// 발령이 "옛 세션"으로 거절된다(KDN-TODO-497). 하나로 정할 수 없거나 업무를 못 읽으면 끄기 전에 거절한다.
+function presetOfAssignedWork({role, entries, assignments}) {
+  let found;
+  try { found = assignedPreset({role, entries, ...assignments()}); }
+  catch (error) { fail(`이 역할이 맡은 업무를 확인하지 못해 어느 프리셋으로 띄울지 정할 수 없다(${error.message}) — 기존 세션은 그대로 둔다`); }
+  if (found?.conflict) {
+    const list = found.conflict.map(item => `${item.work} → ${item.preset ?? '고정 없음'}`).join(', ');
+    fail(`이 역할이 맡은 열린 업무들의 프리셋이 서로 달라(${list}) 어느 모델로 띄울지 정할 수 없다 — 기존 세션은 그대로 둔다. `
+      + `업무의 프리셋을 맞추거나(kadan work update <업무키> --preset <이름>) --${MODEL_FROM_SETTINGS} 없이 다시 띄운다`);
+  }
+  return found?.preset ?? null;
+}
+
+// --model-from-settings가 쓸 설정값: 마지막 start의 프로필 + 지정 프리셋(없으면 작업자·검수자는 맡은 업무의 고정 프리셋, 그것도 없으면
+// 활성 프리셋)의 모델·강도. 설정 명령(cmd)은 실행기 확인에만 쓴다.
 // 기계 공통 자리(machine 칸이 있는 파일의 슈퍼감독)는 프리셋을 보지 않는다: 이주 전에 --preset·--work로 띄워 시작 기록에 프리셋 출처 칸이
 // 남았어도, 그 프리셋이 지워졌어도, 기계 공통 값으로 다시 뜬다.
 // 프로필을 추측하지 않고, 대화를 이어 열 수 없는 실행기 교체와 비교 보고서 귀속이 바뀌는 비교 모드 세션은 거절한다.
-function settingsLaunch({start, settings, harness}) {
+function settingsLaunch({start, settings, harness, role, entries, assignments}) {
   const option = `--${MODEL_FROM_SETTINGS}`;
   const profile = start.roleProfile;
   if (start.compareMode) fail(`비교 모드로 띄운 역할은 ${option}로 모델을 바꾸지 않는다 — 비교 보고서의 귀속(프리셋·예약)이 중간에 바뀐다`);
   if (!profile)
     fail(`이 역할은 시작 기록에 프로필이 없어 설정에서 모델을 정할 수 없다 — ${option} 없이 다시 띄우거나 kadan start --profile로 새로 띄운다`);
   const machine = hasMachine(settings) && MACHINE_ROLES.includes(PROFILE_ROLES[profile]);
-  const pinnedPreset = !machine && start.presetSource && start.settingsPreset ? start.settingsPreset : null;
+  const recorded = !machine && start.presetSource && start.settingsPreset ? start.settingsPreset : null;
+  const assigned = !recorded && ['worker', 'reviewer'].includes(profile) ? presetOfAssignedWork({role, entries, assignments}) : null;
+  const pinnedPreset = recorded ?? assigned;
   const preset = pinnedPreset ?? settings.activePreset;
   if (pinnedPreset && !Object.hasOwn(settings.presets ?? {}, pinnedPreset))
     fail(`실행 모델 설정에 지정 프리셋(${pinnedPreset})이 없다 — 설정에서 모델을 정할 수 없다`);
   // 어려운 일 작업자(시작 기록 difficulty: hard)는 어려운 일 자리 값을 쓴다. 자리가 비면 작업자 값이다.
   const launch = (start.difficulty === 'hard' && profile === 'worker' ? launchForHard(settings, preset) : null) ?? launchFor(settings, profile, preset);
-  const where = machine ? '기계 공통' : pinnedPreset ? `지정 프리셋 ${preset}` : `활성 프리셋 ${preset}`;
+  const where = machine ? '기계 공통' : assigned ? `맡은 업무의 프리셋 ${preset}` : recorded ? `지정 프리셋 ${preset}` : `활성 프리셋 ${preset}`;
   if (!launch) fail(`실행 모델 설정(${where})에 ${profile} 역할 값이 없다 — 설정에서 모델을 정할 수 없다`);
   const want = launchIdentityOf(launch.cmd);
   if (!want.ok) fail(`설정 명령에서 등록 실행기·모델을 읽지 못했다(${want.reason})`);

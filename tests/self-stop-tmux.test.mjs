@@ -18,7 +18,6 @@ function until(check, what, ms = 15000) {
   assert.ok(check(), `기다렸지만 되지 않음: ${typeof what === 'function' ? what() : what}`);
 }
 const skip = spawnSync('tmux', ['-V']).status !== 0;
-const ps = (field, pid) => spawnSync('ps', ['-o', `${field}=`, '-p', String(pid)], {encoding: 'utf8'}).stdout.trim();
 
 function setup(t, name) {
   const home = ledgerHome();
@@ -80,8 +79,7 @@ const calls = s => fs.existsSync(s.calls) ? fs.readFileSync(s.calls, 'utf8').tri
 test('실제 tmux: 역할이 자기 세션 안에서 kadan stop하면 세션 종료 뒤 탭 닫기·지우기·원장 기록이 끝까지 된다', {skip}, t => {
   const s = setup(t, 'selfstop');
   const session = 'kadan-selfcase', role = 'selfcase';
-  const created = launch(s, session, role);
-  const panePgid = ps('pgid', created.panePid);
+  launch(s, session, role);
   // 끝나기를 기다린다: 세션이 사라지고, 정리가 끝났다면 stop 기록이 생긴다.
   const paneOut = () => fs.existsSync(s.out) ? fs.readFileSync(s.out, 'utf8') : '(pane 결과 파일 없음)';
   until(() => !tmuxFloor.alive(session), () => `세션이 꺼졌다 — pane 결과: ${paneOut()}`);
@@ -103,20 +101,10 @@ test('실제 tmux: 역할이 자기 세션 안에서 kadan stop하면 세션 종
   assert.equal(pane.status, 0, pane.stderr);
   assert.match(pane.stdout, /자기 세션 종료를 분리된 프로세스로 넘김\(기록: .+\)/);
 
-  // 넘겨받은 프로세스의 근거: 끄기 직전에 pane 트리 밖이었다.
-  const logPath = /기록: (.+)\)/.exec(pane.stdout)[1];
-  const lines = fs.readFileSync(logPath, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
-  const before = lines.filter(l => l.step === 'before-stop');
-  assert.equal(before.length, 1, '끄기 직전 기록이 한 줄이다(다시 넘기지 않는다)');
-  const [b] = before;
-  t.diagnostic(`before-stop 근거: ${JSON.stringify(b)} / pane pgid ${panePgid} / pane pid ${created.panePid}`);
-  assert.equal(String(b.panePid), String(created.panePid));
-  assert.equal(b.inPaneTree, false);
-  assert.notEqual(String(b.ppid), String(created.panePid), '부모가 pane 프로세스가 아니다');
-  assert.ok(!b.ancestors.map(String).includes(String(created.panePid)), '조상 사슬에 pane 프로세스가 없다');
-  assert.notEqual(String(b.pgid), String(panePgid), '프로세스 묶음이 pane과 다르다');
-  assert.equal(lines.filter(l => l.step === 'handoff').length, 1, '넘기기는 한 번뿐이다(넘겨받은 쪽은 다시 넘기지 않는다)');
-  assert.equal(lines.at(-1).step, 'done');
+  // 넘겨받은 프로세스가 pane 밖이었다는 근거는 stop 기록까지 끝난 것이다(안이면 끄지 않거나 함께 죽는다).
+  // 문제없이 끝났으므로 기록 파일은 남지 않는다(KDN-TODO-464).
+  const logPath = /기록: (.+) — 문제없이 끝나면 지워집니다\)/.exec(pane.stdout)[1];
+  until(() => !fs.existsSync(logPath), `기록 파일이 지워졌다: ${logPath}`);
 });
 
 test('실제 tmux: 같은 역할 이름이 아닌 바깥 프로세스가 끄는 정상 stop은 넘기지 않고 예전처럼 끝난다', {skip}, t => {

@@ -8,7 +8,7 @@ import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
-import {closeWorkRoles} from '../src/work-role-cleanup.mjs';
+import {closeWorkRoles, recheckWorkClose} from '../src/work-role-cleanup.mjs';
 import {workCommand} from '../src/work-command.mjs';
 import {startDigest} from '../src/secretary-resume.mjs';
 
@@ -17,7 +17,7 @@ import {startDigest} from '../src/secretary-resume.mjs';
 const IDLE = '\n❯ \n';
 const FUTURE = '2999-01-01T00:00:00Z';
 
-function world({profiles = {}, extraOpenWork = null} = {}) {
+function world({profiles = {}, extraOpenWork = null, panePids = {}} = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-wrc-'));
   createDatabase(home); writeStorageMarker(home, 'sqlite');
   const store = new WorkStore(home), cards = new CardStore(home);
@@ -35,8 +35,9 @@ function world({profiles = {}, extraOpenWork = null} = {}) {
   };
   const pids = {}, alive = {}, stopped = [], screens = {};
   for (const [role, profile] of Object.entries(roles)) {
-    pids[`kadan-${role}`] = '100'; alive[`kadan-${role}`] = true; screens[`kadan-${role}`] = IDLE;
-    const start = {kind: 'start', floor: 'tmux', role, session: `kadan-${role}`, cmd: 'codex --model m', cwd: home, panePid: '100', by: '감독'};
+    const panePid = panePids[role] ?? '100';
+    pids[`kadan-${role}`] = panePid; alive[`kadan-${role}`] = true; screens[`kadan-${role}`] = IDLE;
+    const start = {kind: 'start', floor: 'tmux', role, session: `kadan-${role}`, cmd: 'codex --model m', cwd: home, panePid, by: '감독'};
     if (profile) start.roleProfile = profile;
     appendLedger(start, home);
     link('repo/w', role);
@@ -49,7 +50,9 @@ function world({profiles = {}, extraOpenWork = null} = {}) {
   const done = () => change('repo/w', 'complete', {result: '근거'});
   return {home, store, floor, pids, alive, screens, stopped, stopCalls, stopRole, done, change, mk, link, cards};
 }
-const run = (w, extra = {}) => closeWorkRoles({home: w.home, work: w.store.get('repo/w'), floor: w.floor, stopRole: w.stopRole, callerRole: '감독', ...extra});
+// 프로세스 표는 정해 둔 것을 쓴다(기기 상태와 무관하게): 이 명령은 어느 역할의 세션 안에서도 돌지 않는다.
+const OUTSIDE = () => new Map([[process.pid, {ppid: 1, pgid: 1}]]);
+const run = (w, extra = {}) => closeWorkRoles({readTable: OUTSIDE, home: w.home, work: w.store.get('repo/w'), floor: w.floor, stopRole: w.stopRole, callerRole: '감독', ...extra});
 
 test('마감 뒤 대상 작업자·검수자를 끄고 대화 번호와 다시 열기 안내를 보인다', () => {
   const w = world(); w.done();
@@ -495,5 +498,89 @@ test('모름: 띄운 start의 명령을 알 수 없거나 resume이면(새 대�
     w.done();
     run(w);
     assert.ok(!w.stopCalls.includes('작업A'), cmd);
+  }
+});
+
+// ── KDN-TODO-462(1): 끄려는 세션 안에서 업무 마감을 치면(KADAN_ROLE만 다른 경우) 자기 종료 넘기기를 쓴다.
+test('KDN-TODO-462 함께 끄기: 끄려는 세션이 자기 세션이면 끄기 직전 확인을 한 뒤 분리된 프로세스로 넘기고, 닫힘으로 세지 않는다', async () => {
+  const {stopRole: realStop} = await import('../src/role-stop.mjs');
+  const w = world(); w.done();
+  w.pids['kadan-검수B'] = '100';
+  const inside = {isSelf: pane => String(pane) === '100'}, handed = [];
+  const out = run(w, {stopRole: realStop, selfStopFor: body => ({...inside, handoff: p => { handed.push({role: p.role, body}); return {logPath: '/log/x'}; }})});
+  assert.deepEqual(w.stopped, [], '이 프로세스는 자기 세션을 직접 끄지 않는다');
+  assert.deepEqual(out.closed, []);
+  assert.deepEqual(out.handedOff.map(h => h.role).sort(), ['검수B', '작업A']);
+  assert.deepEqual(handed.map(h => h.role).sort(), ['검수B', '작업A']);
+  assert.deepEqual(handed[0].body, {closeWork: {key: 'repo/w', callerRole: '감독', pid: '100'}}, '넘겨받은 쪽이 다시 확인할 값');
+  assert.match(out.lines.join('\n'), /자기 세션이라 분리된 프로세스가 이어서 끄는 역할 2개: .*\/log\/x/);
+  // 넘기기 직전에 상태가 바뀌었으면 넘기지 않는다.
+  const v = world(); v.done();
+  const late = run(v, {stopRole: realStop, selfStopFor: body => ({isSelf: () => { if (body.closeWork) v.screens['kadan-작업A'] = undefined; return true; },
+    handoff: () => ({logPath: '/log/y'})})});
+  assert.match(late.skipped.find(s => s.role === '작업A').reason, /화면을 읽지 못함/);
+});
+test('KDN-TODO-462 넘겨받은 쪽도 업무 마감 판정을 처음부터 다시 하고, 걸리면 끄지 않는다', async () => {
+  const {runSelfStopTail} = await import('../src/self-stop.mjs');
+  const tail = (w, closeWork) => runSelfStopTail({role: '작업A', parentPid: 2 ** 22 + 777, closeWork}, {role: '작업A', session: 'kadan-작업A', home: w.home},
+    {waitMs: 50, floor: w.floor, recheckWorkClose, readTable: () => new Map([[process.pid, {ppid: 1, pgid: 7}], [1, {ppid: 0, pgid: 1}]])});
+  const good = {key: 'repo/w', callerRole: '감독', pid: '100'};
+  const a = world(); a.done();
+  assert.equal(tail(a, good).ok, true); assert.deepEqual(a.stopped, ['kadan-작업A']);
+  const busy = world(); busy.done(); busy.screens['kadan-작업A'] = '✢ Grooving… (32s · ↓ 1.7k tokens)\n❯ \n';
+  const refused = tail(busy, good);
+  assert.equal(refused.ok, false); assert.match(refused.message, /응답 생성 중/); assert.deepEqual(busy.stopped, []);
+  const open = world();
+  assert.equal(tail(open, good).ok, false, '마감되지 않은 업무'); assert.deepEqual(open.stopped, []);
+  const moved = world(); moved.done();
+  assert.equal(tail(moved, {...good, pid: '99'}).ok, false, '판정 때와 다른 프로세스'); assert.deepEqual(moved.stopped, []);
+});
+test('KDN-TODO-462 프로세스 목록을 못 읽으면 자기 세션인지 모르므로 아무 역할도 직접 끄지 않고 이유를 적는다', async () => {
+  const {stopRole: realStop} = await import('../src/role-stop.mjs');
+  const w = world(); w.done();
+  const out = run(w, {stopRole: realStop, readTable: () => null});
+  assert.deepEqual([w.stopped, out.closed, out.handedOff], [[], [], undefined]);
+  assert.deepEqual(out.skipped.map(s => s.role).sort(), ['검수B', '작업A']);
+  for (const s of out.skipped) assert.match(s.reason, /프로세스 목록을 읽지 못해/);
+  // 끄지 않는 --keep-roles 미리 보기는 프로세스 목록이 필요 없다.
+  assert.deepEqual(run(w, {keep: true, readTable: () => assert.fail('읽지 않는다')}).wouldClose.sort(), ['검수B', '작업A']);
+});
+test('KDN-TODO-462 여러 역할을 끌 때 자기 세션은 다른 역할을 모두 끈 뒤 맨 마지막에 넘긴다', async () => {
+  const {stopRole: realStop} = await import('../src/role-stop.mjs');
+  const {createSelfStop} = await import('../src/self-stop.mjs');
+  const w = world({panePids: {'검수B': '200'}}); w.done();
+  const order = [], stop = w.floor.stop;
+  w.floor.stop = s => { order.push(`stop:${s}`); stop(s); };
+  const table = new Map([[process.pid, {ppid: 100, pgid: 1}], [100, {ppid: 1, pgid: 1}]]); // 이 명령은 작업A의 세션 안에서 돈다
+  const out = run(w, {stopRole: realStop, readTable: () => table,
+    selfStopFor: body => createSelfStop(w.home, {table, spawnFn: (exe, args) => { order.push(`handoff:${args[2]}`); return {pid: 777, unref() {}}; }}, body)});
+  assert.deepEqual(order, ['stop:kadan-검수B', 'handoff:작업A']);
+  assert.deepEqual([out.closed.map(c => c.role), out.handedOff.map(h => h.role)], [['검수B'], ['작업A']]);
+  // 순서는 넘기기를 정하는 판정(selfStop.isSelf)과 같은 것으로 정한다(검수 exec-365e98c8의 재현 모양).
+  const v = world({panePids: {'검수B': '200'}}); v.done();
+  const seen = [], stopV = v.floor.stop;
+  v.floor.stop = s => { seen.push(`stop:${s}`); stopV(s); };
+  run(v, {stopRole: realStop, selfStopFor: () => ({isSelf: pane => String(pane) === '100', handoff: p => { seen.push(`handoff:${p.role}`); return {logPath: '/log/x'}; }})});
+  assert.deepEqual(seen, ['stop:kadan-검수B', 'handoff:작업A']);
+});
+test('KDN-TODO-462 자기 세션의 PID 조회가 어느 때 한 번 비어도 직접 끄지 않고, 넘긴다면 맨 마지막이다', async () => {
+  const {stopRole: realStop} = await import('../src/role-stop.mjs');
+  const close = miss => {
+    const w = world({panePids: {'검수B': '200'}}); w.done();
+    const order = [], {stop, pid} = w.floor;
+    let reads = 0;
+    w.floor.pid = s => (s === 'kadan-작업A' && ++reads === miss ? null : pid(s));
+    w.floor.stop = s => { order.push(`stop:${s}`); stop(s); };
+    const out = run(w, {stopRole: realStop, selfStopFor: () => ({isSelf: pane => String(pane) === '100',
+      handoff: p => { order.push(`handoff:${p.role}`); return {logPath: '/log/x'}; }})});
+    return {order, reads, skipped: out.skipped.map(s => s.role)};
+  };
+  const {order: normal, reads} = close(0);
+  assert.deepEqual(normal, ['stop:kadan-검수B', 'handoff:작업A']);
+  for (let miss = 1; miss <= reads; miss++) {
+    const {order, skipped} = close(miss);
+    // 판정·소유 확인이 PID를 못 읽으면 그 역할만 건너뛴다. 다른 역할은 그대로 끈다.
+    assert.deepEqual(order, skipped.length ? ['stop:kadan-검수B'] : normal, `${miss}번째 조회 실패`);
+    assert.ok(skipped.every(role => role === '작업A'), `${miss}번째 조회 실패`);
   }
 });

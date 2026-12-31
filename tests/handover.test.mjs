@@ -31,7 +31,7 @@ function fixture(options={}) {
  const live=new Map([[`kadan-${from}`,10],['kadan-p-작업자',20]]);
  const sends=[],stops=[],sleeps=[];const env={KADAN_ROLE:'비서'};
  const f={home,hierarchy,statePath,context,rows,live,sends,stops,sleeps,env,from,to};
- const h=new Handover({home,env,readEntries:()=>rows,record:e=>rows.push(e),sleep:ms=>sleeps.push(ms),
+ const h=new Handover({readTable: () => new Map([[process.pid, {ppid: 1}]]), home,env,readEntries:()=>rows,record:e=>rows.push(e),sleep:ms=>sleeps.push(ms),
   watchAlive:pid=>{f.onWatchAlive?.();return pid!==DEAD_WATCH},
   floor:{name:'tmux',alive:s=>live.has(s),pid:s=>live.get(s),stop:s=>{stops.push(s);if(!options.stopFails)live.delete(s)}},
   start:(role,cmd,cwd)=>{
@@ -488,9 +488,24 @@ for(const to of ['__proto__','toString']) test(`줄이 없던 후임의 이름�
   assert.deepEqual(lines(f.table()),lines(before),shape);assert.equal(Object.hasOwn(f.table(),to),false,shape);
  }
 });
+// 이 시험 프로세스가 그 pane(PID) 안에서 도는 표와, 밖에서 도는 표.
+const INSIDE=pane=>()=>new Map([[process.pid,{ppid:pane}],[pane,{ppid:1}]]);
+const OUTSIDE=()=>new Map([[process.pid,{ppid:1}]]);
+test('KDN-TODO-462 선임 자기 종료는 KADAN_ROLE이 아니라 실제 세션으로 판단한다',()=>{
+ for(const env of ['p-감독','비서','']){
+  const f=fixture(),s=f.begin();f.accept(s);f.env.KADAN_ROLE=env;f.h.readTable=INSIDE(10);
+  assert.throws(()=>f.h.finish(s.id,{timeout:0}),/선임 자기 종료 금지/,`선임 세션 안 · ${env}`);
+  assert.deepEqual([f.h.status(s.id).phase,f.stops.length],['accepted',0]);
+ }
+ const f=fixture(),s=f.begin();f.accept(s);f.env.KADAN_ROLE=s.from;f.h.readTable=OUTSIDE;
+ assert.equal(f.h.finish(s.id,{timeout:0}).phase,'routes-pending','환경변수만 같으면 막지 않는다');
+ const g=fixture(),t=g.begin();g.accept(t);g.env.KADAN_ROLE='비서';g.h.readTable=()=>null;
+ assert.throws(()=>g.h.finish(t.id,{timeout:0}),/프로세스 목록을 읽지 못해/);
+ assert.equal(g.h.status(t.id).phase,'accepted');
+});
 test('09-07 선임 자기 종료와 선임 종료실패는 후임 활성화로 넘어가지 않는다',()=>{
- const f=fixture({stopFails:true});const s=f.begin();f.accept(s);f.env.KADAN_ROLE=s.from;
- assert.throws(()=>f.h.finish(s.id,{timeout:0}),/자기 종료/);f.env.KADAN_ROLE='비서';f.h.finish(s.id,{timeout:0});f.loaded(s);
+ const f=fixture({stopFails:true});const s=f.begin();f.accept(s);f.env.KADAN_ROLE='비서';f.h.readTable=INSIDE(10);
+ assert.throws(()=>f.h.finish(s.id,{timeout:0}),/자기 종료/);f.h.readTable=OUTSIDE;f.h.finish(s.id,{timeout:0});f.loaded(s);
  assert.throws(()=>f.h.finish(s.id,{timeout:0}),/종료 미확인/);assert.ok(!f.sends.some(x=>x.message.startsWith('인계 전환 완료')));
 });
 test('09-07 활성화 전송 불확실은 반복 finish로 중복 전송하지 않는다',()=>{

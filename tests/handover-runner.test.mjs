@@ -36,7 +36,7 @@ function fixture(options = {}) {
       // 최종 통지 수신자 창만 바닥 단계에서 멈춘다(사람 입력·창 보류 재현).
       if(options.hold&&s==='kadan-upper')throw Object.assign(new Error('전송 보류: 시험'),options.hold);
       sent.push({session:s,message});if(options.activationFails&&message.includes('인계 전환 완료'))throw new Error('send uncertain');}};
-  const h = new Handover({home,floor,env:{KADAN_ROLE:'upper',KADAN_HOME:home,PRIVATE_TOKEN:'runner-canary'},
+  const h = new Handover({readTable: () => new Map([[process.pid, {ppid: 1}]]), home,floor,env:{KADAN_ROLE:'upper',KADAN_HOME:home,PRIVATE_TOKEN:'runner-canary'},
     readEntries:()=>rows,record:e=>rows.push(e),now:()=>clock,watchAlive:()=>!options.watchDead,
     start:role=>{
       live.set(`kadan-${role}`,'30');rows.push({kind:'start',role,session:`kadan-${role}`,panePid:'30'});

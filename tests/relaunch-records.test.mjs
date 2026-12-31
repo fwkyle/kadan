@@ -146,7 +146,7 @@ function handoverFixture({cmd = `claude --resume ${ID} --model claude-test`, pro
   const entries = [{kind: 'start', role: from, session, panePid: '10', floor: 'tmux', cmd, cwd: work, roleProfile: profile, t: '2026-10-14T00:00:00Z'},
     {kind: 'hierarchy-loaded', path: hierarchy, pid: 4242}];
   const live = new Map([[session, '10']]), started = [];
-  const h = new Handover({home, env: {KADAN_ROLE: '비서'}, readEntries: () => { reads.push(entries.length); return entries; },
+  const h = new Handover({readTable: () => new Map([[process.pid, {ppid: 1}]]), home, env: {KADAN_ROLE: '비서'}, readEntries: () => { reads.push(entries.length); return entries; },
     record: e => entries.push(e), sleep: () => {},
     floor: {name: 'tmux', alive: s => live.has(s), pid: s => live.get(s), stop: s => live.delete(s)}, send: () => {},
     start: (role, command, cwd, roleProfile) => { started.push({role, command, cwd, roleProfile}); live.set(`kadan-${role}`, '30');

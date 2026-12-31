@@ -15,6 +15,8 @@ import { activeReviewerModels, ledgerIdentityOf, reviewerBoard } from "./reviewe
 import { codexBasis, generationStart, ocxStillLimited } from "./ocx-refresh.mjs";
 import { phraseOfLine } from "./watch-stop-phrases.mjs";
 import { watchEntries } from "./watch-ledger-handle.mjs";
+import { effectiveCardRole } from "./handover-state.mjs";
+import { taskIdentity } from "./task-identity.mjs";
 
 const SLOT_PROFILES = new Set(["worker", "reviewer"]);
 const SUPERVISOR_PROFILES = new Set(["conductor", "super"]);
@@ -26,9 +28,27 @@ const safeReason = (line) => String(line ?? "")
 
 const identityOf = (cmd) => { const got = launchIdentityOf(cmd); return got.ok && got.model ? got : null; };
 
+// 이 역할이 지금 담당인(확정 인계 반영) 열린 업무(status open)의 고정 프리셋. 한도 안내와 `kadan restart --model-from-settings`가
+// 같은 규칙을 쓴다(KDN-TODO-497, 작업자·검수자만). 받은 업무·카드만 보고 아무것도 읽지 않는다.
+// 반환: null(맡은 업무 없음·모두 고정 없음 → 기본 프리셋) | {preset} | {conflict: [{work, preset}]}(서로 다름, 고정·고정 없음이 섞인 것 포함).
+// 비용: 열린 업무의 실행 카드 수에 비례한다. 카드 번호표(taskIdentity)는 확정 인계가 있을 때만 만든다.
+export function assignedPreset({ role, works, cards, entries }) {
+  const byKey = new Map((cards ?? []).map((card) => [card.key, card]));
+  const identity = entries.some((e) => e?.kind === "handover" && e.phase === "transferred") ? taskIdentity(cards ?? []) : null;
+  const mine = (works ?? []).filter((work) => work.status === "open" && (work.executions ?? []).some((link) => {
+    const card = byKey.get(link.key);
+    return card && effectiveCardRole(card, entries, identity) === role;
+  })).map((work) => ({ work: work.key, preset: work.preset ?? null }));
+  const presets = new Set(mine.map((item) => item.preset));
+  if (presets.size > 1) return { conflict: mine };
+  const [preset = null] = presets;
+  return preset ? { preset } : null;
+}
+
 // 반환: 경보 본문에 덧붙일 한 줄(문자열) 또는 null(붙이지 않음).
 // alert: {kind, role, line}. ocx: 그 경보에서 받은 ocx 새로고침 결과(codex가 아니면 null).
-export function limitFallbackLine({ alert, entries, settings, ocx }) {
+// works·cards: 감시가 이 순회에 이미 읽은 업무·카드. 못 읽은 주기(cards null)에는 기본 프리셋 규칙 그대로다.
+export function limitFallbackLine({ alert, entries, settings, ocx, works = null, cards = null }) {
   if (alert?.kind !== "한도" || !settings) return null;
   // 일시적 429(자동 재개 대상)는 재개 경로가 먼저다 — 교대 안내는 실제 사용 한도 줄과, 재개를 포기한 경보
   // (watch-rate-limit.mjs가 만드는 `rate-limit:` 경보: 명시 한도·재개 3회 소진·재개 전달 실패)에만 붙인다.
@@ -50,7 +70,10 @@ export function limitFallbackLine({ alert, entries, settings, ocx }) {
   if (!mine) return null;
   const hard = profile === "worker" && start.difficulty === "hard";
   const slot = hard ? HARD_ROLE : PROFILE_ROLES[profile];
-  const pinnedPreset = start.presetSource && start.settingsPreset ? start.settingsPreset : null;
+  const recorded = start.presetSource && start.settingsPreset ? start.settingsPreset : null;
+  const assigned = recorded || start.compareMode || !works || !cards ? null : assignedPreset({ role: alert.role, works, cards, entries });
+  if (assigned?.conflict) return null; // 업무마다 맞는 프리셋이 달라 한 명령으로 권할 수 없다.
+  const pinnedPreset = recorded ?? assigned?.preset ?? null;
   const preset = pinnedPreset ?? settings.activePreset;
   const list = settings.presets?.[preset]?.fallback?.[slot] ?? [], count = list.length;
   const first = Number.isInteger(start.fallbackIndex) && start.fallbackIndex >= 1 ? start.fallbackIndex + 1 : 1;

@@ -6,10 +6,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {WorkStore} from '../src/work-store.mjs';
 import {appendLedger} from '../src/ledger.mjs';
-import {hasTmux, swapRig, IDLE} from './helpers/swap-rig.mjs';
+import {hasTmux, swapRig, until, IDLE} from './helpers/swap-rig.mjs';
 
 delete process.env.TMUX;delete process.env.TMUX_PANE;
 const options = {skip: !hasTmux, timeout: 90_000};
@@ -227,7 +228,19 @@ test('TODO-962 실제 swap: preparing·prepared·accepted에서 선임이 죽거
 
 // ---- 전환 완료 편지가 갔는지 모르는 인계(TODO-963) ----
 const CHILD_NOTICE = /직속 감독 인계/;
-const confirmClose = (rig, s, mails) => {
+// 선임 이름의 세션이 다시 떠 있고 그 안에서 친 finish. KADAN_ROLE은 밖의 지휘자(TOP)로 두어 실제 세션으로 판단하는지 본다.
+const finishInsideSource = async (rig, s) => {
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
+  const out = path.join(rig.home, 'inside.log'), code = path.join(rig.home, 'inside.code');
+  const env = ['KADAN_HOME', 'KADAN_SOCKET', 'KADAN_WINDOW', 'KADAN_FLOOR', 'KADAN_ROLE'].flatMap(key => ['-e', `${key}=${rig.env[key]}`]);
+  const made = rig.tmux('new-session', '-d', '-s', `kadan-${OLD}`, ...env,
+    `'${process.execPath}' '${cli}' swap finish ${s.id} ${CONFIRMED} >'${out}' 2>&1; echo $? >'${code}'`);
+  assert.equal(made.status, 0, made.stderr);
+  await until(() => fs.existsSync(code) && fs.readFileSync(code, 'utf8').trim(), '선임 세션 안 finish', 20_000);
+  rig.tmux('kill-session', '-t', `=kadan-${OLD}`); // 명령이 끝나 이미 닫혔을 수 있다
+  return {status: Number(fs.readFileSync(code, 'utf8')), output: fs.readFileSync(out, 'utf8')};
+};
+const confirmClose = async (rig, s, mails) => {
   assert.equal(rig.status().phase, 'activation-pending');
   assert.deepEqual([rig.alive(OLD), rig.alive(NEXT)], [false, true]);
   rig.refused('finish', /activation-pending.*다시 보내지 않는다.*--activation-confirmed/);
@@ -235,8 +248,9 @@ const confirmClose = (rig, s, mails) => {
   rig.refused('finish', /--activation-confirmed는 값 없는 옵션/, CONFIRMED, '예');
   rig.refused('finish', /--activation-confirmed는 값 없는 옵션/, CONFIRMED, CONFIRMED);
   rig.refused('abort', /사용할 수 없는 옵션: activation-confirmed/, CONFIRMED);
-  const self = rig.raw(['swap', 'finish', s.id, CONFIRMED], OLD);
-  assert.notEqual(self.status, 0); assert.match(self.stderr, /선임 자기 종료 금지/);
+  const self = await finishInsideSource(rig, s);
+  assert.notEqual(self.status, 0, self.output); assert.match(self.output, /선임 자기 종료 금지/);
+  assert.deepEqual([rig.status().phase, rig.alive(OLD)], ['activation-pending', false]);
   const before = rig.received(NEXT);
   const closed = rig.json(['swap', 'finish', s.id, CONFIRMED]);
   assert.equal(closed.phase, 'complete');
@@ -261,7 +275,7 @@ test('TODO-963 실제 swap: 편지는 갔는데 원장 기록만 실패하면 fi
     rig.refused('finish', /시험: 기록 실패/);
     sql('DROP TRIGGER qa_send_fails'); db.close();
     assert.equal(rig.received(NEXT).split('인계 전환 완료').length - 1, 1, '편지는 화면에 한 번 갔다');
-    confirmClose(rig, s, 0);
+    await confirmClose(rig, s, 0);
   } finally { rig.cleanup(); }
 });
 test('TODO-963 실제 swap: 편지 전송 결과를 모르면(본문은 붙고 Enter 실패) 사람이 확인한 뒤 finish --activation-confirmed로 닫는다', options, async () => {
@@ -277,6 +291,6 @@ exec '${real}' "$@"
     rig.env.PATH = `${bin}:${PATH}`;
     rig.refused('finish', /./);
     rig.env.PATH = PATH;
-    confirmClose(rig, s, 0);
+    await confirmClose(rig, s, 0);
   } finally { rig.env.PATH = PATH; rig.cleanup(); }
 });

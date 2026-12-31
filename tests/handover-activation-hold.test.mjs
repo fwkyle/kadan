@@ -46,7 +46,7 @@ function fixture({startFails = false, from = null} = {}) {
   const floor = {name: 'tmux', alive: s => live.has(s), pid: s => String(live.get(s)),
     stop: s => { if (!f.stopFails) live.delete(s); },
     send: (s, message) => { const error = f.fail(message); if (error) throw error; f.delivered.push({session: s, message}); }};
-  const h = new Handover({home, floor, env: {KADAN_ROLE: '비서', KADAN_HOME: home}, readEntries: () => rows, record,
+  const h = new Handover({readTable: () => new Map([[process.pid, {ppid: 1}]]), home, floor, env: {KADAN_ROLE: '비서', KADAN_HOME: home}, readEntries: () => rows, record,
     sleep: () => {}, watchAlive: () => true,
     start: role => {
       if (f.startFails) throw new Error('후임 시작 실패');
@@ -552,7 +552,8 @@ test('TODO-963 --activation-confirmed 거절: 다른 단계·후임 소실·다�
     assert.deepEqual([f.phase(), f.delivered.length], ['activation-pending', sent]);
   }
   const f = fixture().ready(); REACH['activation-pending'](f);
-  f.h.env = {...f.h.env, KADAN_ROLE: FROM};
+  f.live.set(session(FROM), 10); // 같은 이름 세션이 다시 떠 있고 그 안에서 부른 경우
+  f.h.readTable = () => new Map([[process.pid, {ppid: 10}], [10, {ppid: 1}]]);
   assert.throws(() => finishConfirmed(f), /선임 자기 종료 금지/);
   assert.equal(f.phase(), 'activation-pending');
 });

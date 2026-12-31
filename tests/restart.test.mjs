@@ -34,7 +34,7 @@ function fixture({cmd = CLAUDE, role = 'w', cwd, profile = 'worker', files = {},
   let pid = '100';
   const floor = {name: 'tmux', alive: () => true, pid: () => pid,
     stop: s => log.push(['stop', s]), create: o => { log.push(['create', o]); pid = '200'; return {panePid: '200'}; }};
-  const deps = {read: () => entries, record: e => { log.push(['record', e.kind]); entries.push({t: new Date().toISOString(), ...e}); },
+  const deps = {readTable: () => new Map([[process.pid, {ppid: 1}]]), read: () => entries, record: e => { log.push(['record', e.kind]); entries.push({t: new Date().toISOString(), ...e}); },
     pendingCards: () => pending, closeWindow: () => ({}), openWindow: () => ({method: 'manual'}),
     paneInfo: () => ({panePid: '100', location: tmux}),
     // 실행기 본체(150)와 자식 도구(extraTree)를 args로 가른다. 파일은 프로세스별로 든다.
@@ -296,15 +296,13 @@ test('입력 대기만(끝나지 않은 카드 없음)이면 기본으로 진행
   assert.equal(f.entries.filter(e => e.kind === 'start').length, 3);
 });
 
-test('이미 종료된 역할·죽은 pane·자기 자신·PID 불일치는 거절한다', () => {
+test('이미 종료된 역할·죽은 pane·PID 불일치는 거절한다', () => {
   const stopped = fixture({files: claudeFiles}); stopped.entries.push({kind: 'stop', session: 'kadan-w'});
   assert.throws(() => stopped.run(), /이미 종료/);
   const dead = fixture({files: claudeFiles}); dead.floor.alive = () => false;
   assert.throws(() => dead.run(), /세션 없음/);
   const moved = fixture({files: claudeFiles}); moved.floor.pid = () => '999';
   assert.throws(() => moved.run(), /PID가 다르다/);
-  process.env.KADAN_ROLE = 'w';
-  try { assert.throws(() => fixture({files: claudeFiles}).run(), /자기 자신/); } finally { delete process.env.KADAN_ROLE; }
   for (const f of [stopped, dead, moved]) assert.deepEqual(f.log, []);
 });
 
@@ -332,7 +330,7 @@ function secretaryFixture() {
   const calls = [];
   const floor = {name: 'tmux', alive: () => Boolean(pane), pid: () => pane?.pid,
     stop: () => { calls.push('stop'); pane = null; }, create: o => { calls.push(o); pane = {pid: '30'}; return {panePid: '30'}; }};
-  const deps = {read: () => entries, record: e => entries.push(e), findTranscript: () => transcript, pendingCards: () => [],
+  const deps = {readTable: () => new Map([[process.pid, {ppid: 1}]]), read: () => entries, record: e => entries.push(e), findTranscript: () => transcript, pendingCards: () => [],
     closeWindow: () => ({}), openWindow: () => ({method: 'manual'}), beforeStop: () => {}};
   return {home, entries, floor, deps, calls, setPane: v => { pane = v; }};
 }
@@ -923,4 +921,28 @@ test('TODO-047: 대화 폴더를 읽을 권한이 없으면 끄지 않고, 아�
   } finally { fs.chmodSync(project, 0o700); }
   assert.deepEqual(f.log, []);
   assert.equal(f.entries.length, 1);
+});
+
+// ── KDN-TODO-462(2): 자기 자신인지는 KADAN_ROLE이 아니라 이 프로세스가 그 세션 안에서 도는지로 정한다.
+test('KDN-TODO-462 restart 자기 자신 거절: 실제 세션으로 판단하고 KADAN_ROLE만 같거나 다른 것은 보지 않는다', () => {
+  const inside = () => new Map([[process.pid, {ppid: 150}], [150, {ppid: 100}], [100, {ppid: 1}]]);
+  const outside = () => new Map([[process.pid, {ppid: 90}], [90, {ppid: 1}], [100, {ppid: 1}]]);
+  const saved = process.env.KADAN_ROLE;
+  const run = (env, readTable) => {
+    const f = fixture({files: claudeFiles}); f.deps.readTable = readTable;
+    if (env === undefined) delete process.env.KADAN_ROLE; else process.env.KADAN_ROLE = env;
+    try { f.run(); return {f, error: null}; } catch (error) { return {f, error: error.message}; }
+    finally { if (saved === undefined) delete process.env.KADAN_ROLE; else process.env.KADAN_ROLE = saved; }
+  };
+  for (const env of ['w', 'other', undefined]) {
+    const {f, error} = run(env, inside);
+    assert.match(error ?? '(거절 없음)', /자기 자신은 restart할 수 없다/, `세션 안 · KADAN_ROLE=${env}`);
+    assert.deepEqual(f.log, [], '아무것도 끄지 않는다');
+  }
+  const sameName = run('w', outside);
+  assert.equal(sameName.error, null, '환경변수만 같고 다른 세션이면 막지 않는다');
+  assert.equal(sameName.f.entries.at(-1).kind, 'start');
+  const blind = run('other', () => null);
+  assert.match(blind.error ?? '(거절 없음)', /프로세스 목록을 읽지 못해/);
+  assert.deepEqual(blind.f.log, [], '판단할 수 없으면 끄기 전에 멈춘다');
 });

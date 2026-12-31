@@ -608,7 +608,7 @@ test('[31·수정-1] 역할이 자기 세션을 재우면 판정 뒤 분리된 �
   assert.equal(handed[0].role, role);
   assert.equal(w.stops(role).length, 0, '부른 명령은 원장에 쓰지 않는다');
   assert.deepEqual(w.stopped, []);
-  assert.deepEqual(w.out, ['자기 세션 잠재우기를 분리된 프로세스로 넘김(기록: /log/self)']);
+  assert.deepEqual(w.out, ['자기 세션 잠재우기를 분리된 프로세스로 넘김(기록: /log/self — 문제없이 끝나면 지워집니다)']);
 });
 
 test('[32·수정-1] 자기 세션이어도 busy가 아닌 거절은 그대로다 — 넘기기 전에 거절한다', () => {

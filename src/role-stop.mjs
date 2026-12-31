@@ -23,6 +23,11 @@ import { serverAbsent as tmuxServerAbsent } from "./floor-tmux.mjs";
 import { paneInfo } from "./commands/restart.mjs";
 import { isIntendedStop, isLifecycle, isSleepStop, startDigest } from "./lifecycle-tail.mjs";
 import { withRecoveryLock } from "./secretary-resume.mjs";
+import { Mailbox } from "./mailbox.mjs";
+import { readActiveHierarchy } from "./hierarchy-register.mjs";
+import { USER_RECIPIENT } from "./hierarchy.mjs";
+import { isUserActor } from "./actors.mjs";
+import { canonicalRoleName } from "./cli-basics.mjs";
 
 const OWNED_WORKS_MAX = 20;
 // 이 역할이 현재 owner인 열린 업무 키. 끄면 주인 없는 업무가 되므로 알린다(막지 않는다). 못 읽으면 알리지 않고 끈다.
@@ -31,6 +36,31 @@ function ownedOpenWorks(role, entries, readWorks) {
     return readWorks().map(w => withEffectiveOwner(w, entries)).filter(w => w.status === "open" && w.owner === role)
       .map(w => w.key).sort();
   } catch { return []; }
+}
+
+// 열린 업무의 책임 역할이 꺼졌는데 끈 쪽이 직속 상위가 아니면 상위는 모른다. 그 상위의 우편함에 1통 남긴다(KDN-TODO-146).
+// stop 기록을 실제로 쓴 뒤 그 기록마다 한 번만 부르므로 같은 종료로 두 통이 가지 않는다(넘긴 앞쪽·이미 꺼진 역할은 기록을 쓰지 않는다).
+// 상위를 하나로 정할 수 없으면 보내지 않고 적는다. 우편 실패는 끈 결과를 바꾸지 않는다. 사용자에게는 보내지 않는다.
+// 비용: 원장은 이미 읽은 것(entries)을 쓴다. 더 읽는 것은 관계표 파일 하나, 쓰는 것은 우편 한 건이다.
+function tellParent({ role, home, entries, entry, log, warn }) {
+  const works = entry.ownedOpenWorks ?? [];
+  if (!works.length) return;
+  const count = `${works.length}건${works.length < OWNED_WORKS_MAX ? "" : " 이상"}`; // 기록은 상한까지만 적는다
+  const skip = why => warn(`상위에게 알리지 않았습니다(${why}) — 열린 업무 ${works.join(", ")}을(를) 이어갈 역할을 직접 정하세요`);
+  const parents = readActiveHierarchy(entries);
+  if (!parents) return skip("역할 관계표가 없거나 읽지 못함");
+  const parent = Object.hasOwn(parents, role) ? parents[role] : null;
+  if (!parent) return skip("관계표에 이 역할의 상위가 없음");
+  if (parent === USER_RECIPIENT) { if (!isUserActor(entry.by)) skip("상위가 사용자임"); return; }
+  if (canonicalRoleName(parent) === canonicalRoleName(entry.by)) return;
+  try {
+    new Mailbox(home, parent).sendUnlinked({ by: entry.by, message: [
+      `역할이 꺼졌습니다: ${role} (끈 쪽: ${entry.by})`,
+      `이 역할이 책임(owner)인 열린 업무 ${count}: ${works.join(", ")}`,
+      `할 일: 다시 열려면 kadan wake ${role}, 다른 역할에 맡기려면 kadan work update <업무키> --revision <최신값> --owner <역할> --note <이유>`,
+    ].join("\n") });
+    log(`상위 ${parent}의 우편함에 이 종료를 알렸습니다(열린 업무 ${count})`);
+  } catch (error) { skip(`우편 저장 실패: ${error.message}`); }
 }
 
 // 세션이 이미 없는 역할(재부팅·창 닫힘으로 사라진 세션)의 꺼짐 기록만 남긴다(2026-11-26). 끄는 것이 없으니 PID 대조·대화 번호 조회·
@@ -56,7 +86,7 @@ function ownedOpenWorks(role, entries, readWorks) {
 //   잠재움과 무관한 꺼짐 기록은 예전 그대로 거절한다.
 const RECHECKS = 3;
 const lifecycleOf = (entries, session) => entries.filter(e => isLifecycle(e) && e.session === session);
-function recordGoneStop({ role, session, home, floor, log, announce, sleep = null, serverAbsent = () => false }) {
+function recordGoneStop({ role, session, home, floor, log, warn, announce, sleep = null, serverAbsent = () => false }) {
   const refuse = (message) => ({ ok: false, code: 1, message, ...(sleep ? { kind: "refused" } : {}) });
   const already = (last) => {
     log(`이미 꺼짐으로 기록됨: ${session}${last.t ? ` (${last.t})` : ""} — 다시 기록하지 않습니다`);
@@ -118,6 +148,7 @@ function recordGoneStop({ role, session, home, floor, log, announce, sleep = nul
     });
     if (written) {
       if (message) log(message);
+      if (!sleep) tellParent({ role, home, entries, entry, log, warn });
       return { ok: true, session, windowIncomplete: false, entry, recordOnly: true, ...extra };
     }
     // 그 사이 원장에 무언가 붙었다. 잠금 밖에서 다시 읽어 이 세션의 수명 사건이 그대로인지 본다.
@@ -174,9 +205,17 @@ export function stopRole({ role, session, home, floor = defaultFloor, log = cons
     // 기반 프로세스는 꺼짐 기록을 만들지 않는다: stop 기록이 생기면 `kadan up --auto`가 되살리기를 건너뛴다(잠긴 규칙 3).
     if (!recordGone || infrastructure) return refuse(`세션 없음: ${session}`);
     if (sleep && !sleep.record) return refuse(`세션 없음: ${session}`, "stop-failed");
-    const gone = recordGoneStop({ role, session, home, floor, log, announce, sleep,
+    const record = () => recordGoneStop({ role, session, home, floor, log, warn, announce, sleep,
       serverAbsent: () => floor.name === "tmux" && serverAbsent() === true });
-    release();
+    // 다른 stop이 방금 끄고 아직 기록 전일 수 있다. 같은 복원 잠금에서 그 기록을 기다린 뒤 원장을 읽어야 같은 종료를 두 번 적고 두 번 알리지 않는다.
+    // sleep은 부르는 쪽(commands/sleep.mjs)이 이미 쥐고 있어 다시 잡지 않는다. 기반 프로세스는 위에서 돌아가 revive.lock2와 겹치지 않는다.
+    if (sleep) return record();
+    let gone = null;
+    try { withRecoveryLock(home, session, () => { gone = record(); }); }
+    catch (error) {
+      if (!gone) return refuse(error.message);
+      warn(error.message); // 기록은 끝났고 잠금만 풀지 못했다(아래 끄기와 같다)
+    }
     return gone;
   }
   const entries = readLedger(home);
@@ -185,19 +224,21 @@ export function stopRole({ role, session, home, floor = defaultFloor, log = cons
   catch (error) { return refuse(error.message); }
   // pane PID가 시작 기록과 다르면 판정이 본 세대가 아니다. 끄기 직전 대조(아래)와 같은 종류로 알린다
   // (2026-12-03 재검수 54c77c4b-1). kind는 sleep일 때만 붙으므로 stop의 반환은 그대로다.
-  try { assertSessionOwner(owner, floor.pid(session), { infrastructure }); }
+  let pid;
+  try { pid = floor.pid(session); assertSessionOwner(owner, pid, { infrastructure }); }
   catch (error) { return refuse(error.message, "generation-changed"); }
   const owned = announce(entries);
   // 자기 세션이면 끄는 순간 이 프로세스도 죽는다. 표시·대화 조회·끄기는 pane 밖의 분리된 프로세스가 처음부터 다시 한다.
-  // 자기 세션 판정은 프로세스 조상으로 한다. 넘기지 못하면 아무것도 바꾸지 않고 거절한다(표시 저장 전이다).
+  // 자기 세션 판정은 프로세스 조상으로 한다. PID는 방금 소유를 확인한 값을 쓴다(다시 읽다 비면 남의 세션으로 본다).
+  // 넘기지 못하면 아무것도 바꾸지 않고 거절한다(표시 저장 전이다).
   let self = false;
-  try { self = Boolean(selfStop?.isSelf(floor.pid(session))); } catch { self = false; }
+  try { self = Boolean(selfStop?.isSelf(pid)); } catch { self = false; }
   if (self) {
     let handed;
     try { handed = selfStop.handoff({ role, session, home }); }
     catch (error) { return refuse(`자기 세션 ${sleep ? "잠재우기" : "종료"}를 넘기지 못했습니다: ${error.message} — 끄지 않았습니다`, "handoff-failed"); }
     release();
-    log(`자기 세션 ${sleep ? "잠재우기" : "종료"}를 분리된 프로세스로 넘김(기록: ${handed.logPath})`);
+    log(`자기 세션 ${sleep ? "잠재우기" : "종료"}를 분리된 프로세스로 넘김(기록: ${handed.logPath} — 문제없이 끝나면 지워집니다)`);
     return { ok: true, session, handedOff: true, logPath: handed.logPath };
   }
   // 끄기 앞에서 대화 번호를 찾는다. 조회는 던지지 않게 만들어져 있지만, 끄기가 조회 때문에 막히지 않도록 한 번 더 감싼다.
@@ -278,5 +319,6 @@ export function stopRole({ role, session, home, floor = defaultFloor, log = cons
     // 끄기와 기록은 끝났고 잠금만 풀지 못했다. 끝난 결과를 실패로 바꾸지 않고 알리기만 한다.
     warn(error.message);
   }
+  if (result.entry) tellParent({ role, home, entries, entry: result.entry, log, warn });
   return result;
 }

@@ -3,6 +3,7 @@ import { ledgerHome } from "../ledger.mjs";
 import { die, sessionName } from "../cli-basics.mjs";
 import { stopRole } from "../role-stop.mjs";
 import { createSelfStop, runSelfStopTail } from "../self-stop.mjs";
+import { recheckWorkClose } from "../work-role-cleanup.mjs";
 
 export const STOP_USAGE = "사용법: kadan stop <역할>";
 
@@ -35,7 +36,7 @@ export function cmdStop(argv, flags = {}) {
   if (flags["self-stop-tail"] !== undefined) {
     let body;
     try { body = JSON.parse(flags["self-stop-tail"]); } catch { die(STOP_USAGE); }
-    const result = runSelfStopTail(body, { role, session, home });
+    const result = runSelfStopTail(body, { role, session, home }, { recheckWorkClose });
     if (!result.ok || result.windowIncomplete) process.exitCode = 1;
     return;
   }

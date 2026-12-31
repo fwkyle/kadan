@@ -92,7 +92,7 @@ function handoverRig(role, {onStop = () => {}, closeWindow = () => ({})} = {}) {
   fs.writeFileSync(context, '승인된 범위');
   const rows = base(), to = `${role}-${++handovers + 1}`, env = {KADAN_ROLE: TOP};
   const live = new Map([W, BOSS, TOP].map(name => [sessionOf(name), PID[name]]));
-  const h = new Handover({home: HOME, env, readEntries: () => rows, record: e => rows.push({t: stamp(AT), ...e}), sleep() {}, watchAlive: () => true,
+  const h = new Handover({readTable: () => new Map([[process.pid, {ppid: 1}]]), home: HOME, env, readEntries: () => rows, record: e => rows.push({t: stamp(AT), ...e}), sleep() {}, watchAlive: () => true,
     floor: {name: 'tmux', alive: s => live.has(s), pid: s => live.get(s), stop: s => { live.delete(s); onStop({rows, live}); }},
     start: name => { live.set(sessionOf(name), '300'); rows.push({kind: 'start', role: name, session: sessionOf(name), panePid: '300', cmd: CMD, cwd, t: stamp(AT)}); },
     send() {}, closeWindow, readWorks: () => []});

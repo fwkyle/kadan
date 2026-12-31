@@ -77,11 +77,20 @@ test('stopRole: 판정이 참이면 표시도 대화 조회도 끄기도 하지 
     selfStop: {isSelf: pane => { seen.push(pane); return true; }, handoff: payload => { seen.push(payload); return {logPath: '/log/x'}; }}});
   assert.equal(result.ok, true); assert.equal(result.handedOff, true); assert.equal(result.logPath, '/log/x');
   assert.equal(floor.stopped, undefined, '앞쪽은 끄지 않는다');
-  assert.deepEqual(out, ['자기 세션 종료를 분리된 프로세스로 넘김(기록: /log/x)']);
+  assert.deepEqual(out, ['자기 세션 종료를 분리된 프로세스로 넘김(기록: /log/x — 문제없이 끝나면 지워집니다)']);
   assert.equal(seen[0], '500');
   assert.deepEqual(seen[1], {role, session, home});
   assert.equal(readReviveState(home).targets.watch, undefined, '멈춤 표시는 넘겨받은 쪽이 저장한다');
   assert.equal(readLedger(home).filter(e => e.kind === 'stop' && e.session === session).length, 0);
+});
+
+test('stopRole: 소유를 확인한 바로 그 PID로 자기 세션인지 본다 — 다음 PID 조회가 한 번 비어도 자기 세션을 직접 끄지 않는다', () => {
+  const role = 'pid-once', session = 'kadan-pid-once', home = seed(role, session);
+  let reads = 0;
+  const floor = {...fakeFloor(), pid: () => (++reads === 2 ? null : '500'), stop: () => assert.fail('자기 세션을 직접 끄면 안 된다')};
+  const result = stopRole({role, session, home, floor, log() {},
+    selfStop: {isSelf: pane => String(pane) === '500', handoff: () => ({logPath: '/log/x'})}});
+  assert.deepEqual([result.ok, result.handedOff], [true, true]);
 });
 
 test('stopRole: 앞쪽의 거절은 넘기기 전에 그대로 난다(시작 기록 없음·PID 다름)', () => {
@@ -117,7 +126,8 @@ test('넘겨받은 쪽: 부모가 끝났고 pane 밖이면 일반 stop처럼 끄
   const role = 'watch', session = 'kadan-watch-tail';
   const home = seed(role, session);
   const floor = fakeFloor();
-  const result = tail(role, session, home, {floor});
+  // 문제없이 끝나면 기록 파일을 지우므로, 근거를 읽으려고 경고 한 줄을 남겨 보존시킨다.
+  const result = tail(role, session, home, {floor, stop: input => { const r = stopRole(input); input.warn('시험: 기록 보존'); return r; }});
   assert.equal(result.ok, true);
   assert.equal(floor.stopped, 1);
   const stop = readLedger(home).findLast(e => e.kind === 'stop' && e.session === session);
@@ -216,4 +226,70 @@ test('넘기기: 새 세션으로 떼고 입출력을 로그 파일로 보내며
   assert.deepEqual(JSON.parse(call.args[flagAt + 1]), {role, parentPid: process.pid});
   assert.equal(lines(result.logPath)[0].step, 'handoff');
   assert.throws(() => handoffSelfStop({home, role, session: 'kadan-nospawn'}, {spawnFn: () => ({on() {}, unref() {}})}), /띄우지 못했다/);
+});
+
+// ── KDN-TODO-464: 문제없이 끝난 자기 종료의 기록 파일은 남기지 않는다.
+test('KDN-TODO-464 자기 종료가 성공하고 정상 단계뿐이면 기록 파일을 지우고, 실패·경고·다른 출력이 있으면 남긴다', () => {
+  const run = (name, {before = '', stop, over} = {}) => {
+    const role = `log-${name}`, session = `kadan-${role}`, home = ledgerHome();
+    const file = selfStopLogPath(home, session, bodyFor().parentPid);
+    fs.mkdirSync(path.dirname(file), {recursive: true});
+    fs.writeFileSync(file, JSON.stringify({step: 'handoff', role, session}) + '\n' + before);
+    tail(role, session, home, {floor: fakeFloor(), stop: input => { input.beforeStop(); return stop(input); }}, over);
+    return fs.existsSync(file);
+  };
+  const ok = ({log}) => { log('종료됨'); return {ok: true, windowIncomplete: false}; };
+  assert.equal(run('ok', {stop: ok}), false, '성공·정상 단계뿐 → 남기지 않는다');
+  assert.equal(run('fail', {stop: () => ({ok: false, message: '거절'})}), true, '실패');
+  assert.equal(run('throw', {stop: () => { throw new Error('x'); }}), true, '예외');
+  assert.equal(run('window', {stop: () => ({ok: true, windowIncomplete: true})}), true, '탭 정리 미완료');
+  assert.equal(run('warn', {stop: ({warn}) => { warn('경고'); return {ok: true}; }}), true, '경고');
+  const tab = extra => ({warn}) => {
+    for (const line of ['창 닫힘: tab-1', '탭 제거됨: tab-1', ...extra]) warn(line);
+    return {ok: true, windowIncomplete: false};
+  };
+  assert.equal(run('tab', {stop: tab([])}), false, '로티 탭을 정상으로 닫은 안내는 문제가 아니다');
+  assert.equal(run('tabfail', {stop: tab(['창 닫기 실패: tab-1 ENOENT'])}), true, '탭 닫기 실패');
+  assert.equal(run('raw', {before: '(node:1) Warning: something\n', stop: ok}), true, '실행기가 쓴 다른 출력');
+  assert.equal(run('mismatch', {stop: ok, over: {role: 'other'}}), true, '역할 불일치 거절');
+});
+
+test('KDN-TODO-464 같은 세션·앞쪽 PID가 다시 쓰여도 앞선 실패 기록은 다음 성공이 지우지 않는다', () => {
+  for (const [name, before] of [['done', [{step: 'handoff'}, {step: 'done', ok: false, message: '거절'}]], ['cut', [{step: 'handoff'}]],
+    ['window', [{step: 'done', ok: true, windowIncomplete: true}]]]) {
+    const role = `reuse-${name}`, session = `kadan-${role}`, home = ledgerHome(), file = selfStopLogPath(home, session, bodyFor().parentPid);
+    fs.mkdirSync(path.dirname(file), {recursive: true});
+    fs.writeFileSync(file, [...before, {step: 'handoff'}].map(row => JSON.stringify(row) + '\n').join(''));
+    const result = tail(role, session, home, {floor: fakeFloor(), stop: ({log}) => { log('종료됨'); return {ok: true, windowIncomplete: false}; }});
+    assert.equal(result.ok, true);
+    assert.equal(fs.existsSync(file), true, name);
+    assert.deepEqual(lines(file).slice(0, before.length), before, '앞선 기록이 그대로 있다');
+  }
+});
+test('KDN-TODO-464 kadan sleep이 결과 줄(out)로 내는 경고·보류 실패가 있으면 성공이어도 기록 파일을 남긴다', () => {
+  const run = (name, ...rows) => {
+    const role = `sleeplog-${name}`, session = `kadan-${role}`, home = ledgerHome();
+    tail(role, session, home, {floor: fakeFloor(), stop: ({log}) => { for (const row of rows) log(row); return {ok: true, windowIncomplete: false}; }});
+    return fs.existsSync(selfStopLogPath(home, session, bodyFor().parentPid));
+  };
+  const slept = '잠재움: kadan-x (codex, 대화 abc, 깨우기: kadan wake x)';
+  assert.equal(run('skip', slept, '보류하지 못함: r/w (그 사이 바뀜)'), true);
+  assert.equal(run('warn', slept, '경고(unread-mail): 미확인 우편 1통'), true);
+  assert.equal(run('clean', slept, '보류로 돌림: r/w (깨우면 다시 열린다)', '보류하지 않음: r/v (kyle 차례)'), false, '정상 안내뿐');
+});
+test('자기 종료(self-stop)는 업무 마감 끄기(work-role-cleanup)를 불러오지 않는다(서로 물고 도는 불러오기 없음)', () => {
+  const src = new URL('../src/', import.meta.url), seen = new Set();
+  const walk = url => {
+    if (seen.has(url.href)) return;
+    seen.add(url.href);
+    for (const [, spec] of fs.readFileSync(url, 'utf8').matchAll(/^(?:import|export)\b[^;]*?from\s+["'](\.[^"']+)["']/gm)) walk(new URL(spec, url));
+  };
+  walk(new URL('self-stop.mjs', src));
+  assert.equal(seen.has(new URL('role-stop.mjs', src).href), true, '훑기가 실제로 따라간다');
+  assert.equal(seen.has(new URL('work-role-cleanup.mjs', src).href), false);
+});
+test('넘겨받은 쪽: 업무 마감 확인 값이 왔는데 확인 함수가 없으면(kadan sleep 등) 끄지 않는다', () => {
+  const role = 'worker-noclose', session = 'kadan-worker-noclose', home = seed(role, session), floor = fakeFloor();
+  const result = tail(role, session, home, {floor}, {closeWork: {key: 'r/w', callerRole: '감독', pid: '500'}});
+  assert.equal(result.ok, false); assert.match(result.message, /업무 마감 확인/); assert.equal(floor.stopped, undefined);
 });
