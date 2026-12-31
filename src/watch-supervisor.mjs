@@ -438,8 +438,7 @@ export function assessHierarchyIdle(entries, states, now, idleMs, parents, exclu
     if (owners.length === 1) pending.set(`plan\0${entry.board}\0${entry.taskId}`, { ...entry, role: owners[0] });
   }
   // 하위가 아직 없는 감독의 업무는 그 업무만 본인 몫이다. 발령·계획의 귀속(supervisors)은 바꾸지 않는다.
-  // 점검 범위 밖이라 상태가 없는 감독이면 그 경보가 버려지므로(watch-runner의 observedSessions) 지금처럼 상위 몫으로 둔다.
-  const isLeafWork = entry => entry.leafSupervisor === true && states.has(`kadan-${entry.role}`);
+  const isLeafWork = entry => entry.leafSupervisor === true;
   // 그 일을 책임지는 감독: 감독 역할이 받은 일은 그 감독, 작업자가 받은 일은 작업자의 직속 상위.
   const dutyOf = entry => supervisors.has(entry.role) || isLeafWork(entry) ? entry.role : parents.get(entry.role);
   const alerts = [];

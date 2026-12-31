@@ -1,6 +1,8 @@
 import "./helpers/isolated-home.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { scenario, surfaces, parents } from "./helpers/responsibility-scenario.mjs";
 import { currentResponsibility, responsibilityTargets } from "../src/handover-state.mjs";
@@ -15,6 +17,7 @@ import { createWatchStoreReaders } from "../src/watch-store-cache.mjs";
 import { watchResponsibility } from "../src/watch-report.mjs";
 import { runWatch } from "../src/watch-runner.mjs";
 import { SupervisorHealth } from "../src/watch-supervisor-health.mjs";
+import { WorkStore } from "../src/work-store.mjs";
 
 // 실행 발령이 있는 열린 업무는 {감시 범위, 이전 세대 목록} 중 정확히 하나에 나온다.
 const exactlyOne = (s) => {
@@ -246,7 +249,55 @@ test("하위 없는 감독이 가진 업무의 몫은 다른 업무가 더해져
   const both = owners(s, s.works, [card]);
   assert.deepEqual([owners(s, [], [card]).of("r/card"), both.of("r/card"), both.of("work:r/w1")], [["r-슈퍼"], ["r-슈퍼"], ["r-새감독"]]);
   assert.deepEqual(both.alerts.find((a) => a.role === "r-새감독").lower, {});
-  // 새 감독이 점검 범위 밖(관찰 상태 없음)이면 그 앞 경보는 버려진다. 아무도 모르게 되지 않도록 지금처럼 상위 몫으로 둔다.
+  // 관찰 상태가 없어도 몫은 그대로 본인이다. 상위 몫으로 넘기면 최상위의 할 일이 돼 @user에게 올라간다(검수 8952c95b-1).
   states.delete("kadan-r-새감독");
-  assert.deepEqual(owners(s, s.works).of("work:r/w1"), ["r-슈퍼"]);
+  assert.deepEqual(owners(s, s.works).alerts.map((a) => [a.role, a.kind]), [["r-새감독", "모름"]]);
+});
+
+// 검수 8952c95b-1: 관찰 밖 새 감독에게 차례를 넘긴 미발령 업무가 최상위 몫이 되면, 모두 살아 있어도 30분 뒤 kyle에게 올라갔다.
+test("감시기 40분 순회(모두 살아 있음·기본 설정): 미발령 업무의 차례가 새 감독에게 있어도 사용자 알림은 0건이다", async () => {
+  assert.equal(process.env.KADAN_NOTIFY, "off");
+  const run = async ({ profile = "conductor", second = true, observed = false }) => {
+    const s = scenario({ run: ({ start, update }) => {
+      start("r-새감독", { roleProfile: profile }); update({ turnOwner: observed ? "r-새감독" : "r-감독" });
+    } });
+    const store = new WorkStore(s.home);
+    if (second) {
+      const w = store.create({ key: "r/w2", owner: "r-감독", title: "t", scope: "s", goal: "g", acceptance: "a", repoPath: s.home, by: "사람" });
+      store.change(w.key, "update", { turnOwner: "r-새감독" }, { revision: w.revision, by: "사람", note: "차례" });
+    }
+    const works = store.list(), epoch = Date.now(), sent = [], rows = [], controller = new AbortController();
+    const at = (ms) => new Date(epoch + ms).toISOString();
+    const profiles = { "r-슈퍼": "super", "r-감독": "conductor", "r-작업자": "worker", "r-새감독": profile };
+    const live = [...tree.keys()].map((role) => ({ session: `kadan-${role}`, pid: 1, alive: true }));
+    const cards = s.cards.map((c) => ({ ...c, status: "done" }));
+    const initial = [...[...tree.keys()].map((role) => ({ kind: "start", role, session: `kadan-${role}`, panePid: 1,
+      roleProfile: profiles[role], t: at(-120e3) })), ...s.entries.filter((e) => e.kind !== "start"),
+    { kind: "done", role: "r-작업자", taskId: s.execution, executionKey: s.execution, result: "ok", t: at(0) }];
+    assert.equal(buildSupervisorScope(cards, initial, tree, works).sessions.has("kadan-r-새감독"), observed);
+    const sink = path.join(s.home, "sink.jsonl"), before = process.env.KADAN_TEST_NOTIFY_SINK;
+    const capture = (role, message) => { sent.push([role, String(message)]); return { ok: true }; };
+    let minute = 0;
+    process.env.KADAN_TEST_NOTIFY_SINK = sink;
+    try {
+      await runWatch({ signal: controller.signal, intervalMs: 60e3, stallN: 1000, idleMs: 15 * 60e3, parents: tree,
+        routes: new Map(), superRole: null, now: () => epoch + minute * 60e3, home: s.home,
+        floor: { list: () => live, read: () => "멈춘 화면", alive: () => true },
+        readEntries: () => [...initial, ...rows], readCards: () => cards, readWorks: () => works,
+        sendAlert: capture, sendNudge: capture, record: (e) => rows.push({ ...e, t: at(minute * 60e3) }),
+        spawn: () => ({ status: 0, stdout: "" }), print: () => {},
+        sleep: async () => { await setImmediate(); if (++minute >= 40) controller.abort(); } });
+    } finally {
+      if (before === undefined) delete process.env.KADAN_TEST_NOTIFY_SINK; else process.env.KADAN_TEST_NOTIFY_SINK = before;
+    }
+    return { notices: fs.existsSync(sink) ? fs.readFileSync(sink, "utf8").trim().split("\n") : [],
+      user: rows.filter((e) => e.kind === "alert" && !e.resolved && e.recipient === "@user").map((e) => e.id),
+      nudged: [...new Set(sent.filter(([, m]) => m.includes("놀고 있음") && m.includes("work:r/w")).map(([role]) => role))] };
+  };
+  for (const [name, options] of [["미발령 업무 없음", { second: false }], ["작업자 차례의 미발령 업무", { profile: "worker" }],
+    ["관찰 중인 새 감독의 차례", { observed: true }], ["관찰 밖 새 감독의 차례", {}]]) {
+    const { notices, user, nudged } = await run(options);
+    assert.deepEqual({ notices, user }, { notices: [], user: [] }, name);
+    assert.ok(nudged.includes(options.observed ? "r-새감독" : "r-감독"), `${name}: 실제로 놀고 있음을 본 장면이다 ${nudged}`);
+  }
 });
