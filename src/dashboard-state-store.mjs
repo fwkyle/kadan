@@ -23,6 +23,7 @@ import {isMailTransfer} from './mail-routing.mjs';
 import {SLEEPING_NOTICE_KIND} from './sleeping-questions.mjs';
 import {readLedger} from './ledger.mjs';
 import {storageMode, databaseIdentity} from './storage.mjs';
+import {isBusy} from './source-tail.mjs';
 import {advanceStart, shownStart} from './lifecycle-tail.mjs';
 
 // 판 2(2026-12-21 2라운드): 손상 구분(SKIP)·종류별 범위 표·주소 색인·O(1) 표식. 판 1 표는 비우고 다시 만든다.
@@ -522,26 +523,43 @@ export function withDashState(home, read, {holdRows = HOLD_ROWS, busyMs} = {}) {
   }
 }
 
+// 예열 청크 사이의 양보. 감시기는 SQLite가 잠금 재시도를 위해 자는 동안 짧은 커밋 사이를 놓칠 수 있다.
+// 첫 청크 뒤와 이후 8청크마다 120ms를 비워, 쓰기를 기다리는 연결이 그 사이 잠금을 잡을 수 있게 한다.
+// setImmediate에는 unref를 쓰지 않는다: 잠든 서버를 깨우지 못해, 요청이 없으면 다른 일이 생길 때까지 예열이 서 있다
+// (운영 자료 사본: 청크 17개에 16.3초, 고친 뒤 1.4초). unref한 setTimeout은 제때 깨운다.
+export const yieldToWriter = chunks => new Promise(resolve => {
+  if (chunks === 1 || chunks % 8 === 0) setTimeout(resolve, 120).unref(); else setImmediate(resolve);
+});
+
+// 예열 단계 하나를 청크로 나눠 돈다(상태표·슬림 입력·화면 수집 사실이 같이 쓴다). step()은 청크 하나를 하고 더 남았으면 참을
+// 돌린다. 청크마다 pause로 양보하고, stop()이 참이면(서버가 닫힘) 다음 청크 전에 멈춘다.
+// step은 캐시를 busyMs 0으로 연다. 기본 15초 대기는 동기라 그대로 기다리면 서버가 통째로 서는데, 감시기 첫 순회는 캐시를
+// 수십 번 나눠 쥔다. 잠겨 있으면 0.1초 뒤 다시 하고, 한 청크를 limitMs 동안 못 하면 잠금 오류를 던진다(첫 요청이 만든다).
+export async function prewarmChunks(step, {pause = yieldToWriter, stop = () => false, retryMs = 100,
+  limitMs = 120_000, now = () => performance.now()} = {}) {
+  let chunks = 0, from = now();
+  while (!stop()) {
+    try {
+      const more = step();
+      chunks++;
+      if (!more) return {chunks};
+    } catch (error) {
+      if (!isBusy(error) || now() - from >= limitMs) throw error;
+      await new Promise(resolve => setTimeout(resolve, retryMs).unref());
+      continue;
+    }
+    await pause(chunks);
+    from = now();
+  }
+  return {chunks, stopped: true};
+}
+
 // 서버 시작 예열: 상태표를 holdRows씩 적용하고 청크마다 이벤트 루프에 양보한다(동시 요청·404가 전체 생성 시간 동안
 // 막히지 않게). 판독기 경로의 withDashState는 같은 저장 위치에서 남은 청크만 이어 만든다(중복 작업 없음).
 // 데이터가 10배면? 청크 수만 10배(청크당 잠금 시간은 같다). 실패는 던진다(부르는 쪽이 한 줄 기록, 첫 요청이 다시 만든다).
-// 양보는 unref: 서버가 닫히면 예열 대기만으로 프로세스를 붙잡지 않는다. stop()이 참이면 다음 청크 전에 멈춘다.
-export const yieldTurn = () => new Promise(resolve => setImmediate(resolve).unref?.());
-// 감시기는 SQLite가 잠금 재시도를 위해 자는 동안 짧은 커밋 사이를 놓칠 수 있다.
-// 첫 청크 뒤와 이후 8청크마다 120ms를 비워, 쓰기를 기다리는 연결이 그 사이 잠금을 잡을 수 있게 한다.
-const yieldToWriter = chunks => chunks === 1 || chunks % 8 === 0
-  ? new Promise(resolve => setTimeout(resolve, 120).unref()) : yieldTurn();
-export async function prewarmDashState(home, {holdRows = HOLD_ROWS, pause = yieldToWriter, stop = () => false} = {}) {
-  let chunks = 0;
-  for (;;) {
-    if (stop()) return {chunks, stopped: true};
-    const out = withLedgerView(home, (db, info, source) => (db ? applyDashState(db, info, source, holdRows)
-      : {done: true}));
-    chunks++;
-    if (out.done) return {chunks};
-    await pause(chunks);
-  }
-}
+export const prewarmDashState = (home, {holdRows = HOLD_ROWS, ...options} = {}) => prewarmChunks(() =>
+  withLedgerView(home, (db, info, source) => Boolean(db) && !applyDashState(db, info, source, holdRows).done,
+    {busyMs: 0}), options);
 
 // 원본 상태 표식: 파일 식별값·마지막 사건 번호·끝 사건 1줄과 원장 흐름마다 머리 줄의 지문(모두 기본키 조회, 원장 길이와 무관).
 // 캐시 잠금 안에서 본 표식과 잠금 밖 snapshot의 표식이 같으면 같은 원본 상태로 본다. 같은 끝 번호 제자리 복원도 잡지만,

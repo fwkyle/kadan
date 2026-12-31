@@ -15,7 +15,7 @@
 
 ## 설정 파일
 
-`$KADAN_HOME/remote-access.json` (기본 `~/.kadan/remote-access.json`). 서버(`kadan wall`)를 시작할 때 한 번 읽는다. 바꾸면 대시보드를 다시 시작해야 반영된다.
+`$KADAN_HOME/remote-access.json` (기본 `~/.kadan/remote-access.json`). 서버(`kadan dashboard`)를 시작할 때 한 번 읽는다. 바꾸면 대시보드를 다시 시작해야 반영된다.
 
 ```json
 {

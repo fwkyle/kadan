@@ -60,7 +60,7 @@ kadan swap 프로젝트-슈퍼감독 --to 프로젝트-슈퍼감독-2 --at-bound
 
 4. 후임이 스스로 `kadan swap accept`를 한다. 반복 조회하지 않고 완료·문제 통지를 기다린다.
 
-이미 하던 대화를 후임으로 쓰려면 `kadan promote <후임> --model <모델> --profile super`로 승격한 뒤 `--existing`을 붙인다. 이 세션은 인계가 실패해도 끄지 않는다.
+이미 떠 있는 카단 세션을 후임으로 쓰려면 `--existing`을 붙인다. 단 선임 슈퍼감독이 살아 있는 동안에는 `kadan take … --profile super`가 거절되므로 이 명령으로 후임을 준비할 수 없다. 이때 후임을 띄우는 법과 `--existing` 조건은 [인계 안내](handover.md#순서)를 따른다. 이 세션은 인계가 실패해도 끄지 않는다.
 
 ## 완료 통지 뒤 한 번 검증
 

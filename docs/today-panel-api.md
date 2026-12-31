@@ -67,6 +67,8 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
 | `attention.stuck.count` | 세션 생존 목록을 읽지 못함(살아 있는지 모르면 진행 중 실행이 모두 막힘으로 보이므로 수를 내지 않는다) | 다른 칸은 그대로 계산 |
 | `mine.sleepingQuestions.count` | 잠든 역할이 있는데 우편 상태를 만들지 못함(같은 우편 ID가 두 번 있는 원장 등. 손상된 줄이 있으면 위 규칙대로 503이다) | `mine.sleepingQuestions.items`는 `[]`, 다른 칸은 그대로 계산 |
 
+- 결정 기록 가운데 **일부 결정만** 못 읽으면 그 결정만 빼고 200으로 답하며, 목록·라운드 응답 맨 위에 `warnings`(글자 배열, 예: `["결정 기록 1줄을 읽지 못해 건너뜀(…) — 나머지 결정만 보입니다"]`)가 붙는다.
+  모두 읽었거나 결정 기록을 통째로 못 읽었으면(위 표의 `null`) 이 칸은 없다.
 - `mine.turnWaits.count`와 `attention.alerts.count`는 타입이 `수 | null`이지만 지금 약속에서 `null`이 되는 경우가 없다
   (재료를 못 읽거나 원장에 손상된 줄이 있으면 503).
   `mine.merges.count`는 지금 늘 `null`이다("미룬 칸").
@@ -494,7 +496,7 @@ curl 'http://127.0.0.1:8790/api/dashboard/today-work?work=app%2Fwork-login'
 
 | 쿼리 | 값 | 규칙 |
 | --- | --- | --- |
-| `id` | 결정 ID | 정확히 한 번. 공백·제어문자·`-` 시작 불가, 최대 128자(어긋나면 400, 없으면 404) |
+| `id` | 결정 ID | 정확히 한 번. 공백·제어문자·`-` 시작 불가, 최대 128자(어긋나면 400, 없으면 404). 기록을 못 읽어 건너뛴 결정이면 404가 아니라 503(`저장소 확인 불가: 결정 기록을 읽지 못함: <id>`) |
 | `fresh` | 값 없음 | 304를 내지 않는다 |
 
 응답은 `{collectedAt, decision: {id, revision, status, workKey, cardKey, repo, chat, requestedBy, at, question, reason, options, recommendation, replyTo, bodyText, bodyError}}`이다.

@@ -57,7 +57,8 @@ export const metaSet = (db, key, value) => db.prepare(
   'INSERT INTO meta VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
 ).run(key, String(value));
 
-// 조회 캐시 쓰기 잠금을 기다리는 기본 한도(ms). 감시기와 대부분의 창구가 쓴다. 역할·잠재움 창구만 0으로 부른다.
+// 조회 캐시 쓰기 잠금을 기다리는 기본 한도(ms). 감시기와 대부분의 창구가 쓴다.
+// 역할·잠재움 창구와 대시보드 예열 청크만 0으로 부른다.
 export const CACHE_BUSY_MS = 15000;
 
 export function openLedgerView(home, {afterFirstRead, busyMs = CACHE_BUSY_MS} = {}) {
