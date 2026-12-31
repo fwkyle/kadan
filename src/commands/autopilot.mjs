@@ -42,11 +42,12 @@ function describeOn(state, now, missing, lateDelivered = []) {
 
 // 열린 업무를 가진 슈퍼감독 중 문구를 받지 못한 이름({missing, unclear}). 관계표나 업무를 못 읽으면 모른다(null).
 // 인계를 끝낸 이름은 지금 담당으로 본다. unclear는 지금 담당을 하나로 정하지 못한 이름과 이유다(보내지 않는다).
+// 넘기기 전에 받은 기록이 있어도 unclear면 missing에 남긴다: 지금 담당이 받았는지 모른다.
 function missingSupers(home, entries, on, deps = {}) {
   try {
     const {to, unclear} = autopilotTargets({works: deps.readWorks ? deps.readWorks() : new WorkStore(home).list(), entries, by: on.by});
     const received = receivedRoles(entries, on);
-    return {missing: to.filter(role => !received.has(role)), unclear};
+    return {missing: to.filter(role => unclear.has(role) || !received.has(role)), unclear};
   } catch { return null; }
 }
 
@@ -232,7 +233,7 @@ function deliverCommand(args, {home, by, now, entries, state, deps}) {
   const readNow = deps.readEntries ?? (() => readLedger(home));
   const results = [], skipped = [];
   for (const role of targets) {
-    if (receivedRoles(readNow(), on).has(role)) { skipped.push(role); continue; }
+    if (!unclear.has(role) && receivedRoles(readNow(), on).has(role)) { skipped.push(role); continue; }
     let result;
     if (unclear.has(role)) result = unclearResult(role, unclear.get(role));
     else try { result = {role, ...send(role, lateMessage(on, role))}; } catch (error) { result = {role, ok: false, delivery: error.delivery ?? 'unknown', error: String(error.message).slice(0, 200)}; }

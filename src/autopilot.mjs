@@ -9,15 +9,15 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {appendLedger, readLedger, readMailBody} from './ledger.mjs';
 import {readStream} from './storage.mjs';
-import {superProfiles, nearestSuper} from './super-role.mjs';
+import {superProfiles, nearestSuper, isSuperRole} from './super-role.mjs';
 import {readActiveHierarchy} from './hierarchy-register.mjs';
-import {withEffectiveOwner} from './handover-state.mjs';
+import {effectiveWorkOwnership} from './handover-state.mjs';
 import {WorkStore} from './work-store.mjs';
 import {notifyUser} from './user-notify.mjs';
 import {summarizeAutopilot, HELD_PREFIX} from './autopilot-summary.mjs';
 import {WINGMAN_LINES} from './autopilot-wingman.mjs';
 // 아래 둘은 서로 import한다: 함수 안에서만 쓴다(모듈 맨 위에서 부르지 않는다)
-import {DELIVERY_KIND, receivedRoles} from './autopilot-late.mjs';
+import {DELIVERY_KIND} from './autopilot-late.mjs';
 import {replyHolder} from './decisions.mjs';
 import {MAIL_DELIVERY_EXIT_ENV, mailDeliveryOf} from './mail-delivery-exit.mjs';
 import {pidAlive, pidReused} from './pid-alive.mjs';
@@ -116,17 +116,35 @@ export function currentTargets(marks, entries) {
   return {to: [...to], unclear};
 }
 
+// 업무 책임자의 지금 담당. 책임이 붙은 시각은 effectiveWorkOwnership과 같고 그 뒤의 인계만 따라간다.
+// withEffectiveOwner를 쓰지 않는 이유: 두 갈래 인계에서 첫 갈래를 고른다. 여기서는 정하지 못하면 던진다(replyHolder).
+// 10배 점검: 업무마다 인계 줄만 보고, 그 책임자가 넘긴 업무만 시작·종료 줄까지 본다.
+function ownerNow({owner, at}, rows, moves) {
+  const since = at ?? new Date(0).toISOString(), before = e => Date.parse(e.t) < Date.parse(since);
+  if (!moves.some(e => e.from === owner && !before(e))) return owner;
+  return replyHolder(owner, since, rows.filter(e => e.kind !== 'handover' || !before(e)));
+}
+
 // 열린 업무의 책임 감독에서 가장 가까운 슈퍼감독을 모아 중복을 뺀다. 관계표를 못 읽으면 이름을 추측하지 않고 실패한다.
 // 인계를 끝낸 이름은 지금 담당으로 바꿔 돌려준다. 하나로 정할 수 없는 이름은 to에도 남긴다(못 받은 이름으로 보이게).
+// 책임자의 지금 담당을 하나로 정할 수 없는 업무는 unreachable에 담는다. 그 책임자가 슈퍼감독이면 이름을 unclear에도 담되,
+// 같은 이름의 새 대화가 다른 업무로 받을 사람이면 담지 않는다(그 대화의 안내까지 막지 않게).
 export function autopilotTargets({works, entries, by}) {
   const parents = readActiveHierarchy(entries);
   if (!parents) throw new Error('관계표를 읽지 못해 슈퍼감독을 정할 수 없습니다: 문구를 보내지 않았습니다');
-  const profiles = superProfiles(entries), all = new Set(), unreachable = [];
+  const profiles = superProfiles(entries), all = new Set(), unreachable = [], split = new Map();
+  const rows = entries.filter(e => ['handover', 'start', 'stop'].includes(e?.kind));
+  const moves = rows.filter(e => e.kind === 'handover');
   for (const w of works.filter(w => w.status === 'open')) {
-    const found = nearestSuper(withEffectiveOwner(w, entries).owner, parents, profiles);
+    const own = effectiveWorkOwnership(w, []);
+    let found = null;
+    try { found = nearestSuper(ownerNow(own, rows, moves), parents, profiles); } catch (error) {
+      if (isSuperRole(own.owner, parents, profiles)) split.set(own.owner, String(error?.message ?? error).slice(0, 200));
+    }
     if (found) all.add(found); else unreachable.push(w.key);
   }
-  const {to, unclear} = currentTargets([...all].map(role => [role, Infinity]), entries);
+  const {to, unclear} = currentTargets([...all].map(role => [role, Infinity]), rows);
+  for (const [role, why] of split) if (!to.includes(role)) unclear.set(role, why);
   return {to: [...to, ...unclear.keys()].filter(role => role !== by).sort(), unreachable, unclear};
 }
 
@@ -372,13 +390,10 @@ export function finishAutopilot({home, by, phase = null, reason = null, deps: gi
   } catch (error) { warnings.push(`요약 알림을 보내지 못했습니다: ${String(error?.message ?? error).slice(0, 200)}${SEE_AGAIN}`); }
   // 이미 쓰인 문구를 근거로 슈퍼가 계속 움직이지 않게 같은 우편 경로로 종료를 알린다. 읽음은 요구하지 않는다. 실패는 끝 사건을 되돌리지 않고 warnings로 드러낸다.
   const send = deps.sendMail ?? sendAutopilotMail(home, by);
-  // 켤 때 명단에, 켠 뒤 이 켜짐 안내를 받은 역할(deliver·첫 안내)을 더한다. 그 뒤 인계했으면 지금 담당에게 보낸다.
-  // 늦게 받은 역할은 받은 시각부터 따라간다: 켠 뒤 넘긴 이름을 새 대화가 다시 써서 받았으면 그 새 대화가 받을 사람이다.
+  // 켤 때 명단은 켠 시각부터, 켠 뒤 안내를 받은 역할(deliver·첫 안내)은 받은 시각부터 인계를 따라가 지금 담당에게 보낸다.
+  // 한 이름이 둘 다면 둘 다 본다: 켤 때의 대화를 이어받은 후임과, 같은 이름으로 늦게 받은 새 대화가 다를 수 있다.
   const late = entries.filter(e => e?.kind === DELIVERY_KIND && e.onAt === start.t && ['ok', 'sent'].includes(e.delivery));
-  const marks = [...new Set([...(start.to ?? []), ...receivedRoles(entries, start)])].flatMap(role => {
-    const times = late.filter(e => e.role === role).map(e => e.t);
-    return (times.length ? times : [start.t]).map(at => [role, at]);
-  });
+  const marks = [...(start.to ?? []).map(role => [role, start.t]), ...late.map(e => [e.role, e.t])];
   const {to: targets, unclear} = currentTargets(marks, entries);
   for (const [role, why] of unclear) warnings.push(`종료 우편이 ${role}에게 가지 않았습니다: ${why}`);
   for (const target of targets) {

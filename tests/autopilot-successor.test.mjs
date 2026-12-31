@@ -9,18 +9,20 @@ import path from 'node:path';
 import {appendLedger, readLedger, readMailBody} from '../src/ledger.mjs';
 import {autopilotCommand} from '../src/commands/autopilot.mjs';
 import {DELIVERY_KIND, finishDelivery} from '../src/autopilot-late.mjs';
+import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
+import {WorkStore} from '../src/work-store.mjs';
 
 const T0 = Date.parse('2026-12-31T01:00:00.000Z'), MIN = 60_000;
 const iso = ms => new Date(ms).toISOString();
 const A = 'a-슈퍼감독', B = 'b-슈퍼감독', A2 = 'a-슈퍼감독-2', A3 = 'a-슈퍼감독-3';
 
-// 관계표에는 옛 이름이 남아 있다. realMail이면 sendMail을 바꿔치지 않아 실제 `kadan mail`이 돈다.
-function fixture({realMail = false} = {}) {
+// 관계표에는 옛 이름이 남아 있다. table은 관계표에 더할 줄이다. realMail이면 sendMail을 바꿔치지 않아 실제 `kadan mail`이 돈다.
+function fixture({realMail = false, table = {}} = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-ap-heir-'));
   let clock = T0;
   const record = (entry, at = clock) => appendLedger({...entry, t: iso(at)}, home);
   const file = path.join(home, 'hierarchy.json');
-  fs.writeFileSync(file, JSON.stringify({[A]: '@user', 'a-감독': A, [B]: '@user', 'b-감독': B}));
+  fs.writeFileSync(file, JSON.stringify({[A]: '@user', 'a-감독': A, [B]: '@user', 'b-감독': B, ...table}));
   record({kind: 'hierarchy-loaded', path: file, hash: 'x', by: 'watch'}, T0 - 90 * MIN);
   let pid = 100;
   const start = (role, at = clock) => record({kind: 'start', role, session: `kadan-${role}`, panePid: ++pid, roleProfile: 'super'}, at);
@@ -173,4 +175,112 @@ test('켠 뒤 넘긴 이름을 새 대화가 다시 써서 늦게 안내받았�
   finishDelivery({on: f.on(), role: C, via: 'brief', by: '사람', result: {ok: true}, now: T0 + 7 * MIN, record: f.record});
   f.move(30 * MIN); f.run(['off']);
   assert.deepEqual(f.to().slice(2).sort(), [A, B, C]);
+});
+
+// ── 업무 책임자 자신이 넘긴 경우: 첫 후임으로 미리 바꾸지 않고 하나로 정해지는지부터 본다 ──
+const HEIRS = {[A2]: '@user', [A3]: '@user'};
+// 실제 업무 저장소와 실제 `kadan mail`. 시각은 실제 시계라 업무를 만든 뒤에 넘긴 것이 된다.
+function stored(owner, table, hands) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-ap-owner-')), file = path.join(home, 'hierarchy.json');
+  createDatabase(home); writeStorageMarker(home, 'sqlite');
+  fs.writeFileSync(file, JSON.stringify({[A]: '@user', 'a-감독': A, ...table}));
+  appendLedger({kind: 'hierarchy-loaded', path: file, hash: 'x', by: 'watch'}, home);
+  [A, A2, A3].forEach((role, i) =>
+    appendLedger({kind: 'start', role, session: `kadan-${role}`, panePid: 100 + i, roleProfile: 'super'}, home));
+  new WorkStore(home).create({key: 'a/w1', title: '업무', goal: '목표', scope: '범위', acceptance: '조건', owner, repoPath: home});
+  for (const [from, to] of hands) {
+    appendLedger({kind: 'handover', phase: 'transferred', from, to, taskIds: [], handoverId: `${from}-${to}`}, home);
+  }
+  const on = autopilotCommand(['on', '자리 비움'], {}, {home, by: '사람', deps: {notify: () => {}}});
+  return {on, mails: readLedger(home).filter(e => e.kind === 'send').map(e => e.role)};
+}
+const D = 'a-감독', D2 = 'a-감독-2', D3 = 'a-감독-3';
+for (const [name, owner, table, hands, mails, unclear, unreachable] of [
+  ['슈퍼감독 소유, 두 갈래', A, HEIRS, [[A, A2], [A, A3]], [], [A], ['a/w1']],
+  ['슈퍼감독 소유, 두 갈래이고 관계표에는 후임만 남음', A, {...HEIRS, [A]: undefined, [D]: A2}, [[A, A2], [A, A3]], [], [A], ['a/w1']],
+  ['슈퍼감독 소유, 단일', A, HEIRS, [[A, A2]], [A2], [], undefined],
+  ['일반감독 소유, 상위 슈퍼감독이 두 갈래', D, HEIRS, [[A, A2], [A, A3]], [], [A], undefined],
+  ['일반감독 소유, 일반감독과 상위가 모두 단일', D, {...HEIRS, [D2]: A}, [[D, D2], [A, A2]], [A2], [], undefined],
+  ['일반감독이 두 갈래: 어느 후임의 상위에게도 보내지 않는다', D, {...HEIRS, [D2]: A2, [D3]: A3}, [[D, D2], [D, D3]], [], [], ['a/w1']],
+]) {
+  test(`실제 업무 저장소와 kadan mail: ${name}`, () => {
+    const r = stored(owner, table, hands);
+    assert.deepEqual(r.mails, mails);
+    assert.deepEqual(r.on.delivered.filter(d => !d.ok).map(d => [d.role, d.delivery]), unclear.map(role => [role, 'not-sent']));
+    for (const d of r.on.delivered.filter(d => !d.ok)) assert.match(d.error, /두 갈래/);
+    assert.deepEqual([r.on.to, r.on.unreachable], [[...mails, ...unclear], unreachable]);
+  });
+}
+
+test('책임이 붙기 전에 끝난 인계와 새 대화는 구분하고, 새 대화가 맡은 업무의 안내는 옛 대화의 두 갈래에 막히지 않는다', () => {
+  const f = fixture({table: HEIRS});
+  f.works.splice(0, 2, {key: 'a/old', status: 'open', owner: A, at: iso(T0 - 70 * MIN), executions: []},
+    {key: 'a/new', status: 'open', owner: A, at: iso(T0 - 30 * MIN), executions: []});
+  f.hand(A, A2, T0 - 60 * MIN); f.hand(A, A3, T0 - 55 * MIN); f.stop(A, T0 - 50 * MIN); f.start(A, T0 - 45 * MIN);
+  const on = f.run(['on', '자리 비움']);
+  assert.deepEqual([on.to, on.unreachable, f.to()], [[A], ['a/old'], [A]]);
+  assert.deepEqual(f.run(['status']).missing, []);
+});
+
+test('책임이 붙기 전에 끝난 일반감독의 인계는 새로 맡은 업무의 안내를 막지 않는다', () => {
+  const f = fixture();
+  f.works.splice(0, 2, {key: 'a/w1', status: 'open', owner: D, at: iso(T0 - 30 * MIN), executions: []});
+  f.hand(D, D2, T0 - 60 * MIN); f.hand(D, D3, T0 - 55 * MIN);
+  const on = f.run(['on', '자리 비움']);
+  assert.deepEqual([on.to, on.unreachable, f.to()], [[A], undefined, [A]]);
+});
+
+test('안내를 받은 뒤 두 갈래로 넘기면 status에 드러나고, deliver는 건너뛰지 않고 이유를 돌려준다', () => {
+  const f = fixture();
+  f.run(['on', '자리 비움']);
+  f.move(10 * MIN); f.hand(A, A2); f.move(11 * MIN); f.hand(A, A3);
+  assert.deepEqual(f.run(['status']).missing, [A]);
+  for (const args of [['deliver'], ['deliver', A]]) {
+    const r = f.run(args);
+    assert.deepEqual([r.delivered.map(d => [d.role, d.ok, d.delivery]), r.skipped], [[[A, false, 'not-sent']], []]);
+    assert.match(r.delivered[0].error, /두 갈래/);
+  }
+  assert.deepEqual(f.to(), [A, B]);
+  assert.deepEqual(f.run(['deliver', B]), {on: true, delivered: [], skipped: [B]});
+});
+
+// 켤 때 A의 전달이 불명확(unknown) → 인계 → A가 새 대화로 다시 시작 → deliver A 성공
+function reused(hands) {
+  const f = fixture(), send = f.deps.sendMail;
+  f.deps.sendMail = (role, message) => ({...send(role, message), ...(role === A ? {ok: false, delivery: 'unknown'} : {})});
+  f.run(['on', '자리 비움']);
+  f.deps.sendMail = send;
+  hands.forEach((to, i) => { f.move((10 + i) * MIN); f.hand(A, to); });
+  f.move(14 * MIN); f.stop(A); f.start(A);
+  f.move(15 * MIN);
+  assert.deepEqual(f.run(['deliver', A]).delivered.map(d => [d.role, d.ok]), [[A, true]]);
+  f.sent.length = 0;
+  f.move(30 * MIN);
+  return {f, off: f.run(['off'])};
+}
+test('처음 안내가 불명확했던 대화의 후임과, 같은 이름으로 늦게 받은 새 대화가 모두 종료 우편을 받는다', () => {
+  const {f, off} = reused([A2]);
+  assert.deepEqual(f.to().sort(), [A, A2, B].sort());
+  assert.equal(off.warnings, undefined);
+});
+
+test('처음 명단의 대화가 두 갈래로 넘겼으면 그 이유를 경고하고, 늦게 받은 새 대화에는 보낸다', () => {
+  const {f, off} = reused([A2, A3]);
+  assert.deepEqual(f.to().sort(), [A, B]);
+  assert.equal(off.warnings.length, 1);
+  assert.match(off.warnings[0], /두 갈래/);
+});
+
+test('처음에도 늦게도 같은 대화가 받았으면 종료 우편은 한 통이고, 그 뒤 넘기면 후임에게 한 통이다', () => {
+  for (const [heir, expected] of [[null, [A, B]], [A2, [A2, B]]]) {
+    const f = fixture(), send = f.deps.sendMail;
+    f.deps.sendMail = role => (role === A ? {ok: false, delivery: 'not-sent'} : {ok: true});
+    f.run(['on', '자리 비움']);
+    f.deps.sendMail = send;
+    f.move(5 * MIN); f.run(['deliver']);
+    if (heir) { f.move(10 * MIN); f.hand(A, heir); }
+    f.sent.length = 0;
+    f.move(30 * MIN); f.run(['off']);
+    assert.deepEqual(f.to().sort(), expected.sort());
+  }
 });
