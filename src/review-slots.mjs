@@ -236,7 +236,8 @@ function holderFor(flags, {env, floor, sessionName}) {
 // card-store → review-sha → 이 파일의 순환에 끌려 들어온다. 저장이 실패해도 회수와 대여는 그대로 끝낸다.
 function tellReclaimed(pool, old, reason, holder, {storeMail, log}) {
   if (!storeMail || !old.role || sameRole(old.role, holder.role)) return;
-  const again = `kadan slot acquire ${shellQuote(pool.repo)} --for ${shellQuote(old.for)}${old.sha ? ` --ref ${old.sha}` : ''}`;
+  const again = `kadan slot acquire ${shellQuote(pool.repo)} --for ${shellQuote(old.for)}`
+    + (old.sha ? ` --ref ${old.sha}` : '');
   try {
     storeMail({role: old.role, message: [
       `검수 자리 회수 알림: 빌렸던 ${old.slot}(${old.for})을 카단이 회수했습니다. 이유: ${reason}`,

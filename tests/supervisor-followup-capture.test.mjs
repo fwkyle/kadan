@@ -75,17 +75,19 @@ test('관문에서 기다리는 업무는 요약을 수집할 때 업무 이력�
     assert.equal(input.registeredWorks[0].history, undefined);
     return operationsFlowSummaries(home, input.registeredWorks, {inputs: input.operationsInputs}).get(key);
   };
+  const collect = when => {
+    const [count, summary] = counted(wall);
+    assert.equal(count, 0, `대시보드 수집: ${when}`);
+    return summary.followup.label;
+  };
   automatic(1, 'waiting');
-  wall();
+  collect('관문 전');
   const [indexBase] = counted(() => operationsFlowIndex(home)); // 관문이 아닐 때 목록이 원래 하던 읽기
   automatic(2, 'gate');
-  for (let i = 0; i < 3; i++) {
-    works.change(key, 'update', {progress: `관문 확인 ${i}`}, {revision: works.get(key).revision, by: '감독', note: '갱신'});
-    wall(); // 업무가 바뀐 직후 한 번은 사실을 이어 읽는다
-    const [again, summary] = counted(wall);
-    assert.equal(again, 0, '대시보드 수집');
-    assert.equal(summary.followup.label, '2라운드 관문 확인 대기');
-  }
+  assert.equal(collect('관문 직후'), '2라운드 관문 확인 대기');
+  collect('변경 없이 다시');
+  works.change(key, 'update', {progress: '관문 확인'}, {revision: works.get(key).revision, by: '감독', note: '갱신'});
+  assert.equal(collect('감독이 업무를 갱신한 직후'), '2라운드 관문 확인 대기');
   const [indexReads, index] = counted(() => operationsFlowIndex(home));
   assert.equal(indexReads, indexBase, '업무 목록');
   assert.equal(index.works[0].followup.label, '2라운드 관문 확인 대기');
