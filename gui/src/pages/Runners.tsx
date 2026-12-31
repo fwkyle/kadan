@@ -30,7 +30,7 @@ export type Settings = {
   activePreset: string;
   presets: Record<string, SlotSet & { label?: string }>;
   // 기계 공통 자리(슈퍼감독·감시 AI·시니어·설명 AI·비서)의 값. 이 칸이 있으면 다섯 자리는 프리셋이 아니라 여기서 읽고 쓴다
-  // (gui/src/machine-draft.ts). 지금 운영 설정에는 없다(이주 전).
+  // (gui/src/machine-draft.ts). 2026-12-08 이주 뒤로는 있는 것이 기본이고, 이 칸이 없는 옛 파일만 활성 프리셋에서 읽는다.
   machine?: SlotSet;
   // 아래 표가 보고 있는 프리셋(화면이 얹는 칸 — 서버 응답·저장 요청에는 없다). 없으면 활성 프리셋이다.
   viewPreset?: string;
@@ -159,7 +159,7 @@ export default function Runners({ ready = true }: { ready?: boolean }) {
               마지막으로 받은 설정을 먼저 보입니다. 최신 값을 읽은 뒤에 바꿀 수 있습니다.
             </p>
           )}
-          {/* 값의 출처는 표를 그린 뒤 현황의 살아 있는 세션 자료를 따로 읽어 채운다. 보관 값으로 그리는 동안은 읽지 않는다. */}
+          {/* 값의 출처는 표를 그린 뒤 살아 있는 세션 목록을 따로 읽어 채운다. 보관 값으로 그리는 동안은 읽지 않는다. */}
           {ready && !resource.stored && <OriginFeed onLive={setLive} />}
           {viewOnly ? (
             <RunnerSummary data={data} live={live} view={view} onView={setView} />
@@ -259,12 +259,25 @@ export default function Runners({ ready = true }: { ready?: boolean }) {
     </section>
   );
 }
-// 현황(status)의 살아 있는 세션 자료를 읽어 부모에 넘긴다. 이 화면의 첫 표시가 아니라 표를 그린 뒤에 마운트된다.
-// 현황 응답은 다른 화면(사이드바·전략 맵)이 이미 구독하는 조회라 같은 주소는 한 번만 보낸다.
-export function OriginFeed({ onLive }: { onLive: (live: OriginSession[] | null) => void }) {
-  const status = useStatus<{ live?: OriginSession[] | null }>();
-  // 받아 둔 현황의 세션은 지금 떠 있는 것이 아닐 수 있어, 새 응답이 올 때까지 모름으로 둔다.
-  const live = (!status.stored && status.data?.live) || null;
+// 살아 있는 세션 목록을 읽어 부모에 넘긴다. 이 화면의 첫 표시가 아니라 표를 그린 뒤에 마운트된다.
+// 가벼운 역할 창구(roles)를 먼저 읽는다. 현황(status)은 전체 수집이라 원장이 클수록 늦다(KDN-TODO-143).
+// 역할 창구를 쓸 수 없을 때만 현황으로 읽는다: 오류(원격 보기는 이 창구가 늘 403이다), 세션 목록을 모름(live가 null),
+// 세션에 launch 칸이 없는 옛 서버(칸이 있고 null이면 시작 기록이 없는 세션이다).
+type LiveSessions = { live?: OriginSession[] | null };
+type OnLive = (live: OriginSession[] | null) => void;
+export function OriginFeed({ onLive }: { onLive: OnLive }) {
+  const { data, error } = useResource<LiveSessions>("roles");
+  const live = data?.live?.every((session) => session.launch !== undefined) ? data.live : null;
+  const failed = Boolean(error || (data && !live));
+  useEffect(() => { if (!failed) onLive(live); }, [failed, live, onLive]);
+  return failed ? <StatusOriginFeed before={live} onLive={onLive} /> : null;
+}
+// before: 역할 창구가 끊기기 전에 받은 목록. 현황이 올 때까지 두어 줄이 사라졌다 다시 나타나지 않게 한다.
+function StatusOriginFeed({ before, onLive }: { before: OriginSession[] | null; onLive: OnLive }) {
+  const status = useStatus<LiveSessions>();
+  // 받아 둔 현황의 세션은 지금 떠 있는 것이 아닐 수 있어, 새 응답이 올 때까지 쓰지 않는다.
+  const fresh = status.stored ? undefined : status.data;
+  const live = fresh ? fresh.live ?? null : before;
   useEffect(() => { onLive(live); }, [live, onLive]);
   return null;
 }

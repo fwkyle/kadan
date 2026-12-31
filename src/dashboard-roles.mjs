@@ -25,7 +25,7 @@ import {isBusy, sourceAnchor, readSourceTail, retryWhileBusy, RETRY_MS} from './
 import {legacyCorrupt} from './ledger-domains.mjs';
 import {LEDGER_STREAMS} from './dashboard-today.mjs';
 import {launchIdentityOf} from './ai-identity.mjs';
-import {startDisplay} from './cli-family.mjs';
+import {launchOrigin, startDisplay} from './cli-family.mjs';
 import {parseHierarchy} from './hierarchy.mjs';
 import {advanceStart, shownStart} from './lifecycle-tail.mjs';
 
@@ -266,6 +266,9 @@ export function createDashboardRolesReader(home, {
             harness,
             model,
             effort,
+            // 떠 있는 방식. 현황(status)의 live와 같은 계산이라 실행 모델 설정 화면이 이 창구만 읽고 '값의 출처'를 센다.
+            // 이미 든 시작 기록에서 고르기만 한다(세션마다 한 번). 시작 기록이 없으면 null이다.
+            launch: launchOrigin(start),
             pid: recordedPid ?? livePid,
             livePid,
             pidState,

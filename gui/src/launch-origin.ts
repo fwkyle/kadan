@@ -1,6 +1,6 @@
 // 실행 모델 설정 화면 역할 줄의 '값의 출처'(2026-11-20 kyle 최소안 A).
 // 뜻: 지금 살아 있는 그 프로필 세션들이 어떻게 떴는지의 요약이다. 설정값 자체의 출처가 아니다.
-// 재료는 현황(status)의 살아 있는 세션 목록이 이미 싣는 start 사건 칸(서버 launchOrigin)뿐이고, 원장을 새로 읽지 않는다.
+// 재료는 역할 창구(roles, 못 쓰면 현황 status)의 살아 있는 세션 목록이 싣는 start 사건 칸(서버 launchOrigin)뿐이고, 원장을 새로 훑지 않는다.
 export type LaunchOrigin = {
   source: 'settings' | 'fallback' | 'override' | 'review-for' | 'resume' | 'unknown';
   fallbackIndex?: number;

@@ -21,16 +21,28 @@ export function roleOfSession(session) {
 }
 
 // 설정 값은 통째로 펼치지 않고 보일 칸만 고른다(실행 명령 틀은 싣지 않는다).
-// 응답의 필수 칸(runner·model)이 없는 값은 내보내지 않고 설정 손상으로 알린다. 오류에는 위치만 적는다.
+// 모양이 틀린 값은 내보내지 않고 설정 손상으로 알린다. 오류에는 위치만 적는다(파일에 적힌 값을 싣지 않는다).
+const damaged = message => new Error(`실행 모델 설정 손상: ${message}`);
+const isGroup = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+// runner·model은 필수 글자다. 강도(effort)는 없거나 null일 수 있고, 있으면 글자다.
 function pick(value, where) {
   const {runner, model, effort} = value ?? {};
   if (![runner, model].every(text => typeof text === 'string' && text.trim())) {
-    throw new Error(`실행 모델 설정 손상: ${where}에 runner·model 글자가 필요합니다`);
+    throw damaged(`${where}에 runner·model 글자가 필요합니다`);
+  }
+  if (effort != null && !(typeof effort === 'string' && effort.trim())) {
+    throw damaged(`${where}의 강도(effort)는 글자로 적거나 칸을 빼야 합니다`);
   }
   return {runner, model, effort};
 }
 
 function presetView(name, preset, activePreset) {
+  if (!isGroup(preset)) throw damaged(`프리셋 ${name}의 값이 { } 꼴이 아닙니다`);
+  if (!isGroup(preset.roles ?? {})) throw damaged(`프리셋 ${name}의 역할 값(roles)이 { } 꼴이 아닙니다`);
+  if (!isGroup(preset.fallback ?? {})) {
+    throw damaged(`프리셋 ${name}의 대체 후보(fallback)가 { } 꼴이 아닙니다`);
+  }
   // 역할 자리만 비어 있을 수 있다(없음·null). 대체 후보 목록 안의 값은 모두 채워져 있어야 한다.
   const roles = Object.fromEntries(SLOTS.map(slot => {
     const value = preset.roles?.[slot] ?? null;
@@ -38,8 +50,9 @@ function presetView(name, preset, activePreset) {
   }));
   const fallback = {};
   for (const slot of SLOTS) {
-    const list = preset.fallback?.[slot];
-    if (list?.length) {
+    const list = preset.fallback?.[slot] ?? [];
+    if (!Array.isArray(list)) throw damaged(`프리셋 ${name}의 ${slot} 대체 후보가 [ ] 목록이 아닙니다`);
+    if (list.length) {
       fallback[slot] = list.map((item, index) =>
         pick(item, `프리셋 ${name}의 ${slot} 대체 후보 ${index + 1}번`));
     }

@@ -258,6 +258,57 @@ test('채운 역할 값과 대체 후보에 runner·model 글자가 없으면 �
   }
 });
 
+test('틀린 모양의 강도·대체 후보·역할 묶음은 설정 손상이고 위치만 알린다', async () => {
+  const home = makeHome(null);
+  const read = createDashboardPresetsReader(home);
+  const effortAt = where => `${where}의 강도(effort)는 글자로 적거나 칸을 빼야 합니다`;
+  const cases = [];
+  for (const effort of [3, 0, true, false, {command: SECRET_COMMAND}, [SECRET_COMMAND], '', '   ']) {
+    cases.push([s => {s.presets.B.roles.worker.effort = effort;}, effortAt('프리셋 B의 worker 자리')],
+      [s => {s.presets.B.fallback['worker-hard'][1].effort = effort;},
+        effortAt('프리셋 B의 worker-hard 대체 후보 2번')]);
+  }
+  for (const list of [seat('demo', SECRET_COMMAND, 'high'), {length: 1}, {}, 'abc', '', 7, 0, true, false]) {
+    cases.push([s => {s.presets.B.fallback.reviewer = list;},
+      '프리셋 B의 reviewer 대체 후보가 [ ] 목록이 아닙니다']);
+  }
+  for (const group of [SECRET_COMMAND, '', 7, 0, true, false, [], [seat('demo', SECRET_COMMAND)]]) {
+    cases.push([s => {s.presets.B.fallback = group;}, '프리셋 B의 대체 후보(fallback)가 { } 꼴이 아닙니다'],
+      [s => {s.presets['B-agy'].roles = group;}, '프리셋 B-agy의 역할 값(roles)이 { } 꼴이 아닙니다']);
+  }
+  for (const preset of [null, SECRET_COMMAND, 7, [SECRET_COMMAND]]) {
+    cases.push([s => {s.presets['B-agy'] = preset;}, '프리셋 B-agy의 값이 { } 꼴이 아닙니다']);
+  }
+  for (const [damage, message] of cases) {
+    const settings = baseSettings();
+    damage(settings);
+    writeSettings(home, settings);
+    const {collectedAt, ...result} = read(urlOf());
+    // 칸은 늘 같다: 새 칸 없이 기존 settingsError에만 적고, 파일에 적힌 값은 싣지 않는다.
+    assert.deepEqual(result, {settings: null, settingsError: `실행 모델 설정 손상: ${message}`, sessions: []}, message);
+    assert.ok(collectedAt);
+  }
+  const app = await serve(home);
+  try {
+    const response = await app.call(pathOf());
+    assert.equal(response.status, 200);
+    assert.deepEqual(Object.keys(JSON.parse(response.text)), ['collectedAt', 'settings', 'settingsError', 'sessions']);
+  } finally { app.close(); }
+});
+
+test('묶음 자체가 없거나 null이면 빈 자리로 읽는다', () => {
+  for (const empty of [undefined, null]) {
+    const settings = baseSettings();
+    settings.presets.B.fallback = empty;
+    settings.presets['B-agy'].roles = empty;
+    const result = createDashboardPresetsReader(makeHome(settings))(urlOf());
+    assert.equal('settingsError' in result, false, result.settingsError);
+    const [first, second] = result.settings.presets;
+    assert.deepEqual(first.fallback, {});
+    assert.deepEqual(Object.values(second.roles), [null, null, null, null]);
+  }
+});
+
 test('정상 빈 자리와 네 자리 밖의 값은 설정 손상으로 보지 않는다', () => {
   const settings = baseSettings();
   const {roles, fallback} = settings.presets.B;
@@ -267,6 +318,7 @@ test('정상 빈 자리와 네 자리 밖의 값은 설정 손상으로 보지 �
   roles.senior = [seat('demo', 'senior-1', 'high')];
   roles.watch = {runner: 'demo'};
   fallback.watch = [null];
+  roles.explain = seat('demo', 'explain-1', 3);
   fallback.super = 'unused';
   fallback.conductor = null;
   const result = createDashboardPresetsReader(makeHome(settings))(urlOf());
