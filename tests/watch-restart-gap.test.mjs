@@ -243,6 +243,16 @@ test('244: 옛 원장을 읽은 순회에 새 시작 기록과 다른 PID가 보
   opensAt(await watch(minute => (minute < AT ? alive : swapped)), AT);
 });
 
+test('244: 생성 시각은 초 단위로 버린 값이다: 같은 초에 적힌 시작 기록도 이 세션의 기록으로 본다', async () => {
+  // 48.3초에 만든 세션(목록에는 48초)의 시작 기록이 48.7초에 적혔다.
+  const second = (AT - 0.2) * 60, at = (second + 0.7) / 60, created = createdAt((second + 0.3) / 60);
+  const end = {entries: [...base(), stopRow(at - 0.1), startRow(at)], pid: '200', created, locked: false};
+  assert.ok(created * 1000 < Date.parse(stamp(at)) && Date.parse(stamp(at)) < (created + 1) * 1000);
+  const late = {...end, first: alive.entries};
+  assert.deepEqual(await watch(minute => (minute < AT ? alive : minute === AT ? late : end)), quiet, 'PID가 같음');
+  opensAt(await watch(minute => (minute < AT ? alive : {...late, pid: '999'})), AT, 'PID가 다름');
+});
+
 test('244: 시작 기록이 아직인 틈은 앞 세대의 기록이 끄기든 시작이든 그대로 봐준다', async () => {
   // 스스로 죽은 역할을 다시 띄우면 끄기 기록이 없다: 마지막 기록이 앞 세대의 start다.
   const pending = {entries: base(), pid: '200', created: createdAt(AT - 0.2), locked: false};

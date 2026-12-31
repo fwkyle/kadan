@@ -407,7 +407,8 @@ test('481 운영 읽기 경로: 감시 명령의 원장 판독기로도 3순회�
 });
 
 test('481 운영 읽기 경로: 3순회째 목록을 본 직후 복구되거나 재시작이 끝났으면 알리지 않는다', async () => {
-  const again = {...starts[0], panePid: 201, t: undefined}, stop = {kind: 'stop', role: WORKER, session: SESSION, restart: true};
+  const again = {...starts[0], panePid: 201};
+  const stop = {kind: 'stop', role: WORKER, session: SESSION, restart: true};
   const at = () => new Date().toISOString(), out = {};
   for (const [name, rows] of [['복구', [again]], ['재시작', [stop, {...again, restartOf: 'x'}]]]) {
     const late = (cycle, append) => { if (cycle === 2) for (const entry of rows) append({...entry, t: at()}); };
@@ -419,23 +420,27 @@ test('481 운영 읽기 경로: 3순회째 목록을 본 직후 복구되거나 
 test('481: 없던 횟수는 세대마다 따로 센다. 새로 시작한 세대가 또 사라지면 그때부터 3순회다', async () => {
   // 새 세대는 다시 발령받고 다시 대기를 표시했다(from분부터).
   const renewed = from => [{...starts[0], t: stamp(from - 0.5)}, {...dispatch(), t: stamp(from - 0.4)}];
-  const card = from => minute => (minute < from ? waiting : {...waiting, activityAt: stamp(from - 0.3), at: stamp(from - 0.3)});
+  const card = from => minute => (minute < from ? waiting
+    : {...waiting, activityAt: stamp(from - 0.3), at: stamp(from - 0.3)});
   const counting = await idleGone({card: card(4), extra: minute => (minute >= 4 ? renewed(4) : [])});
   assert.deepEqual(goneRows(counting), ['6분 사라짐'], '세는 도중 새 시작');
   // 인계로 끝난 세대를 기억해 둔 뒤에도 새 세대는 새로 본다.
-  const handed = row(4, {kind: 'handover', phase: 'transferred', handoverId: 'h1', from: WORKER, to: 'qa-next', taskIds: []});
+  const handed = row(4, {kind: 'handover', phase: 'transferred', handoverId: 'h1',
+    from: WORKER, to: 'qa-next', taskIds: []});
   const r = await idleGone({card: card(6),
     extra: minute => (minute >= 6 ? [handed, ...renewed(6)] : minute >= 4 ? [handed] : [])});
   assert.deepEqual(goneRows(r), ['8분 사라짐'], '인계 뒤 새 시작');
 });
 
 test('481: 살아 있는 세션을 다시 연 시작 기록(명령 없음)이 있던 세대도 사라지면 알린다', async () => {
-  const seed = [{...starts[0], cmd: 'codex'}, ...starts.slice(1), {...starts[0], t: stamp(0.5)}, {...dispatch(), t: stamp(0.6)}];
+  const reopened = [{...starts[0], t: stamp(0.5)}, {...dispatch(), t: stamp(0.6)}];
+  const seed = [{...starts[0], cmd: 'codex'}, ...starts.slice(1), ...reopened];
   assert.deepEqual(goneRows(await idleGone({seed})), ['4분 사라짐']);
 });
 
 test('481: 인계로 끝난 것을 확인한 세대는 대기 항목이 남아도 원장을 다시 읽지 않는다', async () => {
-  const handed = row(4, {kind: 'handover', phase: 'transferred', handoverId: 'h1', from: WORKER, to: 'qa-next', taskIds: []});
+  const handed = row(4, {kind: 'handover', phase: 'transferred', handoverId: 'h1',
+    from: WORKER, to: 'qa-next', taskIds: []});
   const reads = Array(9).fill(0);
   const r = await idleGone({extra: minute => (minute >= 4 ? [handed] : []),
     onRead: (minute, entries) => { reads[minute]++; return entries; }});

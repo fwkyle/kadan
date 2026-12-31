@@ -78,7 +78,8 @@ export function endedOnPurpose(entries) {
   }
   return ({ session, role }, seen) => {
     const last = lastLifecycle(entries, session);
-    return last?.kind === "stop" || generationOf(last) !== generationOf(seen) || handedAt.get(role) >= Date.parse(last?.t);
+    return last?.kind === "stop" || generationOf(last) !== generationOf(seen)
+      || handedAt.get(role) >= Date.parse(last?.t);
   };
 }
 
