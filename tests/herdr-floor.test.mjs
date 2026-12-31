@@ -64,7 +64,7 @@ for (const [name, change, code] of [
   ["PID 변경", f => { f.state.pid = 456; }, "KADAN_PID_MISMATCH"],
   ["AI가 셸로 바뀜", f => { f.state.argv = ["zsh"]; }, "KADAN_AI_PROCESS_UNVERIFIED"],
   ["명시 모델 변경", f => { f.state.argv[2] = "other-model"; }, "KADAN_AI_PROCESS_UNVERIFIED"],
-  ["승인 대기", f => { f.state.status = "blocked"; }, "KADAN_HERDR_NOT_READY"],
+  ["승인 대기", f => { f.state.status = "blocked"; }, "KADAN_HERDR_BLOCKED"],
   ["상태 미확인", f => { f.state.status = "unknown"; }, "KADAN_HERDR_NOT_READY"],
   ["기록보기 중", f => { f.pane.scroll.offset_from_bottom = 4; }, "KADAN_HERDR_SCROLLED"],
   ["출력 유실", f => { f.state.truncated = true; }, "KADAN_HERDR_INPUT_UNKNOWN"],
@@ -234,9 +234,11 @@ for (const [runner, screen, keys] of [
   });
 }
 
-test("신뢰 화면이 아닌 blocked는 기존처럼 입력 대기 실패다", () => {
+test("신뢰 화면이 아닌 blocked는 승인 대기로 거절하고 강제 차례에도 넣지 않는다", () => {
   const f = fixture(); f.state.status = "blocked"; f.state.output = "권한을 허용할까요?";
-  assert.throws(() => f.floor.send(f.start.session, "왕복"), { code: "KADAN_HERDR_NOT_READY" });
+  assert.throws(() => f.floor.send(f.start.session, "왕복"), { code: "KADAN_HERDR_BLOCKED" });
+  assert.throws(() => f.floor.send(f.start.session, "감시 경보", { notificationGuard: { force: true } }), { code: "KADAN_HERDR_BLOCKED" });
+  assert.equal(f.state.calls.filter(call => call.method === "agent.prompt").length, 0);
 });
 
 const busy = { busyMail: true };
@@ -314,7 +316,7 @@ test('강제 알림(force)은 안정 시간 확인만 건너뛰고 PID·승인 �
   assert.equal(f.floor.send(f.start.session, '알림', force).keyDelivery, 'sent', '응답 중인 실행기는 자기 대기열에 쌓는다');
   for (const [name, change, code] of [
     ['PID 변경', g => { g.state.pid = 456; }, 'KADAN_PID_MISMATCH'],
-    ['승인 대기', g => { g.state.status = 'blocked'; }, 'KADAN_HERDR_NOT_READY'],
+    ['승인 대기', g => { g.state.status = 'blocked'; }, 'KADAN_HERDR_BLOCKED'],
     ['기록보기 중', g => { g.pane.scroll.offset_from_bottom = 4; }, 'KADAN_HERDR_SCROLLED'],
     ['죽은 pane', g => { g.state.panes = []; }, 'KADAN_SESSION_MISSING'],
   ]) {

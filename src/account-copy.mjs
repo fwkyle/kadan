@@ -87,7 +87,14 @@ export async function autoCopyAccount({ home, read, key, paneLive, attempt = () 
   const dialog = accountSwitchDialog(screen);
   // 계정 창으로 읽히지 않을 때 "창이 사라졌다"고 답하는 것은 긍정 근거가 있을 때뿐이다(원칙 E·C): 창의 흔적이 없고 화면 끝이 정상 입력창이다.
   // 제목이나 창의 줄이 남았거나 모양을 모르면 사라진 것이 아니다 — 누르지 않고 "모양 모름"으로 돌려줘 그 주기에 알리게 한다.
-  if (!dialog) return normalPromptAtEnd(screen) ? null : { result: "unrecognized", reason: "shape-unknown", keys: [], screens: {} };
+  // 온전한 확인 창이면 사람이 직접 고르는 중으로 보고 이유만 다르게 돌려준다(누르지 않는 것은 같다).
+  if (!dialog) {
+    if (normalPromptAtEnd(screen)) return null;
+    const reason = accountCopyConfirm(screen)?.strict ? "confirm-waiting" : "shape-unknown";
+    return { result: "unrecognized", reason, keys: [], screens: {} };
+  }
+  // 위쪽 코드 울타리의 짝이 확실하지 않은 창은 누르지 않고 알리기만 한다. 세대도 쓰지 않는다(KDN-TODO-552).
+  if (dialog.fenceUnsure) return { result: "unrecognized", reason: "fence-unsure", keys: [], screens: {} };
   if (previousAccepted?.from && previousAccepted?.to && dialog.started === previousAccepted.from && dialog.now === previousAccepted.to) {
     return { result: "skipped", reason: "already-attempted", keys: [], screens: {} };
   }

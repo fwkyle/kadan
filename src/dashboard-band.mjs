@@ -92,6 +92,7 @@ export const HOLD_REASONS = {
   KADAN_PANE_INPUT_PENDING: "입력창에 쓰다 만 글이 있음", KADAN_PANE_INPUT_UNKNOWN: "입력창 상태를 알 수 없음",
   KADAN_PANE_STATE_UNKNOWN: "창 상태를 알 수 없음", KADAN_HERDR_NOT_READY: "입력 대기 상태가 아님",
   KADAN_HERDR_INPUT_UNKNOWN: "입력창 상태를 알 수 없음", KADAN_HERDR_SCROLLED: "과거 기록을 보는 중",
+  KADAN_HERDR_BLOCKED: "승인 대기 화면에서 사람 답을 기다리는 중",
   KADAN_HERDR_TRUST_PROMPT: "승인(신뢰) 확인 화면", KADAN_TRUST_PROMPT: "폴더 신뢰 확인 창",
   KADAN_QUESTION_DIALOG: "선택 질문 창에서 사람 답을 기다리는 중",
   KADAN_CHOICE_DIALOG: "선택 창(계정 선택 등)에서 사람 선택을 기다리는 중",

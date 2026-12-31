@@ -340,6 +340,7 @@ export function claudeLimitFooter(screen) {
 // 다만 한도·멈춤 줄 판독은 같은 입력 덩어리의 남은 울타리 줄이 홀수면 접힘 줄에서 닫지 않는다: 닫는 줄이 화면에 남아 있으니 접힘 줄은
 // 인용한 도구 출력이고, 여기서 닫으면 그 닫는 줄이 새 시작으로 뒤집혀 아래 진짜 멈춤을 가린다(검수 cf06955c-2). 짝수면 닫는 줄이 접혀 사라진 것이다.
 // explicit: 정보 문자열이 붙은 시작 울타리(```text)만 열린 것으로 본다(choice-dialog.mjs insideOpenExplicitFence의 이유). 아니면 모든 울타리 줄이 홀짝으로 여닫는다.
+// paired: 맨 울타리도 여는 것으로 보되, 같은 문자·같은 길이 이상의 맨 울타리로만 닫는다(선택 창을 알리는 쪽만 켠다).
 const FENCE_LINE = /^\s*(`{3,}|~{3,})(.*)$/u;
 const TRANSCRIPT_BOUNDARY = new RegExp(`^(?:[${CLAUDE_RESPONSE_HEADS}✻]\\s|❯\\s+\\S)`, "u");
 const USER_INPUT_HEAD = /^❯\s+\S/u;
@@ -352,7 +353,7 @@ function closingFenceLeft(lines, at) {
   }
   return left;
 }
-export function fenceTracker(lines, { explicit = false, headCloses = false } = {}) {
+export function fenceTracker(lines, { explicit = false, headCloses = false, paired = false } = {}) {
   let open = null, inUserInput = false;
   return (at) => {
     const line = lines[at];
@@ -367,9 +368,10 @@ export function fenceTracker(lines, { explicit = false, headCloses = false } = {
     const m = FENCE_LINE.exec(line);
     if (!m) return open;
     const ch = m[1][0], len = m[1].length, info = m[2].trim();
+    const validInfo = !(ch === "`" && info.includes("`"));
     if (open) {
-      if (!explicit || (ch === open.ch && len >= open.len && info === "")) open = null;
-    } else if (!explicit || (info !== "" && !(ch === "`" && info.includes("`")))) {
+      if ((!explicit && !paired) || (ch === open.ch && len >= open.len && info === "")) open = null;
+    } else if ((!explicit && !paired) || (validInfo && (paired || info !== ""))) {
       open = { ch, len, indent: line.length - line.trimStart().length };
     }
     return open;

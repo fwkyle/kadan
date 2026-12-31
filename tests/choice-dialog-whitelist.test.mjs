@@ -299,7 +299,8 @@ test('E: 계정 창 제목이 보이는데 구조가 덜 그려진 화면도 첫
     assert.equal(choiceDialog(screen)?.kind, 'account', name);
     const {keys, ticks} = await threeTicks(screen, screen);
     assert.equal(keys, 0, name);
-    for (const tick of ticks) assert.deepEqual([tick.alerts, tick.held, tick.handled, tick.reason], [ACCOUNT_ALERTS, true, true, 'shape-unknown'], name);
+    const reason = name === '확인 창이 그대로 남아 있음' ? 'confirm-waiting' : 'shape-unknown';
+    for (const tick of ticks) assert.deepEqual([tick.alerts, tick.held, tick.handled, tick.reason], [ACCOUNT_ALERTS, true, true, reason], name);
     assert.deepEqual(senderCalls(() => screen).blocked, Array(5).fill('KADAN_CHOICE_DIALOG'), name);
   }
 });
@@ -308,7 +309,7 @@ test('E: 완전한 계정 창을 관찰한 뒤 다시 읽은 화면이 계정 �
   const alerting = {
     '다시 읽으니 제목만(재검수)': [TITLE_ONLY, 'shape-unknown'],
     '다시 읽으니 계정 줄이 빠짐': [MISSING_FIELD, 'shape-unknown'],
-    '다시 읽으니 확인 창': [S.copyConfirm(), 'shape-unknown'],
+    '다시 읽으니 확인 창': [S.copyConfirm(), 'confirm-waiting'],
     '제목이 남은 채 입력창이 그려짐': [`${TITLE_ACCOUNT}\n\n${DONE}`, 'shape-unknown'],
     '선택지 줄만 남은 채 입력창': [`  ❯ Exit Claude Code\n    Change login\n\n${DONE}`, 'shape-unknown'],
     '입력창 없이 모르는 글': ['⏺ 무언가 진행 중', 'shape-unknown'],

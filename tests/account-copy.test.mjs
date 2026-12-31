@@ -288,7 +288,9 @@ test('계정 창이 아닌 화면(인용·다른 선택 창·일하는 중)은 �
   for (const screen of [S.QUOTED_IN_WORKER, S.QUOTED_IN_SUPERVISOR, S.FENCED, S.WORKING, S.genericDialog(), S.copyConfirm(), S.ACCOUNT_THEN_COMPOSER]) {
     const {pane, deps} = fakePane();
     const outcome = await autoCopyAccount({...deps, read: () => screen});
-    assert.deepEqual([outcome?.result, outcome?.reason, outcome?.keys], ['unrecognized', 'shape-unknown', []]);
+    // 온전한 확인 창만 이유가 다르다(사람이 고르는 중, KDN-TODO-080).
+    const reason = screen === S.copyConfirm() ? 'confirm-waiting' : 'shape-unknown';
+    assert.deepEqual([outcome?.result, outcome?.reason, outcome?.keys], ['unrecognized', reason, []]);
     assert.deepEqual(pane.keys, []);
   }
   for (const screen of ['────────\n❯ \n────────\n  ⏵⏵ bypass permissions on', '⏺ 이어서 진행합니다.\n\n✻ Cogitating… (32s · esc to interrupt)\n\n────────\n❯ \n────────']) {
