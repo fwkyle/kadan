@@ -103,6 +103,19 @@ export function revertRoutes(table, s, routes) {
 // 관계표 잠금을 기다리는 횟수와 간격. 남의 등록은 수 ms만 쥐므로 잠깐이면 된다(등록 쪽도 2초를 기다린다).
 const ROUTE_LOCK_TRIES = 20;
 const ROUTE_LOCK_POLL_MS = 100;
+// 상태 파일에 남기는 확인한 관계표 지문 수(전환 때 쓴 지문 포함). 밀려난 지문은 확인하지 않은 것이 되어 더 기다릴 뿐이다.
+const ROUTE_HASH_LIMIT = 64;
+// 감시기가 마지막으로 읽은 관계표 원문 하나(KDN-TODO-172). 늘 덮어쓰므로 크기는 관계표 한 장이다.
+const hierarchySnapshotPath = home => path.join(home, 'watch-hierarchy-snapshot.json');
+export function saveHierarchySnapshot(home, text) {
+  const file = hierarchySnapshotPath(home), tmp = `${file}.${process.pid}.tmp`;
+  fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+  try { fs.writeFileSync(tmp, text, { mode: 0o600 }); fs.renameSync(tmp, file); }
+  catch (error) {
+    try { fs.unlinkSync(tmp); } catch { /* 만들지 못한 임시 파일 */ }
+    throw error;
+  }
+}
 // 책임(업무·카드)이 후임에게 넘어간 뒤의 단계. 여기서 멈춘 인계는 finish로 이어가거나, 후임 세션이 없으면 abort로 닫는다.
 const HANDED_OVER = ['transferred', 'stopped', 'activation-pending'];
 // 보내기 전에 적어 두는 값: 보내는 도중 끊기면 이 값이 남는다.
@@ -414,8 +427,11 @@ export class Handover {
         this.sourceIdentity(s);
         if (hash(fs.readFileSync(s.context)) !== s.contextHash || hash(fs.readFileSync(s.receipt)) !== s.receiptHash)
           throw new Error('승인/인수 근거 변경: 선임 보존, 재확인 필요');
-        if (JSON.stringify(openTaskIds(this.entries(), s.from)) !== JSON.stringify(s.taskIds))
+        const entries = this.entries();
+        if (JSON.stringify(openTaskIds(entries, s.from)) !== JSON.stringify(s.taskIds))
           throw new Error('선임 미완료 카드 변경: 선임 보존, 재인계 필요');
+        // 전환을 쓰기 전까지의 관계표 읽기 사건 수. 그 뒤의 사건만 감시기 사본으로 확인할 수 있다. 아래에서 단계와 함께 저장한다.
+        if (s.phase === 'accepted') s.routesPendingLoaded = entries.filter(e => e.kind === 'hierarchy-loaded').length;
       }
       if (s.phase === 'accepted') {
         // 잠금 안에서 지금 파일을 다시 읽어 이 인계의 줄만 대조하고 바꾼다. 준비 뒤 다른 판이 붙인 줄은 그대로 남는다.
@@ -427,7 +443,8 @@ export class Handover {
           const { next, routes } = transferRoutes(g.value, s);
           parseHierarchy(next);
           const text = JSON.stringify(next, null, 2) + '\n';
-          s.routes = routes; s.routesHash = hash(text); s.phase = 'routes-pending'; this.save(s);
+          s.routes = routes; s.routesHash = hash(text); s.routeHashes = [s.routesHash];
+          s.phase = 'routes-pending'; this.save(s);
           const tmp = `${file}.${id}.tmp`;
           fs.writeFileSync(tmp, text, { mode: 0o600 }); fs.renameSync(tmp, file);
         });
@@ -435,17 +452,25 @@ export class Handover {
       if (s.phase === 'routes-pending') {
         const file = fs.realpathSync(s.hierarchy), routes = this.routes(s);
         // 감시기 사건에는 경로·지문·PID만 있다. 그래서 "인계가 직접 읽어 이 인계의 줄이 전환된 상태임을 확인한 내용"의
-        // 지문을 모아 두고(routeHashes), 살아 있는 감시기가 같은 파일에서 그중 하나를 읽은 사건이 있어야 넘어간다.
+        // 지문을 모아 두고(routeHashes), 살아 있는 감시기가 같은 파일에서 마지막으로 읽은 것이 그중 하나여야 넘어간다.
         // 전환 뒤 다른 판이 줄을 붙이면 감시기는 새 지문을 적으므로, 기다리는 동안 파일을 다시 읽어 지문을 더한다.
-        // 다시 부른 finish가 이어가도록 새 지문은 상태 파일에 남긴다.
-        const confirmed = new Set([s.routesHash, ...(s.routeHashes ?? [])]);
+        // 다시 부른 finish가 이어가도록 상태 파일에 남긴다: 전환 지문이 맨 앞, 나머지는 최근에 확인한 순서다.
+        const keepHash = seen => {
+          const others = (s.routeHashes ?? []).filter(h => h !== s.routesHash && h !== seen);
+          if (seen !== s.routesHash) others.push(seen);
+          const next = [s.routesHash, ...others.slice(1 - ROUTE_HASH_LIMIT)];
+          if (JSON.stringify(next) === JSON.stringify(s.routeHashes)) return;
+          s.routeHashes = next; this.save(s);
+        };
+        keepHash(s.routesHash); // 상한 없이 쌓인 옛 상태도 여기서 줄인다
+        let current = null, currentHash = null;
         const confirm = () => {
           const text = fs.readFileSync(file, 'utf8'), seen = hash(text);
-          if (confirmed.has(seen)) return;
+          if (seen === currentHash) return;
           const value = JSON.parse(text); parseHierarchy(value);
           const block = transferredBlock(value, s, routes);
           if (block) throw new Error(`인계 관계표 변경(${block}): 선임 보존`);
-          confirmed.add(seen); s.routeHashes = [...confirmed]; this.save(s);
+          current = value; currentHash = seen; keepHash(seen);
         };
         // 감시기가 적는 경로와 인계 상태의 경로는 링크 때문에 글자가 다를 수 있다. 실제 경로로 같은 파일인지 본다.
         const same = new Map();
@@ -457,8 +482,27 @@ export class Handover {
           }
           return same.get(recorded);
         };
-        const loaded = () => this.entries().some(e => e.kind === 'hierarchy-loaded' && confirmed.has(e.hash) &&
-          typeof e.path === 'string' && sameFile(e.path) && this.watchAlive(e.pid));
+        // 인계가 보기 전에 파일이 또 바뀌었으면 감시기가 남긴 원문으로 그 내용을 확인한다. 지문이 원문과 같고 이 인계의 줄이
+        // 전환된 그대로이며, 지금 표에 있는 옮긴 하위가 원문에도 모두 있을 때만이다. 아니면 던지지 않고 전처럼 기다린다.
+        const snapshotConfirms = seen => {
+          try {
+            const text = fs.readFileSync(hierarchySnapshotPath(this.home), 'utf8');
+            if (hash(text) !== seen) return false;
+            const value = JSON.parse(text); parseHierarchy(value);
+            return transferredBlock(value, s, routes) === null &&
+              routes.children.every(role => Object.hasOwn(value, role) || !Object.hasOwn(current, role));
+          } catch { return false; }
+        };
+        // 이 파일을 읽은 마지막 사건 하나로만 판정한다. 앞선 사건은 감시기가 그 뒤 다른 표로 바꿔 읽었다는 뜻이다.
+        // 원문은 전환을 쓴 뒤의 사건에만 쓴다. 기준 수가 없는 옛 상태는 직접 확인한 지문으로만 넘어간다.
+        const loaded = (entries = this.entries()) => {
+          const events = entries.filter(e => e.kind === 'hierarchy-loaded');
+          const at = events.findLastIndex(e => typeof e.path === 'string' && sameFile(e.path));
+          if (at < 0) return false;
+          const { hash: seen, pid } = events[at];
+          const afterTransfer = typeof s.routesPendingLoaded === 'number' && at >= s.routesPendingLoaded;
+          return (s.routeHashes.includes(seen) || (afterTransfer && snapshotConfirms(seen))) && this.watchAlive(pid);
+        };
         const started = this.now();
         for (;;) {
           confirm();
@@ -470,8 +514,10 @@ export class Handover {
         confirm();
         if (hash(fs.readFileSync(s.context)) !== s.contextHash || hash(fs.readFileSync(s.receipt)) !== s.receiptHash)
           throw new Error('대기 중 승인/근거 변경: 선임 보존');
-        if (JSON.stringify(openTaskIds(this.entries(), s.from)) !== JSON.stringify(s.taskIds))
+        const finalEntries = this.entries();
+        if (JSON.stringify(openTaskIds(finalEntries, s.from)) !== JSON.stringify(s.taskIds))
           throw new Error('대기 중 카드 변경: 선임 보존');
+        if (!loaded(finalEntries)) return { ...s, waiting: 'watch 관계표 반영 확인 대기; 선임 유지' };
         this.record({ kind: 'handover', phase: 'transferred', handoverId: id, from: s.from, to: s.to, taskIds: s.taskIds });
         s.phase = 'transferred'; this.save(s);
       }

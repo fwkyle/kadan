@@ -199,6 +199,186 @@ test('전환 뒤 붙은 남의 줄을 감시기가 읽었고 그 뒤 또 바뀌�
  assert.equal(f.h.finish(s.id,{timeout:0}).phase,'complete');
  assert.deepEqual(Object.keys(f.table()).filter(k=>/^[xyz]-/.test(k)),['x-감독','y-감독','z-감독']);
 });
+// 감시기가 마지막으로 읽은 관계표 원문(KDN-TODO-172). 이름을 글자로 적어 쓰는 쪽(감시기 시험)과 읽는 쪽이 갈리면 깨지게 한다.
+const SNAPSHOT='watch-hierarchy-snapshot.json';
+const snapshot=(f,text=fs.readFileSync(f.hierarchy,'utf8'))=>fs.writeFileSync(path.join(f.home,SNAPSHOT),text);
+// 전환(H1)을 쓴 뒤 남의 줄이 붙은 H2를 감시기가 읽었고, finish가 보기 전에 파일이 H3로 또 바뀐 상태.
+function movedOn(f,s,{table=t=>{t['x-감독']='@user';},event={},text}={}) {
+ f.h.finish(s.id,{timeout:0});const transferred=fs.readFileSync(f.hierarchy,'utf8');
+ f.edit(table);const seen=fs.readFileSync(f.hierarchy,'utf8');
+ f.loaded(s,event);if(text!==null)snapshot(f,text??seen);
+ fs.writeFileSync(f.hierarchy,transferred);f.edit(t=>{t['y-감독']='@user';});
+}
+test('routeHashes는 상한 안에서 전환 지문과 최신 지문을 남기고, 많이 바뀐 뒤에도 끝까지 간다',()=>{
+ const f=fixture();const s=f.accepted();f.h.finish(s.id,{timeout:0});
+ for(let i=0;i<120;i++){f.edit(t=>{t['x-감독']='@user';t[`n-${i}`]='x-감독';});f.h.finish(s.id,{timeout:0});}
+ const state=f.h.status(s.id);assert.equal(state.phase,'routes-pending');
+ assert.equal(state.routeHashes.length,64);assert.equal(new Set(state.routeHashes).size,64);
+ assert.equal(state.routeHashes[0],state.routesHash);
+ assert.equal(state.routeHashes.at(-1),sha(fs.readFileSync(f.hierarchy)));
+ f.loaded(s);assert.equal(f.h.finish(s.id,{timeout:0}).phase,'complete');
+});
+test('상한 없이 쌓인 옛 상태 파일도 이어가며, 다음 저장 때 상한으로 줄인다',()=>{
+ const f=fixture();const s=f.accepted();f.h.finish(s.id,{timeout:0});
+ const old=f.h.status(s.id);
+ old.routeHashes=[old.routesHash,...Array.from({length:200},(_,i)=>sha(`옛 ${i}`))];f.h.save(old);
+ f.edit(t=>{t['x-감독']='@user';});f.h.finish(s.id,{timeout:0});
+ const state=f.h.status(s.id);
+ assert.equal(state.routeHashes.length,64);assert.equal(state.routeHashes[0],state.routesHash);
+ assert.equal(state.routeHashes.at(-1),sha(fs.readFileSync(f.hierarchy)));
+});
+test('감시기가 읽은 중간 관계표를 인계가 못 봤어도, 감시기 사본이 전환된 표로 확인되면 다음 주기를 기다리지 않는다',()=>{
+ for(const link of [false,true]){
+  const f=fixture({link});const s=f.accepted();movedOn(f,s);
+  assert.equal(f.h.finish(s.id,{timeout:0}).phase,'complete');
+  assert.deepEqual(f.stops,['kadan-p-감독']);assert.equal(f.sleeps.length,0);
+  assert.deepEqual(f.table(),{'비서':'@user','p-감독-2':'@user','p-작업자':'p-감독-2','else-감독':'@user','y-감독':'@user'});
+ }
+});
+const UNPROVEN={
+ '사본 없음':{text:null},
+ '사본이 잘림':{text:'{"비서": "@us'},
+ '사본이 빈 파일':{text:''},
+ '사본 지문이 감시기 사건과 다름':{text:JSON.stringify({'비서':'@user','p-감독-2':'@user','p-작업자':'p-감독-2'})},
+ '감시기가 선임 줄이 되살아난 표를 읽음':{table:t=>{t['p-감독']='@user';}},
+ '감시기가 옮긴 하위가 되돌려진 표를 읽음':{table:t=>{t['p-감독']='@user';t['p-작업자']='p-감독';}},
+ '감시기가 후임 상위가 다른 표를 읽음':{table:t=>{t['p-감독-2']='else-감독';}},
+ '죽은 감시기의 사건':{event:{pid:DEAD_WATCH}},
+};
+for(const [name,options] of Object.entries(UNPROVEN)) test(`감시기 사본으로 확인하지 못하면 기다린다: ${name}`,()=>{
+ const f=fixture();const s=f.accepted();movedOn(f,s,options);
+ const waiting=f.h.finish(s.id,{timeout:0});
+ assert.equal(waiting.phase,'routes-pending');assert.match(waiting.waiting,/선임 유지/);
+ assert.equal(f.stops.length,0);assert.ok(f.live.has('kadan-p-감독'));
+ assert.ok(!f.rows.some(e=>e.kind==='handover'&&e.phase==='transferred'));
+ // 감시기가 지금 표를 읽으면 전처럼 끝까지 간다.
+ f.loaded(s);assert.equal(f.h.finish(s.id,{timeout:0}).phase,'complete');
+});
+test('감시기 사본과 지문이 같아도 다른 파일을 읽은 사건이면 기다린다',()=>{
+ const f=fixture();const s=f.accepted();
+ const other=path.join(fs.mkdtempSync(path.join(os.tmpdir(),'kadan-handover-other-')),'parents.json');
+ fs.writeFileSync(other,'{}');movedOn(f,s,{event:{at:other}});
+ assert.equal(f.h.finish(s.id,{timeout:0}).phase,'routes-pending');assert.equal(f.stops.length,0);
+});
+test('인계 전 표의 사본은 감시기 사건과 지문이 같아도 멈추지 않고 기다리기만 한다',()=>{
+ const f=fixture();const s=f.accepted();f.loaded(s);snapshot(f); // 쓰기 직전 표: 선임 줄이 있다
+ assert.equal(f.h.finish(s.id,{timeout:0}).phase,'routes-pending');
+ assert.equal(f.h.finish(s.id,{timeout:0}).phase,'routes-pending');assert.equal(f.stops.length,0);
+});
+test('사본은 감시기의 마지막 읽기일 때만 쓴다: 그 뒤 되돌린 표를 읽었는데 사본 쓰기가 실패했으면 기다린다',()=>{
+ const f=fixture();const s=f.accepted();movedOn(f,s); // 사본 = 전환된 H2
+ f.rows.push({kind:'hierarchy-loaded',path:f.hierarchy,hash:sha('되돌린 표'),pid:100});
+ assert.equal(f.h.finish(s.id,{timeout:0}).phase,'routes-pending');assert.equal(f.stops.length,0);
+});
+test('이 인계의 인수 확인보다 앞선 감시기 사건은 사본이 전환된 모양이어도 쓰지 않는다',()=>{
+ // 선임이 시작하기 전, 후임 이름만 같은 상위 아래 있던 표. 전환된 표와 대조 결과가 같다.
+ const f=fixture();const old=JSON.stringify({'비서':'@user','p-감독-2':'@user','else-감독':'@user'});
+ f.rows.push({kind:'hierarchy-loaded',path:f.hierarchy,hash:sha(old),pid:100});snapshot(f,old);
+ const s=f.accepted();
+ assert.equal(f.h.finish(s.id,{timeout:0}).phase,'routes-pending');assert.equal(f.stops.length,0);
+ f.loaded(s);assert.equal(f.h.finish(s.id,{timeout:0}).phase,'complete');
+});
+// 후임 줄만 있고 선임·하위 줄이 없는 표. 사라진 하위는 정리로 보므로 줄 대조만으로는 전환된 표와 구분되지 않는다.
+const ONLY_SUCCESSOR=JSON.stringify({'비서':'@user','p-감독-2':'@user','else-감독':'@user'});
+const readBy=(f,text)=>{
+ f.rows.push({kind:'hierarchy-loaded',path:f.hierarchy,hash:sha(text),pid:100});snapshot(f,text);
+};
+const drop=role=>t=>{delete t[role];};
+test('인수 확인 뒤라도 전환을 쓰기 전에 감시기가 읽은 표는 사본으로 인정하지 않는다',()=>{
+ for(const pruned of [false,true]){
+  const f=fixture();const s=f.accepted();readBy(f,ONLY_SUCCESSOR);
+  assert.equal(f.h.finish(s.id,{timeout:0}).phase,'routes-pending');
+  // 하위가 전환 뒤 정리돼 하위 줄 대조로는 가릴 수 없어도, 전환 전 사건이라 기다린다.
+  if(pruned)f.edit(drop('p-작업자'));
+  assert.equal(f.h.finish(s.id,{timeout:0}).phase,'routes-pending');assert.equal(f.stops.length,0);
+  f.loaded(s);assert.equal(f.h.finish(s.id,{timeout:0}).phase,'complete');
+ }
+});
+test('옮긴 하위가 지금 표에 있는데 감시기 사본에 없으면 기다리고, 지금 표에서도 정리됐으면 넘어간다',()=>{
+ const f=fixture();const s=f.accepted();f.h.finish(s.id,{timeout:0});
+ readBy(f,ONLY_SUCCESSOR); // 전환 전에 읽은 표가 전환 뒤에야 기록된 경우도 이 모양이다
+ assert.equal(f.h.finish(s.id,{timeout:0}).phase,'routes-pending');assert.equal(f.stops.length,0);
+ f.edit(drop('p-작업자'));assert.equal(f.h.finish(s.id,{timeout:0}).phase,'complete');
+});
+test('전환 때의 감시기 사건 수가 없는 옛 상태 파일은 사본을 쓰지 않고, 직접 확인한 지문으로만 이어간다',()=>{
+ const f=fixture();const s=f.accepted();movedOn(f,s);
+ const old=f.h.status(s.id);delete old.routesPendingLoaded;f.h.save(old);
+ assert.equal(f.h.finish(s.id,{timeout:0}).phase,'routes-pending');assert.equal(f.stops.length,0);
+ f.loaded(s);assert.equal(f.h.finish(s.id,{timeout:0}).phase,'complete');
+});
+test('감시기가 마지막으로 읽은 표가 되돌려진 표면, 앞서 확인한 표를 읽은 기록이 있어도 기다린다',()=>{
+ for(const known of [false,true]){
+  const f=fixture();const s=f.accepted();const original=fs.readFileSync(f.hierarchy,'utf8');
+  f.h.finish(s.id,{timeout:0});f.edit(t=>{t['x-감독']='@user';});const h2=fs.readFileSync(f.hierarchy,'utf8');
+  if(known)f.h.finish(s.id,{timeout:0}); // 인계가 H2를 직접 확인했다
+  readBy(f,h2);readBy(f,original);f.edit(t=>{t['y-감독']='@user';});
+  assert.equal(f.h.finish(s.id,{timeout:0}).phase,'routes-pending',`known=${known}`);assert.equal(f.stops.length,0);
+  assert.ok(!f.rows.some(e=>e.kind==='handover'&&e.phase==='transferred'));
+  f.loaded(s);assert.equal(f.h.finish(s.id,{timeout:0}).phase,'complete');
+ }
+});
+test('상한을 넘긴 옛 상태는 지금 표가 이미 확인한 표여도, 되돌려져 멈춰도 상한으로 줄어든다',()=>{
+ for(const when of ['완료','되돌려짐']){
+  const f=fixture();const s=f.accepted();f.h.finish(s.id,{timeout:0});f.edit(t=>{t['x-감독']='@user';});
+  const now=sha(fs.readFileSync(f.hierarchy)),old=f.h.status(s.id);
+  old.routeHashes=[old.routesHash,now,...Array.from({length:100},(_,i)=>sha(`옛 ${i}`))];f.h.save(old);
+  if(when==='완료'){f.loaded(s);assert.equal(f.h.finish(s.id,{timeout:0}).phase,'complete');}
+  else{f.edit(AFTER_WRITE['선임 줄을 되돌림']);assert.throws(()=>f.h.finish(s.id,{timeout:0}),/선임 보존/);}
+  const {routeHashes,routesHash}=f.h.status(s.id);
+  assert.equal(routeHashes.length,64);assert.equal(routeHashes[0],routesHash);
+  if(when==='완료')assert.equal(routeHashes.at(-1),now);
+ }
+});
+test('다시 확인한 지문은 최신 자리로 옮기고, 달라진 것이 없으면 상태 파일을 다시 쓰지 않는다',()=>{
+ const f=fixture();const s=f.accepted();f.h.finish(s.id,{timeout:0});
+ const base=fs.readFileSync(f.hierarchy,'utf8'),seen=[];
+ const show=i=>{fs.writeFileSync(f.hierarchy,base);f.edit(t=>{t[`n-${i}`]='@user';});
+  seen[i]=sha(fs.readFileSync(f.hierarchy));f.h.finish(s.id,{timeout:0});};
+ for(let i=1;i<=63;i++)show(i);
+ show(1);show(64);
+ const kept=f.h.status(s.id).routeHashes;
+ assert.deepEqual(kept,[f.h.status(s.id).routesHash,...seen.slice(3,64),seen[1],seen[64]]);
+ let saves=0;const save=f.h.save.bind(f.h);f.h.save=state=>{saves++;save(state);};
+ f.h.finish(s.id,{timeout:0});f.h.finish(s.id,{timeout:0});assert.equal(saves,0);
+});
+test('감시기 사본으로 확인된 순간 지금 파일이 되돌려지면 선임을 끄지 않는다',()=>{
+ for(const change of Object.values(AFTER_WRITE)) for(const when of ['finish 전','확인된 순간']){
+  const f=fixture();const s=f.accepted();movedOn(f,s);
+  if(when==='finish 전')f.edit(change);
+  else{let once=false;f.onWatchAlive=()=>{if(!once){once=true;f.edit(change);}};}
+  assert.throws(()=>f.h.finish(s.id,{timeout:0}),/인계 관계표 변경.*선임 보존/);
+  assert.equal(f.h.status(s.id).phase,'routes-pending');assert.equal(f.stops.length,0);
+  assert.ok(!f.rows.some(e=>e.kind==='handover'&&e.phase==='transferred'));
+ }
+});
+// 대기를 통과한 순간(감시기 생존 확인)과 책임 이전 기록 사이에 바뀐 것은, 마지막에 다시 읽은 표와 원장으로 한 번 더 판정한다.
+const once=(f,run)=>{let done=false;f.onWatchAlive=()=>{if(!done){done=true;run();}};};
+const stillWaiting=(f,s)=>{
+ const waiting=f.h.finish(s.id,{timeout:0});
+ assert.equal(waiting.phase,'routes-pending');assert.match(waiting.waiting,/선임 유지/);assert.equal(f.stops.length,0);
+ assert.ok(!f.rows.some(e=>e.kind==='handover'&&e.phase==='transferred'));
+};
+test('사본으로 확인된 순간 정리됐던 하위가 지금 표에 돌아오면 기다리고, 그대로 정리돼 있으면 넘어간다',()=>{
+ for(const back of [true,false]){
+  const f=fixture();const s=f.accepted();f.h.finish(s.id,{timeout:0});
+  f.edit(drop('p-작업자'));readBy(f,fs.readFileSync(f.hierarchy,'utf8'));f.edit(t=>{t['y-감독']='@user';});
+  if(back){
+   once(f,()=>f.edit(t=>{t['p-작업자']='p-감독-2';}));stillWaiting(f,s);
+   f.loaded(s); // 감시기가 돌아온 하위까지 읽었다
+  }
+  assert.equal(f.h.finish(s.id,{timeout:0}).phase,'complete');assert.deepEqual(f.stops,['kadan-p-감독']);
+ }
+});
+test('확인된 순간 감시기가 되돌려진 표를 읽은 기록이 들어오면 기다리고, 없으면 넘어간다',()=>{
+ for(const known of [false,true]) for(const stale of [true,false]){
+  const f=fixture();const s=f.accepted();const original=fs.readFileSync(f.hierarchy,'utf8');
+  f.h.finish(s.id,{timeout:0});f.edit(t=>{t['x-감독']='@user';});
+  if(known)f.h.finish(s.id,{timeout:0}); // 사본이 아니라 직접 확인한 지문으로 통과하는 길
+  readBy(f,fs.readFileSync(f.hierarchy,'utf8'));f.edit(t=>{t['y-감독']='@user';});
+  if(stale){once(f,()=>readBy(f,original));stillWaiting(f,s);f.loaded(s);}
+  assert.equal(f.h.finish(s.id,{timeout:0}).phase,'complete');assert.deepEqual(f.stops,['kadan-p-감독']);
+ }
+});
 test('관계표 잠금이 잡혀 있으면 routes-pending을 저장하지 않고 실패한다; 풀리면 이어간다',()=>{
  const f=fixture();const s=f.accepted();const before=fs.readFileSync(f.hierarchy,'utf8');
  fs.writeFileSync(f.lock,'');

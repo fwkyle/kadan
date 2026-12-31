@@ -162,6 +162,8 @@ if (scenario === 'connection') {
   const print = console.log;console.log = () => {};
   await cmdWatch([], {hierarchy:file});console.log = print;
   assert.equal(typeof globalThis.__pruneWatchOptions.pruneHierarchy, 'function');
+  // 인계 finish가 볼 사본은 이 원문으로 쓴다(KDN-TODO-172).
+  assert.equal(globalThis.__pruneWatchOptions.loadHierarchy().text, fs.readFileSync(file, 'utf8'));
   const result = globalThis.__pruneWatchOptions.pruneHierarchy({file, now});
   assert.equal(result.removeCount, 0);assert.equal(calls.length, 0);assert.ok(found);
   console.log(JSON.stringify({connected:true, reads:calls.length}));
