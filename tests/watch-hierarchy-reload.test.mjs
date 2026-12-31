@@ -379,3 +379,70 @@ test('hierarchy-loaded 기록이 잠금 아닌 오류면 감시기는 죽지 않
   assert.equal(rows.filter(e => e.id === 'hierarchy:unreadable').length, 0);
   assert.ok(printed.some(line => /hierarchy-loaded 기록 실패\(다음 주기에 다시 본다\): disk I\/O error/.test(line)));
 });
+
+// 감시기가 마지막으로 읽은 관계표 원문(KDN-TODO-172). 인계 finish가 읽는 이름과 같다(tests/handover.test.mjs).
+const SNAPSHOT = 'watch-hierarchy-snapshot.json';
+
+// reload: 'signal'은 파일 바뀜 신호로 바로 읽는 길, 'cycle'은 주기마다 읽는 길만 쓴다.
+async function snapshotRun(t, {reload, withText = true, blocked = false, failRecord = false}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-hier-snap-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const home = path.join(dir, 'home'), file = path.join(dir, 'hierarchy.json'), kept = path.join(home, SNAPSHOT);
+  fs.mkdirSync(home);
+  if (blocked) fs.mkdirSync(path.join(kept, 'x'), {recursive: true}); // 폴더 위로는 바꿔 끼울 수 없다
+  const first = replace(file, {boss: '@user'});
+  const rows = [], printed = [], controller = new AbortController();
+  const loaded = () => rows.filter(e => e.kind === 'hierarchy-loaded').map(e => e.hash);
+  let sleeps = 0, changed, firstKept = null, fire = null, changedFlag = false;
+  await runWatch({
+    home, floor: {list: () => [], read: () => ''}, readEntries: () => [...rows], readCards: () => [],
+    intervalMs: 20, stallN: 100, parents: new Map(), routes: new Map(), superRole: null, hierarchyPath: file,
+    loadHierarchy: () => {
+      const text = fs.readFileSync(file, 'utf8');
+      return {parents: parseHierarchy(JSON.parse(text)), path: file, hash: sha(text), ...(withText ? {text} : {})};
+    },
+    watchHierarchy: reload === 'signal'
+      ? () => ({onChange: fn => { fire = fn; }, take: () => changedFlag, close: () => {}}) : null,
+    record: e => {
+      if (failRecord && e.kind === 'hierarchy-loaded') throw new Error('disk I/O error');
+      rows.push({...e, t: new Date().toISOString()});
+    },
+    sendAlert: () => ({ok: true}), print: line => printed.push(line),
+    spawn: () => ({status: 0, stdout: ''}), signal: controller.signal,
+    sleep: async () => {
+      if (++sleeps === 1) {
+        if (!blocked && fs.existsSync(kept)) firstKept = fs.readFileSync(kept, 'utf8');
+        changed = replace(file, {boss: '@user', added: 'boss'});
+        if (reload === 'signal') { changedFlag = true; fire(); controller.abort(); }
+      } else controller.abort();
+    },
+  });
+  return {home, kept, first, changed, firstKept, printed, loaded: loaded(), rows};
+}
+
+for (const reload of ['signal', 'cycle']) {
+  test(`감시기는 관계표를 읽을 때마다 읽은 원문 하나만 0600 파일로 남긴다(${reload})`, async t => {
+    const w = await snapshotRun(t, {reload});
+    assert.deepEqual(w.loaded, [sha(w.first), sha(w.changed)]);
+    assert.equal(w.firstKept, w.first);
+    assert.equal(fs.readFileSync(w.kept, 'utf8'), w.changed);
+    assert.equal(sha(fs.readFileSync(w.kept, 'utf8')), w.loaded.at(-1), '사본 지문은 마지막 사건의 지문과 같다');
+    assert.equal(fs.statSync(w.kept).mode & 0o777, 0o600);
+    assert.deepEqual(fs.readdirSync(w.home).filter(n => n.startsWith(SNAPSHOT)), [SNAPSHOT], '임시 파일이 남지 않는다');
+    assert.ok(w.rows.every(e => !('text' in e)), '원문은 원장에 적지 않는다');
+  });
+
+  test(`사본을 못 써도 감시기는 관계표 기록과 순회를 이어간다(${reload})`, async t => {
+    const w = await snapshotRun(t, {reload, blocked: true});
+    assert.deepEqual(w.loaded, [sha(w.first), sha(w.changed)]);
+    assert.equal(w.rows.filter(e => e.id === 'hierarchy:unreadable').length, 0);
+    assert.equal(w.printed.filter(line => /관계표 사본 저장 실패/.test(line)).length, 2);
+  });
+
+  test(`원문을 주지 않는 loadHierarchy면 사본을 쓰지 않는다(${reload})`, async t => {
+    const w = await snapshotRun(t, {reload, withText: false});
+    assert.deepEqual(w.loaded, [sha(w.first), sha(w.changed)]);
+    assert.equal(fs.existsSync(w.kept), false);
+    assert.equal(w.printed.filter(line => /사본/.test(line)).length, 0);
+  });
+}

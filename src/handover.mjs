@@ -103,6 +103,14 @@ export function revertRoutes(table, s, routes) {
 // 관계표 잠금을 기다리는 횟수와 간격. 남의 등록은 수 ms만 쥐므로 잠깐이면 된다(등록 쪽도 2초를 기다린다).
 const ROUTE_LOCK_TRIES = 20;
 const ROUTE_LOCK_POLL_MS = 100;
+// 상태 파일에 남기는 확인한 관계표 지문 수(전환 때 쓴 지문 포함). 밀려난 지문은 확인하지 않은 것이 되어 더 기다릴 뿐이다.
+const ROUTE_HASH_LIMIT = 64;
+// 감시기가 마지막으로 읽은 관계표 원문 하나(KDN-TODO-172). 늘 덮어쓰므로 크기는 관계표 한 장이다.
+const hierarchySnapshotPath = home => path.join(home, 'watch-hierarchy-snapshot.json');
+export function saveHierarchySnapshot(home, text) {
+  const file = hierarchySnapshotPath(home), tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, text, { mode: 0o600 }); fs.renameSync(tmp, file);
+}
 // 책임(업무·카드)이 후임에게 넘어간 뒤의 단계. 여기서 멈춘 인계는 finish로 이어가거나, 후임 세션이 없으면 abort로 닫는다.
 const HANDED_OVER = ['transferred', 'stopped', 'activation-pending'];
 // 보내기 전에 적어 두는 값: 보내는 도중 끊기면 이 값이 남는다.
@@ -445,7 +453,9 @@ export class Handover {
           const value = JSON.parse(text); parseHierarchy(value);
           const block = transferredBlock(value, s, routes);
           if (block) throw new Error(`인계 관계표 변경(${block}): 선임 보존`);
-          confirmed.add(seen); s.routeHashes = [...confirmed]; this.save(s);
+          confirmed.add(seen);
+          s.routeHashes = [s.routesHash, ...[...confirmed].filter(h => h !== s.routesHash).slice(1 - ROUTE_HASH_LIMIT)];
+          this.save(s);
         };
         // 감시기가 적는 경로와 인계 상태의 경로는 링크 때문에 글자가 다를 수 있다. 실제 경로로 같은 파일인지 본다.
         const same = new Map();
@@ -457,12 +467,28 @@ export class Handover {
           }
           return same.get(recorded);
         };
-        const loaded = () => this.entries().some(e => e.kind === 'hierarchy-loaded' && confirmed.has(e.hash) &&
-          typeof e.path === 'string' && sameFile(e.path) && this.watchAlive(e.pid));
+        const readHere = e => e.kind === 'hierarchy-loaded' && typeof e.path === 'string' && sameFile(e.path);
+        const loaded = entries => entries.some(e => confirmed.has(e.hash) && readHere(e) && this.watchAlive(e.pid));
+        // 인계가 보기 전에 파일이 또 바뀌었으면 감시기가 남긴 원문으로 그 내용을 확인한다. 이 파일을 읽은 마지막 사건이
+        // 인수 확인 뒤의 것이고(그 전 표에는 이 인계의 전환이 없다), 지문이 원문과 같고, 감시기가 살아 있고,
+        // 이 인계의 줄이 전환된 그대로일 때만이다. 하나라도 아니면 던지지 않고 전처럼 기다린다.
+        const loadedUnseen = entries => {
+          const last = entries.findLastIndex(readHere);
+          const accepted = entries.findLastIndex(e =>
+            e.kind === 'handover' && e.phase === 'accepted' && e.handoverId === s.id);
+          if (accepted < 0 || last < accepted) return false;
+          try {
+            const text = fs.readFileSync(hierarchySnapshotPath(this.home), 'utf8');
+            if (hash(text) !== entries[last].hash) return false;
+            const value = JSON.parse(text); parseHierarchy(value);
+            return transferredBlock(value, s, routes) === null && this.watchAlive(entries[last].pid);
+          } catch { return false; }
+        };
         const started = this.now();
         for (;;) {
           confirm();
-          if (loaded()) break;
+          const entries = this.entries();
+          if (loaded(entries) || loadedUnseen(entries)) break;
           if (this.now() - started >= timeout * 1000) return { ...s, waiting: 'watch 관계표 반영 확인 대기; 선임 유지' };
           this.sleep(200);
         }

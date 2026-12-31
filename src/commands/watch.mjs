@@ -564,7 +564,7 @@ export function cmdWatch(argv, flags) {
       // 바깥 parents를 미리 덮어쓰지 않는다. 받아들일지(기록 성공 뒤)는 runWatch가 정한다.
       const text = fs.readFileSync(flags.hierarchy, "utf8");
       const hash = createHash("sha256").update(text).digest("hex");
-      return { parents: parseHierarchy(JSON.parse(text)), path: path.resolve(flags.hierarchy), hash };
+      return { parents: parseHierarchy(JSON.parse(text)), path: path.resolve(flags.hierarchy), hash, text };
     } : null,
     // 관계표가 바뀌면(새 역할 등록 등) 60초 주기를 기다리지 않고 관계표만 다시 읽는다(2026-12-11 세션바 지연).
     watchHierarchy: flags.hierarchy ? file => watchHierarchyChanges(file) : null,
