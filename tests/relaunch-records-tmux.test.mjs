@@ -51,7 +51,18 @@ console.log('›');${WATCH_PARENT}`, {mode: 0o700});
   const lines = () => (fs.existsSync(launches) ? fs.readFileSync(launches, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : []);
   const waitLaunch = count => { for (let i = 0; i < 200 && lines().length < count; i++) pause(50);
     assert.equal(lines().length, count, `가짜 실행기가 ${count}번 떴다`); return lines().at(-1); };
-  const kadan = (args, cwd, env = {}) => spawnSync(process.execPath, [cli, ...args], {cwd, encoding: 'utf8', timeout: 60000,
+  // 전체 화면 값 0은 마지막 조회(0.5초 제한)에 실제 tmux가 답해야 남는다. 느린 컴퓨터에서도 답을 끝까지 받게 그 조회의
+  // 제한 시간만 뺀다. 제한 시간 자체는 alternate-screen.test.mjs가 본다.
+  const patient = path.join(root, 'patient.mjs');
+  fs.writeFileSync(patient, `import cp from 'node:child_process';
+import {syncBuiltinESMExports} from 'node:module';
+const real = cp.spawnSync;
+cp.spawnSync = (command, args, options) => (command === 'tmux' && Array.isArray(args) && args.includes('#{alternate_on}')
+  ? real(command, args, {...options, timeout: undefined}) : real(command, args, options));
+syncBuiltinESMExports();
+`);
+  const kadan = (args, cwd, env = {}) => spawnSync(process.execPath, ['--import', patient, cli, ...args], {
+    cwd, encoding: 'utf8', timeout: 60000,
     env: {...process.env, KADAN_WINDOW: 'none', KADAN_FLOOR: 'tmux', KADAN_ROLE: '', ...env}});
   const of = session => readLedger(home).filter(e => e.session === session);
   const setFullscreen = on => (on ? fs.writeFileSync(fullscreen, '') : fs.rmSync(fullscreen, {force: true}));
@@ -105,7 +116,8 @@ test('실제 CLI: 다시 친 비서도 kadan restart 비서로 같은 대화·�
 });
 
 // 다시 띄우기·다시 열기·비서 복원의 start 기록에도 kadan start와 같은 전체 화면 값이 남는다(KDN-TODO-246).
-const ALT = {KADAN_ALT_CHECK_MS: '3000'};
+// 1은 보이는 즉시 끝나므로 가짜 실행기가 늦게 떠도 되게 넉넉히 기다린다. 0은 끝까지 기다리므로 짧게 둔다.
+const ALT_ON = {KADAN_ALT_CHECK_MS: '30000'}, ALT_OFF = {KADAN_ALT_CHECK_MS: '3000'};
 test('실제 CLI: restart와 wake의 start 기록에도 alternateOn(0/1)이 남고, 1이면 경고한다', {skip}, t => {
   const f = setup(t, 'alt'), role = 'alt-worker', session = `kadan-${role}`;
   const last = () => f.of(session).findLast(e => e.kind === 'start');
@@ -114,7 +126,7 @@ test('실제 CLI: restart와 wake의 start 기록에도 alternateOn(0/1)이 남�
   assert.equal(first.status, 0, first.stdout + first.stderr);
   f.waitLaunch(1);
   f.setFullscreen(true);
-  const on = f.kadan(['restart', role, '--force'], f.work, ALT);
+  const on = f.kadan(['restart', role, '--force'], f.work, ALT_ON);
   assert.equal(on.status, 0, on.stdout + on.stderr);
   assert.ok(last().restartOf);
   assert.equal(last().alternateOn, 1);
@@ -122,7 +134,7 @@ test('실제 CLI: restart와 wake의 start 기록에도 alternateOn(0/1)이 남�
   f.waitLaunch(2);
 
   assert.equal(f.kadan(['stop', role], f.work).status, 0);
-  const woke = f.kadan(['wake', role, '--hidden'], f.work, ALT);
+  const woke = f.kadan(['wake', role, '--hidden'], f.work, ALT_ON);
   assert.equal(woke.status, 0, woke.stdout + woke.stderr);
   assert.ok(last().reopenOf);
   assert.equal(last().alternateOn, 1);
@@ -130,7 +142,7 @@ test('실제 CLI: restart와 wake의 start 기록에도 alternateOn(0/1)이 남�
   f.waitLaunch(3);
 
   f.setFullscreen(false);
-  const off = f.kadan(['restart', role, '--force'], f.work, ALT);
+  const off = f.kadan(['restart', role, '--force'], f.work, ALT_OFF);
   assert.equal(off.status, 0, off.stdout + off.stderr);
   assert.equal(last().alternateOn, 0);
   assert.doesNotMatch(off.stderr, /풀스크린/);
@@ -148,7 +160,7 @@ test('실제 CLI: 비서 복원의 start 기록에도 alternateOn이 남고, 1�
   assert.equal(first.status, 0, first.stdout + first.stderr);
   f.waitLaunch(1);
   f.setFullscreen(true);
-  const result = f.kadan(['restart', '비서', '--force'], f.work, ALT);
+  const result = f.kadan(['restart', '비서', '--force'], f.work, ALT_ON);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const last = f.of(session).findLast(e => e.kind === 'start');
   assert.ok(last.secretaryResumeSource);
