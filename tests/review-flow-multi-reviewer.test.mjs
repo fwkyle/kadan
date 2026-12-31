@@ -4,6 +4,10 @@ import assert from 'node:assert/strict';
 import {buildReviewFlows, stage} from '../src/review-flow.mjs';
 import {judgeReviews, reviewsFromCenter} from '../src/merge-check.mjs';
 import {emptyListFacts, listFactsFromHistory} from '../src/card-list-facts.mjs';
+import {buildCardCenter} from '../src/card-center.mjs';
+import {createDashboardStoreReader} from '../src/dashboard-store-reader.mjs';
+import {readLedger} from '../src/ledger.mjs';
+import {dismissedReviewHome} from './helpers/dismissed-review.mjs';
 
 // Why: 검수자가 둘 이상이거나 구현과 수정이 한 라운드에 있으면 업무 줄이 단계 대신 `연결 확인 필요`만 보였다(TODO:KDN-TODO-056).
 // 정상인 여러 장은 검수자마다 가장 나중 카드로 단계를 정하고, 실제로 연결이 빠진 묶음만 계속 경고한다.
@@ -82,6 +86,36 @@ test('발령·결과 시각이 모두 없으면 처음 기록 시각, 그것도 
     return {...rest, listFacts: emptyListFacts()};
   };
   is([impl(), none('a', 'running'), none('b', 'assigned')], 'pending', '검수 대기', '시각을 전혀 모르는 카드');
+});
+
+test('재현: 먼저 만든 초안을 changes 뒤에 배정만 해도 전체 이력과 대시보드 요약 읽기 모두 수정 필요다(0e3e529c-1)', () => {
+  const draft = rv('draft', A, 'assigned', null, null, {at: at(30),
+    history: [{status: 'draft', at: at(10)}, {status: 'assigned', at: at(30)}]});
+  const brief = {...draft, history: [], listFacts: listFactsFromHistory(draft.history)};
+  const changes = rv('changes', A, 'done', 'changes', 20);
+  is([impl(), draft, changes], 'changes', '수정 필요', '전체 이력');
+  is([impl(), brief, changes], 'changes', '수정 필요', '요약 사실');
+
+  // 실제 저장소와 대시보드가 쓰는 요약 판독기
+  const f = dismissedReviewHome(), work = f.addWork('w');
+  f.run(work, 'implementation', 'maker', 'implemented');
+  const body = `# 실행\n\n## 읽고 시작할 것\n- ${f.home}/AGENTS.md — 규칙\n`;
+  f.works.change(work, 'execute', {title: '먼저 만든 초안', body, phase: 'review', round: '1'},
+    {revision: f.works.get(work).revision, by: '감독', note: '등록'});
+  const early = f.works.get(work).executions.at(-1).key;
+  f.run(work, 'review', 'rv-b', 'changes', f.head);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5); // 배정 시각이 changes 등록보다 뒤가 되게
+  f.cards.update(early, {status: 'assigned', scope: '범위', board: 'b', role: 'rv-b', rallyId: 'w',
+    rallyTitle: f.works.get(work).title, rallyRound: '1', rallyStep: 'review'},
+  {revision: f.cards.get(early).revision, by: '감독', note: '배정', manual: true});
+  const labels = cards => {
+    const center = buildCardCenter({cards, entries: readLedger(f.home), tree: [], runtimeKnown: false}).cards;
+    return look(center)[1];
+  };
+  assert.equal(labels(f.cards.list()), '수정 필요', '전체 이력');
+  const summary = createDashboardStoreReader(f.home, 'cards', {facts: true, summaryBodies: true}).read();
+  assert.ok(summary.every(item => !item.history?.length && item.listFacts), '이력 없이 사실만 든 카드');
+  assert.equal(labels(summary), '수정 필요', '대시보드 요약 읽기');
 });
 
 test('담당이 비었거나 인계 없이 재배정된 changes는 합치지 않고 카드마다 센다', () => {

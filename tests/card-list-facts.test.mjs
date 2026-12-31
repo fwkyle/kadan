@@ -91,6 +91,7 @@ test('중앙 상태·시작 시각·검수 재개·보류 진입·설명 메모�
       assert.equal(facts.reopenMax !== null && facts.reopenMax > date(resultAt), reopened, `seed ${seed} 결과 뒤 재개`);
     }
     // card-worktime
+    assert.equal(facts.firstAt, history[0]?.at ?? null);
     assert.equal(facts.firstAssigned?.at, history.find(h => h.status === 'assigned')?.at);
     const running = history.find(h => h.activity === 'running');
     assert.deepEqual(facts.firstRunning, running ? {activityAt: running.activityAt, at: running.at, activityRole: running.activityRole} : null);

@@ -31,12 +31,12 @@ export function stage(card){
 }
 
 // 카드가 언제의 것인가: 결과 등록·발령 가운데 늦은 시각. 둘 다 없으면 처음 기록 시각이다. card.at은 메모만 달아도 올라가므로 쓰지 않는다.
-// 대시보드 카드는 이력 없이 사실만 들어(card-list-facts.mjs) 처음 배정 시각을, 그것도 없으면 마지막 상태 변경 시각을 쓴다.
+// 대시보드 카드는 이력 없이 사실만 들어(card-list-facts.mjs) 거기 남긴 처음 기록 시각(firstAt)을 쓴다.
 function cardTime(card){
  const time=Math.max(date(card.result?.at),lastSend(card));
  if(time)return time;
  const facts=listFactsOf(card);
- return date(card.history?.[0]?.at??facts.firstAssigned?.at??facts.boundary?.at);
+ return date(card.history?.[0]?.at??facts.firstAt??facts.firstAssigned?.at??facts.boundary?.at);
 }
 // 검수자마다 가장 나중 카드 1장. 시각이 같으면 키가 뒤인 것이라 카드 배열 순서와 무관하다.
 // 담당이 비었거나 인계 없이 담당만 바뀐 changes는 누구 판정인지 몰라 합치지 않고 카드마다 센다(merge-check.mjs와 같은 이유).

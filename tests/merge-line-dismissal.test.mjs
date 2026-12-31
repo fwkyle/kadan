@@ -185,3 +185,86 @@ test('오늘 창구 기억: 기각 기록이 붙은 조회만 집계를 다시 �
   later += 10 * 60_000 + 1;
   assert.equal(matchLater(), 'same');
 });
+
+test('재현: 기각으로 same이 된 뒤 결과 파일이 바뀌거나 읽히지 않으면 기억한 집계를 쓰지 않고 changes다(0e3e529c-2)', t => {
+  const damage = {
+    '결과 파일에 한 줄 추가': file => fs.appendFileSync(file, '\n바뀐 파일'),
+    '결과 파일 읽기 실패': file => {
+      fs.chmodSync(file, 0o000);
+      t.after(() => fs.chmodSync(file, 0o600));
+    },
+  };
+  for (const [name, spoil] of Object.entries(damage)) for (const wait of [0, 601_000]) {
+    const f = scene();
+    let time = Date.now() + 60_000;
+    const read = createDashboardTodayReader(f.home, {listSessions: () => [], now: () => time});
+    const match = () => read(ALL).mine.decisions.items[0].mergeInfo.match;
+    assert.equal(match(), 'same');
+    const {aggregates} = read.info();
+    assert.equal(match(), 'same');
+    assert.equal(read.info().aggregates, aggregates, '파일이 그대로면 기억한 집계를 쓴다');
+    spoil(f.cards.get(f.target).resultPath);
+    time += wait;
+    assert.deepEqual([match(), f.check()], ['changes', CHANGES], `${name}, ${wait}ms 뒤`);
+    assert.equal(match(), 'changes');
+    assert.equal(read.info().aggregates, aggregates + 1, '판정이 바뀐 조회만 다시 집계한다');
+  }
+});
+
+test('재현: 결과 파일이 바뀐 뒤 실제 오늘 응답은 304가 아니라 200과 changes다(0e3e529c-2)', async t => {
+  const f = scene(), before = process.env.KADAN_HOME;
+  process.env.KADAN_HOME = f.home;
+  const {loadToday} = createDashboardReaders(f.home, {listSessions: () => []});
+  const server = createWallServer(createWallSnapshotLoader(null, {summaryBodies: true}),
+    {home: f.home, cacheSec: 0, loadToday});
+  t.after(() => { server.close();process.env.KADAN_HOME = before; });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const {port} = server.address();
+  assert.notEqual(port, 8790);
+  const get = (headers = {}) => fetch(`http://127.0.0.1:${port}/api/dashboard/today?scope=all`, {headers});
+  const first = await get(), headers = {'if-none-match': first.headers.get('etag')};
+  const matchOf = async response => (await response.json()).mine.decisions.items[0].mergeInfo.match;
+  assert.equal(await matchOf(first), 'same');
+  assert.equal((await get(headers)).status, 304);
+  fs.appendFileSync(f.cards.get(f.target).resultPath, '\n바뀐 파일');
+  const next = await get(headers);
+  assert.deepEqual([next.status, await matchOf(next)], [200, 'changes']);
+});
+
+test('비용: 기각으로 통과한 머지 요청이 없으면 오늘 조회가 결과 파일을 열지 않고, 있으면 그 근거 파일만 다시 본다', t => {
+  const stat = fs.lstatSync, opened = [];
+  t.mock.method(fs, 'lstatSync', (file, ...rest) => { opened.push(String(file));return stat(file, ...rest); });
+  const reads = f => {
+    const read = createDashboardTodayReader(f.home, {listSessions: () => []});
+    const results = new Set(f.cards.list().map(card => card.resultPath));
+    const count = () => { opened.length = 0;read(ALL);return opened.filter(file => results.has(file)); };
+    return [count(), count(), count()];
+  };
+  const clean = scene({dismiss: false});
+  assert.deepEqual(reads(clean), [[], [], []], '기각하지 않은 changes');
+  const passing = dismissedReviewHome(), work = passing.addWork('w');
+  passing.run(work, 'review', 'rv-a', 'pass', passing.head);
+  passing.askMerge(work);
+  assert.deepEqual(reads(passing), [[], [], []], '검수가 통과한 머지 요청');
+  const f = scene(), file = f.cards.get(f.target).resultPath;
+  assert.deepEqual(reads(f), [[file], [file], [file]], '기각으로 통과한 머지 요청 1건');
+});
+
+test('재현: 기각한 changes 머지 요청이 여럿이어도 오늘 패널은 원장을 한 번만 거른다(7d1e73e9-1)', () => {
+  const f = scene(), clean = f.addWork('clean');
+  f.run(clean, 'review', 'rv-a', 'pass', f.head);
+  const asks = [[f.decision, f.work]], passing = f.askMerge(clean, 8);
+  for (const id of ['w2', 'w3']) {
+    const work = f.addWork(id);
+    f.dismiss(work, f.disputed(work));
+    asks.push([f.askMerge(work, 9), work]);
+  }
+  const {center, entries} = f.snapshot(), byKey = new Map(f.works.list().map(work => [work.key, work]));
+  let calls = 0;
+  const generationRows = () => { calls++;return entries; };
+  const build = createMergeInfoBuilder(center, byKey, {home: f.home, generationRows});
+  assert.equal(build(passing, clean).match, 'same');
+  assert.equal(calls, 0, '머지 요청이 없거나 changes가 아니면 0회');
+  assert.deepEqual(asks.map(([decision, work]) => build(decision, work).match), ['same', 'same', 'same']);
+  assert.equal(calls, 1);
+});

@@ -46,6 +46,7 @@ import {splitQuestion} from './decision-wall.mjs';
 // GitHub PR 주소를 알아보는 규칙은 대시보드 칸반과 같은 정규식을 쓴다.
 import {prNumbersIn} from './dashboard-kanban.mjs';
 import {createProjectScope} from './today-project-scope.mjs';
+import {readReviewResult} from './review-flow.mjs';
 import {compareText, executionEndedAt, executionFacts, stageOf} from './today-stage.mjs';
 import {
   advanceSystemScan,
@@ -309,8 +310,10 @@ function aggregate({home, works, center, alerts, decisions, answerFor, entries, 
   // 결정: project 모드에서는 결정이 막고 있는 업무→카드 순으로 경로를 맞춘다.
   // scope=all에서는 업무·카드 없는 채팅 결정도 포함한다.
   let mineDecisions = {count: null, items: []}, mineMerges = {count: null}, allDecisionRows = null;
+  const dismissedReviews = []; // 기각으로 통과한 검수 카드. 이 집계를 다시 쓰기 전에 결과 파일을 확인한다.
   if (decisions) {
-    const mergeInfoOf = createMergeInfoBuilder(center, workByKey, {home, generationRows: () => entries});
+    const mergeInfoOf = createMergeInfoBuilder(center, workByKey, {home, generationRows: () => entries,
+      onDismissed: card => dismissedReviews.push(card)});
     const items = [];
     for (const decision of decisions) {
       if (decision.status !== 'open') continue;
@@ -396,7 +399,7 @@ function aggregate({home, works, center, alerts, decisions, answerFor, entries, 
   // 막힘이 오래됨으로 바뀌는 다음 시각. 화면에 싣는 30건이 아니라 범위 안 전부에서 구한다. 세션 상태를 모르면 묶음을 세지 않는다.
   const staleAt = (states ? staleBoundary(states.map(({health}) => health), time) : null) ?? Infinity;
 
-  return {matchedRoots, staleAt,
+  return {matchedRoots, staleAt, dismissedReviews,
     sections: {
       repos,
       mine: {decisions: mineDecisions,
@@ -832,7 +835,10 @@ export function createDashboardTodayReader(home, {
       versions.dismissals, kstDayStart(time), allScope ? 0 : scope.epoch(), setKey].join('|');
     let hit = scopes.get(setKey);
     // 시계가 이 집계를 계산한 시각보다 뒤로 갔을 때도, 막힘이 오래됨으로 바뀌는 시각이 됐을 때도 다시 계산한다.
-    if (hit?.key !== key || time < hit.at || time >= hit.staleAt || rewound(time)) {
+    // 기각으로 통과한 머지 요청은 검수 결과 파일에 기댄다. 파일만 바뀌면 사건이 없으므로, 그런 카드가 있을 때만 지문을 다시 본다.
+    // 데이터가 10배면? 기각으로 통과한 열린 머지 요청 수만큼 1MB 이하 파일을 읽는다. 없으면 0회다.
+    if (hit?.key !== key || time < hit.at || time >= hit.staleAt || rewound(time)
+        || hit.dismissedReviews.some(card => readReviewResult(card).error)) {
       stats.aggregates++;
       hit = {key, at: time, ...aggregate({home, works: data.works, center: live.value, alerts: alertState.latest,
         decisions: data.decisions, answerFor: answerForDecisions(data.decisions), entries: inputs.entries,

@@ -68,8 +68,14 @@ function matchCode({result, review}) {
 
 // 머지 요청 결정 하나의 검수·CI 요약(GitHub 호출 없음).
 // home·generationRows(세대 줄을 내는 함수)는 changes를 기각한 기록이 유효한지 볼 때만 쓴다. 없으면 기각을 인정하지 않는다.
-export function createMergeInfoBuilder(center, workByKey, {home, generationRows} = {}) {
-  let cardsByKey = null;
+// 세대 줄은 처음 필요할 때 한 번만 start·stop을 걸러 머지 요청들이 같이 쓴다(dashboard/autopilot-view.mjs의 mergeContext와 같다).
+// onDismissed: 기각으로 통과한 검수 카드를 받는 함수. 집계를 기억하는 쪽이 그 결과 파일을 다시 확인하는 데 쓴다.
+export function createMergeInfoBuilder(center, workByKey, {home, generationRows, onDismissed} = {}) {
+  let cardsByKey = null, cachedGenerations = null;
+  const generations = () => {
+    cachedGenerations ??= generationRows().filter(entry => entry?.kind === 'start' || entry?.kind === 'stop');
+    return cachedGenerations;
+  };
   return (decision, workKey) => {
     const work = workKey ? workByKey.get(String(workKey).replace(/^work:/, '')) : null;
     const head = prHeadOf(decision);
@@ -87,8 +93,10 @@ export function createMergeInfoBuilder(center, workByKey, {home, generationRows}
     const pass = reviews.find(item => item.outcome === 'pass') ?? null;
     const reviewSha = pass?.sha ?? null;
     const review = !pass ? 'no-pass' : reviewSha ? 'pass' : 'no-sha';
-    const judge = () => judgeWithDismissal({reviews, head, work, cardsByKey, home: () => home, generationRows});
-    const match = head ? matchCode(judge()) : null;
+    const judged = head
+      ? judgeWithDismissal({reviews, head, work, cardsByKey, home: () => home, generationRows: generations}) : null;
+    for (const {execution} of judged?.dismissed ?? []) onDismissed?.(cardsByKey.get(execution));
+    const match = judged ? matchCode(judged) : null;
     return {
       ...base,
       reviewSha,
