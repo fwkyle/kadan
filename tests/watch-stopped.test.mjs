@@ -13,6 +13,7 @@ import * as auto from './fixtures/auto-continue-screens.mjs';
 import {ACCOUNT_A, genericDialog} from './fixtures/choice-dialog-screens.mjs';
 import {createStoppedWatch, staleAfterSec, MAX_UNREADABLE_CARRY_CYCLES, REALERT_EVERY_MS, STOPPED_AFTER_MS,
   WAKE_GRACE_SEC} from '../src/watch-stopped.mjs';
+import {readAwakeMs} from '../src/awake-clock.mjs';
 import {classifyScreen} from '../src/watch-stopped-judge.mjs';
 import {findReset, parseReset, pinReset} from '../src/watch-stopped-reset.mjs';
 import {durationText, itemText, noticeText, safeName} from '../src/watch-stopped-text.mjs';
@@ -1428,6 +1429,50 @@ async function liveWatch(home, {cycles, stoppedWatch, readDecisions = () => []})
   return {costs, printed, delivered};
 }
 
+test('깨어 있던 시계: 맥은 커널 절대 시계를 ms로 읽고, 출력이 다르거나 실패하면 모름이다', () => {
+  const read = (stdout, status = 0) => readAwakeMs(() => ({status, stdout}), 'darwin');
+  assert.equal(read('24000000\n28766797353332 69344742000000\n'), 2889364250);
+  assert.equal(read('1000000000\n5 7000000\n'), 7);
+  for (const bad of ['', undefined, '24000000\n', '0\n1 2\n', '24000000\n1\n']) assert.equal(read(bad), null, String(bad));
+  assert.equal(read('24000000\n1 2\n', 1), null);
+  assert.equal(readAwakeMs(() => { throw new Error('없음'); }, 'darwin'), null);
+  assert.ok(readAwakeMs(() => assert.fail('리눅스는 외부 명령을 부르지 않는다'), 'linux') > 0);
+  assert.ok(readAwakeMs() > 0, '이 기계에서 실제로 읽힌다');
+});
+
+// 순회 도중 맥이 잠들면 잠든 시간도 순회가 일한 시간처럼 보인다(KDN-TODO-1031). 벽시계·재는 시계는 잠든 동안에도 가고,
+// 깨어 있던 시계(awakeNow)만 멈춘다. 9분 쉬던 역할의 순회에 21분을 끼워 넣고, 첫 알림이 몇 분에 나가는지 본다.
+async function firstNotice({asleep = 0, busy = 0, awakeNow = clock => clock.awake}) {
+  const controller = new AbortController(), clock = {wall: 0, awake: 0}, sent = [];
+  const pass = (ms, awake = ms) => { clock.wall += ms;clock.awake += awake; };
+  const watch = createStoppedWatch({home: 'unused', store: memoryStore(), intervalMs: MIN, timeZone: ZONE, env: {},
+    notify: () => { sent.push(clock.wall / MIN);return null; }});
+  const data = running('demo/exec-a', MAKER);
+  let cycle = 0;
+  await runWatch({
+    signal: controller.signal, intervalMs: MIN, stallN: 5, stallAfterMs: 5 * MIN, parents: PARENTS, routes: new Map(),
+    superRole: TOP, now: () => T0 + clock.wall, measure: () => clock.wall, awakeNow: () => awakeNow(clock),
+    floor: {name: 'fake', alive: () => true, read: () => IDLE, list: () => {
+      if (cycle === 9) { pass(asleep * MIN, 0);pass(busy * MIN); }
+      return [MAKER, BOSS].map((role, i) => ({session: session(role), pid: i + 1}));
+    }},
+    readEntries: () => [], readCards: () => data.cards, readWorks: () => data.works, sendAlert: () => {},
+    record: () => {}, print: () => {}, spawn: () => ({status: 0, stdout: '', stderr: ''}), stoppedWatch: watch,
+    sleep: async () => { await setImmediate();pass(MIN);if (++cycle >= 60 || sent.length) controller.abort(); }});
+  return sent[0];
+}
+
+test('순회 도중 맥이 잠든 시간은 멈춘 시간에 더하지 않고, 오래 일한 순회와 진짜 멈춤은 그대로 센다(KDN-TODO-1031)', async () => {
+  assert.equal(await firstNotice({}), 30, '잠들지 않음');
+  assert.equal(await firstNotice({busy: 21}), 31, '깨어서 21분 일한 순회는 센다');
+  assert.equal(await firstNotice({asleep: 21}), 51, '잠든 21분을 뺀 30분에 알린다');
+  assert.equal(await firstNotice({asleep: 21, busy: 10}), 51, '한 순회에 섞여 있으면 잠든 만큼만 뺀다');
+  // 깨어 있던 시계를 못 읽으면 예전처럼 다 센다. 진짜 멈춤을 놓치지 않는 쪽이다.
+  assert.equal(await firstNotice({asleep: 21, awakeNow: () => null}), 31, '시계를 못 읽음');
+  let reads = 0;
+  assert.equal(await firstNotice({awakeNow: clock => ++reads % 2 ? clock.awake : null}), 30, '읽다 말다 해도 늦지 않는다');
+});
+
 test('감시기 연결: 실제 판독기로 순회하면 기록 파일과 맥 알림 한 통이 나오고 원장을 더 읽지 않는다', async t => {
   const cycles = 33, plain = await liveWatch(liveHome('plain'), {cycles, stoppedWatch: null});
   const home = liveHome('wired'), sink = path.join(home, 'sink.jsonl'), env = {KADAN_NOTIFY: 'off', KADAN_TEST_NOTIFY_SINK: sink};
@@ -1507,7 +1552,7 @@ test('우편 판독기 없이 부른 순회는 받은 원장 배열에서 우편
 
 test('배선: 감시 명령은 맥 알림 함수만 넘기고 spawnSync를 감싸지 않는다', () => {
   const source = fs.readFileSync(new URL('../src/commands/watch.mjs', import.meta.url), 'utf8');
-  assert.match(source, /stoppedWatch: createStoppedWatch\(\{home: ledgerHome\(\), intervalMs: intervalSeconds \* 1000,\s+notify: message => systemNotify\(message, spawnSync\)\}\),/u);
+  assert.match(source, /stoppedWatch: createStoppedWatch\(\{home: ledgerHome\(\), intervalMs: intervalSeconds \* 1000,\s+notify: message => systemNotify\(message, spawnSync\)\}\),\s+awakeNow: \(\) => readAwakeMs\(\),/u);
 });
 
 test('kadan stopped 실물: 홈이 없어도 한 줄 JSON·종료 0이고, 도움말도 조회도 홈을 만들지 않는다', () => {

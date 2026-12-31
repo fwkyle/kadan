@@ -268,6 +268,47 @@ test('F2: close 뒤 show가 NOT_FOUND면 사라짐(remove 없음), 그 밖의 �
   assert.deepEqual(bad.calls, ['close', 'show', 'remove']); assert.equal(bad.out.tab, 'close-failed'); assert.match(bad.out.tabReason, /remove/);
 });
 
+test('닫기 실패는 오류 코드와 가린 문구를 함께 남겨 원인을 가를 수 있고, 다시 닫는 횟수는 그대로다(KDN-TODO-013)', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-tab-why-'));
+  const env = {KADAN_ROTTIE_BIN: FAKE_BIN, KADAN_ALLOW_FAKE_ROTTIE: '1', KADAN_WINDOW: 'none'};
+  let seq = 0;
+  const fail = (error, verb = 'close') => {
+    const dir = path.join(home, 'advice', `ask-${++seq}`, '1-codex-m'), calls = [];
+    fs.mkdirSync(dir, {recursive: true});
+    writeTabState(dir, {state: 'opened', rottieTerminalId: 't-1'});
+    const rottie = argv => { calls.push(argv[1]); if (argv[1] === verb) throw error; return {ok: true}; };
+    const out = closeKeptTab({home, env, dir, rottie});
+    const saved = JSON.parse(fs.readFileSync(path.join(dir, 'tab.json'), 'utf8'));
+    assert.deepEqual([out.tab, saved.state, saved.reason, saved.rottieTerminalId],
+      ['close-failed', 'close-failed', out.tabReason, 't-1']);
+    return {reason: out.tabReason, calls};
+  };
+  const unknown = message => new RottieFloorError(message, {code: 'ROTTIE_EFFECT_UNKNOWN'});
+  // 같은 코드라도 서버의 닫기 실패인지 CLI 응답 없음인지 문구로 가른다. 코드는 한 번만 적는다.
+  assert.deepEqual(fail(unknown('server close failed')),
+    {reason: 'ROTTIE_EFFECT_UNKNOWN: server close failed', calls: ['close']});
+  assert.equal(fail(unknown('no response within 15s')).reason, 'ROTTIE_EFFECT_UNKNOWN: no response within 15s');
+  assert.deepEqual(fail(unknown('socket closed'), 'remove'),
+    {reason: 'remove: ROTTIE_EFFECT_UNKNOWN: socket closed', calls: ['close', 'show', 'remove']});
+  assert.equal(fail(Object.assign(new Error('spawnSync ETIMEDOUT'), {code: 'ETIMEDOUT'})).reason,
+    'ETIMEDOUT: spawnSync ETIMEDOUT');
+  assert.equal(fail(new Error('코드 없음')).reason, '코드 없음');
+  assert.equal(fail(Object.assign(new Error(''), {code: 'ROTTIE_X'})).reason, 'ROTTIE_X');
+  // 여러 줄 문구는 한 줄로, 긴 문구는 잘라 정리 줄과 원장 한 칸에 들어가게 한다.
+  assert.equal(fail(unknown('first\n  second')).reason, 'ROTTIE_EFFECT_UNKNOWN: first second');
+  assert.ok(fail(unknown('x'.repeat(5000))).reason.length <= 301);
+  // 비밀값: 자르기 전에 가리므로 잘린 자리에 걸친 값도 남지 않는다.
+  const secret = 'A1b2C3d4'.repeat(6);
+  for (const text of [`Bearer ${secret}`, `ghp_${secret}`, `sk-${secret}`, `https://discord.com/api/webhooks/123/${secret}`,
+    `${'y'.repeat(255)} Bearer ${secret}`]) {
+    for (const verb of ['close', 'remove']) {
+      const {reason} = fail(unknown(`stderr: ${text}`), verb);
+      assert.ok(!reason.includes(secret.slice(0, 8)), reason);
+      assert.match(reason, /ROTTIE_EFFECT_UNKNOWN: stderr: /);
+    }
+  }
+});
+
 test('F1: create 응답이 유실되면(effect unknown·형식 오류) tab: unknown과 키만 남기고 목록을 뒤지지 않는다', async () => {
   const f = fixture();
   for (const make of [() => argv => { f.calls.push(argv); throw new RottieFloorError('모름', {code: 'ROTTIE_JSON_PARSE', effect: 'unknown'}); },
@@ -503,7 +544,7 @@ test('닫을 탭 표지: 표지는 실마리일 뿐이다 — 이 홈의 호출 
   const manual = call('ask-manual', {state: 'opened', rottieTerminalId: 't-manual'});
   rememberOpenTab(home, manual, 't-manual');
   const throwing = code => argv => { throw new RottieFloorError('닫기 오류(주입)', {code, effect: 'none'}); };
-  assert.deepEqual(closeKeptTab({home, env, dir: manual, rottie: throwing('ROTTIE_INTERNAL')}), {tab: 'close-failed', tabReason: 'ROTTIE_INTERNAL'});
+  assert.deepEqual(closeKeptTab({home, env, dir: manual, rottie: throwing('ROTTIE_INTERNAL')}), {tab: 'close-failed', tabReason: 'ROTTIE_INTERNAL: 닫기 오류(주입)'});
   assert.ok(fs.existsSync(path.join(folder, 'ask-manual--1-codex-m.json')));
   assert.deepEqual(closeKeptTab({home, env, dir: manual, rottie: throwing('ROTTIE_TERMINAL_NOT_FOUND')}), {tab: 'closed', tabReason: 'already-gone'});
   assert.equal(fs.existsSync(path.join(folder, 'ask-manual--1-codex-m.json')), false);
@@ -667,7 +708,7 @@ test('닫힘 기록의 탭 id 대조: 기록의 탭 id가 없거나 형식이 �
   assert.equal(JSON.parse(fs.readFileSync(path.join(folder, 'ask-one--1-codex-m.json'), 'utf8')).rottieTerminalId, 't-old', '다른 탭의 표지는 그대로다');
   write({state: 'opened', rottieTerminalId: 't-new'});
   const failing = argv => { throw new RottieFloorError('닫기 오류(주입)', {code: 'ROTTIE_INTERNAL', effect: 'none'}); };
-  assert.deepEqual(closeKeptTab({home, env, dir, rottie: failing}), {tab: 'close-failed', tabReason: 'ROTTIE_INTERNAL',
+  assert.deepEqual(closeKeptTab({home, env, dir, rottie: failing}), {tab: 'close-failed', tabReason: 'ROTTIE_INTERNAL: 닫기 오류(주입)',
     manualClose: {why: 'tab-id-differs', rottieTerminalId: 't-new', dir}}, '다음 정리가 이 탭을 다시 닫지 않는다는 것을 함께 알린다');
   assert.equal(JSON.parse(fs.readFileSync(path.join(folder, 'ask-one--1-codex-m.json'), 'utf8')).rottieTerminalId, 't-old', '실패해도 다른 탭의 표지를 덮어쓰지 않는다');
 });

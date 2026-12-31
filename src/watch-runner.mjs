@@ -243,6 +243,8 @@ export async function runWatch({
   sleepingNotify = null,
   // 30분 넘게 멈춘 곳만 고르는 판정(watch-stopped.mjs). 순회 끝에 이미 읽은 값만 넘긴다. 없으면 하지 않는다.
   stoppedWatch = null,
+  // 맥이 깨어 있던 시간만 가는 시계(awake-clock.mjs). 멈춤 알림만 쓴다. 없거나 못 읽으면 null이다.
+  awakeNow = () => null,
   mailHold = null,
   // 보류된 경보를 다시 보내기 전에 지금도 막혔는지 본다: role => {code} 또는 null(commands/watch.mjs watchAlertHold). 없으면 바로 보내 본다.
   alertHold = null,
@@ -507,9 +509,10 @@ export async function runWatch({
     try {
     const cycleAt = now();
     began = measure();
+    const awakeAt = stoppedWatch ? awakeNow() : null;
     const cpuAtStart = cpuUsage();
     // 순회 사이가 크게 벌어졌으면 맥북이 잠들었던 것이다. 잠들기 전후의 인터넷 없음은 이어진 실패로 세지 않는다.
-    // 앞 순회가 일하느라 늦어진 것은 잠이 아니다(순회가 일하는 도중에 잠든 시간은 일한 시간과 가를 수 없어 함께 빠진다).
+    // 앞 순회가 일하느라 늦어진 것은 잠이 아니다(순회가 일하는 도중에 잠든 시간은 여기서 가르지 않아 함께 빠진다. 멈춤 알림만 awakeAt으로 가른다).
     const pausedMs = cycleAt - lastCycleAt - workedMs, slept = pausedMs > intervalMs * 3;
     if (pausedMs > Math.max(60_000, intervalMs * 3)) offlineFailures.clear();
     reads?.begin();
@@ -2028,7 +2031,7 @@ export async function runWatch({
     if (stoppedWatch) {
       try {
         // 우편은 투영 전 원장(mailEntries)으로 묻는다(판독기가 그 손잡이로 이번 수집을 알아본다).
-        const stopped = stoppedWatch.tick({now: cycleAt, slept, parents,
+        const stopped = stoppedWatch.tick({now: cycleAt, slept, awakeAt, parents,
           observations: observationError ? null : roles.observations,
           liveSessions: observationError ? null : roles.liveSessions,
           works: ledgerError || cardError ? null : works, cards: ledgerError || cardError ? null : cards,

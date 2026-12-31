@@ -54,7 +54,12 @@ test('모두 사용 중이면 --no-wait는 빌린 쪽 정보와 함께 실패하
   await assert.rejects(run(f, ['acquire', f.repo], {for: 'card-b', 'no-wait': true}),
     e => e.exitCode === 3 && /slot-1: card-a \(p-검수자\)/.test(e.message));
   // 기다리기는 제한 시간 뒤 실패하고, 대기 중 누가 쥐었는지 알린다.
-  await assert.rejects(run(f, ['acquire', f.repo], {for: 'card-b', 'wait-timeout': '0.05'}), e => e.exitCode === 3);
+  // 시계를 손으로 돌린다: 제한 시간은 대기를 알린 뒤에야 지난다. 진짜 시계로 재면 컴퓨터가 바쁠 때 첫 확인 전에 이미 지나 있다.
+  let clock = Date.now();
+  const log = m => { f.logs.push(m); clock += 50; };
+  await assert.rejects(run(f, ['acquire', f.repo], {for: 'card-b', 'wait-timeout': '0.05'}, {now: () => clock, log}),
+    e => e.exitCode === 3);
+  assert.equal(f.logs.length, 1);
   assert.match(f.logs[0], /대기: 검수 자리 모두 사용 중 — slot-1: card-a/);
   const released = run(f, ['release', first.path]);
   assert.equal((await released).released[0].slot, 'slot-1');

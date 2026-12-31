@@ -127,7 +127,7 @@ for (const [label, {why, make, root = true}] of Object.entries(MARKERS)) {
       const before = why && root && fs.existsSync(s.marker('one')) ? fs.readFileSync(s.marker('one'), 'utf8') : null;
       const out = await s.cleanup(failure);
       const line = out.split('\n').find(text => text.includes('senior-one'));
-      assert.match(line, failure.fail ? /탭 close-failed\(ROTTIE_INTERNAL\)/ : /탭 close-skipped\(rottie-bin-missing\)/);
+      assert.match(line, failure.fail ? /탭 close-failed\(ROTTIE_INTERNAL: 닫기 실패\(주입\)\)/ : /탭 close-skipped\(rottie-bin-missing\)/);
       if (why) {
         assert.doesNotMatch(line, RETRY); assert.match(line, MANUAL); assert.ok(line.includes(why), line);
         assert.ok(line.includes('t-new') && line.includes(path.join(dir, 'tab.json')), '직접 닫을 탭과 볼 기록을 알려 준다');
@@ -160,7 +160,7 @@ test('닫기 실패 안내(내보내기): 다른 탭의 표지가 있으면 직�
   const [first, second] = line.split('senior-old1(');
   assert.match(first, MANUAL); assert.doesNotMatch(first, RETRY);
   assert.ok(first.includes('t-old0') && first.includes(path.join(dirs[0], 'tab.json')) && first.includes('표지의 탭 id가 탭 기록과 다름'));
-  assert.match(second, /탭 close-failed: ROTTIE_INTERNAL — 다음 kadan senior cleanup이 다시 닫는다/); assert.doesNotMatch(second, MANUAL);
+  assert.match(second, /탭 close-failed: ROTTIE_INTERNAL: 닫기 실패\(주입\) — 다음 kadan senior cleanup이 다시 닫는다/); assert.doesNotMatch(second, MANUAL);
   assert.equal(JSON.parse(fs.readFileSync(s.marker('old0'), 'utf8')).rottieTerminalId, 't-other', '다른 탭의 표지는 그대로다');
 });
 

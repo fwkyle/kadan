@@ -45,36 +45,54 @@ export function runServerRestoreCycle({listSessions, runBase, warn = console.err
 
 // 세션 목록 저장 실패는 복원을 건너뛴 것이 아니다(서버는 살아 있다). 이어지는 실패는 표시 파일 하나로 묶어
 // 처음 한 번, 다시 저장된 때 한 번만 남긴다(KDN-TODO-231). 주기마다 새 프로세스라 메모리에는 기억할 수 없다.
+// 표시 파일에는 원장 기록과 알림을 해냈는지 {recorded, notified}로 적어, 실패한 쪽만 다음 실패 주기에 보완한다(KDN-TODO-1181).
 // 표시 파일도 쓰지 못하면(디스크 가득 등) 이미 알렸는지 모르므로 조용히 넘기지 않고 알린다. 이때만 주기마다 다시 남을 수 있다.
-// 10배 데이터: 정상 주기에 드는 것은 없는 파일 지우기 한 번이고, 원장 크기와 무관하다.
+// 10배 데이터: 정상 주기에 드는 것은 없는 파일 읽기와 지우기 한 번씩이고, 원장 크기와 무관하다.
 const saveFailedFile = home => path.join(home, 'server-sessions-save-failed');
-const SAVE_KEY = 'server-sessions-save';
+const SAVE_KEY = 'server-sessions-save', SAVE_SUBJECT = '서버 세션 목록 저장 상태';
+
+// 이어지는 저장 실패를 어디까지 남겼는가. 읽을 수 없는 표시(옛 판은 시각만 적었다)는 다 남긴 것으로 본다: 다시 울리지 않는다.
+function saveFailureTold(home) {
+  try {
+    const told = {...JSON.parse(fs.readFileSync(saveFailedFile(home), 'utf8'))};
+    return {recorded: told.recorded === true, notified: told.notified === true};
+  } catch (error) {
+    const exists = error.code !== 'ENOENT';
+    return {recorded: exists, notified: exists};
+  }
+}
 
 function reportSaveFailure({home, now}, ops, warn) {
-  if (fs.existsSync(saveFailedFile(home))) return;
+  const before = saveFailureTold(home);
+  if (before.recorded && before.notified) return;
   const previous = readServerSessions(home, now).snapshot;
-  tell(ops, warn, now, {result: 'save-failed', detail: '서버 세션 목록 저장 실패',
+  const after = tell(ops, warn, now, {result: 'save-failed', detail: '서버 세션 목록 저장 실패',
     observedAt: previous?.observedAt ?? null, observedSessions: previous?.sessions ?? [], supervisorSessions: null},
   '서버 세션 목록 저장 실패: 지금 떠 있는 세션은 그대로입니다. 이어지면 tmux 서버가 꺼졌을 때 감독을 자동으로 되살리지 못합니다. ' +
-    '디스크 여유와 카단 홈 폴더 권한을 확인하세요', `${SAVE_KEY}-failed`);
+    '디스크 여유와 카단 홈 폴더 권한을 확인하세요', `${SAVE_KEY}-failed`, SAVE_SUBJECT, before);
+  // 새로 해낸 것이 없으면 표시를 바꾸지 않는다. 한 번도 남기지 못한 실패는 표시가 없어 회복도 알리지 않는다.
+  if (after.recorded === before.recorded && after.notified === before.notified) return;
   // 표시는 남긴 뒤에 쓴다. 먼저 쓰면 그 사이 프로세스가 죽었을 때 아무 기록 없이 뒤의 실패까지 묻힌다.
   // 주기는 revive.lock2 안에서 하나씩만 돌아 확인과 쓰기 사이에 다른 주기가 끼어들지 않는다.
-  try { fs.writeFileSync(saveFailedFile(home), new Date(now).toISOString() + '\n', {flag: 'wx', mode: 0o600}); }
-  catch (error) { if (error.code !== 'EEXIST') warn('서버 세션 목록 저장 실패 표시 저장 실패'); }
+  try { fs.writeFileSync(saveFailedFile(home), JSON.stringify(after) + '\n', {mode: 0o600}); }
+  catch { warn('서버 세션 목록 저장 실패 표시 저장 실패'); }
 }
 
 function reportSaveRecovery({home, now}, ops, warn) {
+  const told = saveFailureTold(home);
   try { fs.unlinkSync(saveFailedFile(home)); }
   catch (error) {
     if (error.code !== 'ENOENT') warn('서버 세션 목록 저장 실패 표시 정리 실패');
     return;
   }
   tell(ops, warn, now, {result: 'save-recovered', detail: '서버 세션 목록 다시 저장됨'},
-    '서버 세션 목록이 다시 저장됩니다', `${SAVE_KEY}-recovered`);
+    '서버 세션 목록이 다시 저장됩니다', `${SAVE_KEY}-recovered`, SAVE_SUBJECT,
+    // 실패를 남긴 쪽에만 회복을 남긴다. 원장에 실패 없이 회복만 남지 않는다.
+    {recorded: !told.recorded, notified: !told.notified});
 }
 
 // 이미 해낸 쪽(recorded·notified)은 건너뛰고, 이번까지 해낸 쪽을 돌려준다.
-function tell(ops, warn, now, fields, message, key, subject = '서버 세션 목록 저장 상태', {recorded = false, notified = false} = {}) {
+function tell(ops, warn, now, fields, message, key, subject, {recorded = false, notified = false} = {}) {
   if (!recorded) {
     try {
       ops.record({kind: 'revive', reason: 'server-restore-error', by: 'autostart', t: new Date(now).toISOString(), ...fields});

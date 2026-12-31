@@ -20,6 +20,7 @@ const kinds={dispatch:'작업 발령','mail-cancel':'질문 취소','mail-resolv
 // 감시가 주기적으로 남기는 일상 기록. 기록 화면은 기본으로 숨기고 체크로 다시 본다(알림·AI 호출은 계속 보인다).
 const watchRoutineKinds=new Set(['watch-cycle','watch-scope','hierarchy-loaded','watch-mail-reminder']);
 // 사고: 실패한 실행, 해소 전 감시 알림, 사유에 실패·오류·거절이 있는 기록.
+// 이 규칙을 바꾸면 ledger-view-store.mjs의 LEDGER_VIEW_VERSION도 올린다: 판정은 조회 캐시에 저장돼, 올려야 새 파일로 다시 계산된다.
 export const isIncident=entry=>entry?.kind==='done'&&entry.result==='failed'
  ||entry?.kind==='alert'&&entry.resolved!==true
  ||entry?.kind==='send-failed'
@@ -33,6 +34,7 @@ export function filterLedgerRows(rows,{kind='',card='',role='',date=''}={}){
  const dateOk=e=>!date||typeof e.t==='string'&&Number.isFinite(Date.parse(e.t))&&new Date(Date.parse(e.t)+9*3600_000).toISOString().slice(0,10)===date;
  return rows.filter(e=>(kind!=='incident'||isIncident(e))&&cardOk(e)&&roleOk(e)&&dateOk(e));
 }
+// 이 규칙을 바꾸면 ledger-view-store.mjs의 LEDGER_VIEW_VERSION도 올린다: 판정은 조회 캐시에 저장돼, 올려야 새 파일로 다시 계산된다.
 export const isWatchRoutine=entry=>entry?.by==='watch'&&watchRoutineKinds.has(entry.kind);
 const text=value=>typeof value==='string'?value:'';
 export function eventLabel(entry){

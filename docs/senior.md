@@ -259,7 +259,7 @@ Why: kyle이 시니어가 무엇을 읽고 어떻게 고민하는지 화면에�
 | 생성 응답이 유실·불확실(탭이 생겼을 수 있음). 로티 CLI가 JSON 없이 끝난 모든 경우(종료 코드·신호 무관), 응답 형식 오류, effect `unknown` 오류 | `unknown` | 로티 오류 코드 | 탭이 남을 수 있음. 원장 `tabKey`(`kadan-senior-<호출ID>`)로 사람이 찾는다. 제목·키로 목록을 뒤져 지우지 않는다 |
 | 신호(TERM/INT)로 호출이 끝남 | 그때의 탭 상태 | — | 헤드리스는 열린 탭을 닫고 대화형은 세션과 함께 남긴다. 신호 처리기가 돌고 저장이 성공하면 원장에 `reason: interrupted` 사건이 남는다(아니면 `tab.json`만) |
 | 닫은 뒤 show가 NOT_FOUND 아닌 오류 → remove 성공 | `closed` | `removed-after-show-error: …` | 닫힌 뒤 탭 없음 |
-| 닫기·remove 실패 | `close-failed` | 로티 오류 코드 | 탭이 남을 수 있음. 대화형 탭은 표지가 남아 다음 `kadan senior cleanup`이 다시 닫는다(표지를 남길 수 없었으면 정리 줄이 직접 닫으라고 알린다. 헤드리스 탭은 `rottieTerminalId`로 직접 닫는다) |
+| 닫기·remove 실패 | `close-failed` | 로티 오류 코드와 문구(`ROTTIE_…: …`, 비밀값은 가리고 300자까지. remove 실패는 앞에 `remove: `) | 탭이 남을 수 있음. 대화형 탭은 표지가 남아 다음 `kadan senior cleanup`이 다시 닫는다(표지를 남길 수 없었으면 정리 줄이 직접 닫으라고 알린다. 헤드리스 탭은 `rottieTerminalId`로 직접 닫는다) |
 
 ### 알려진 한계
 

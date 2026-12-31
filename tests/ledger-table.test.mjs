@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {renderActivity} from '../src/decision-wall.mjs';
-import {renderLedgerTable,isIncident,filterLedgerRows,eventSummary} from '../src/ledger-table.mjs';
+import {renderLedgerTable,isIncident,isWatchRoutine,filterLedgerRows,eventSummary} from '../src/ledger-table.mjs';
+import {LEDGER_VIEW_VERSION} from '../src/ledger-view-store.mjs';
 import {renderLogEntry} from '../src/cli.mjs';
 
 const decode=s=>s.replaceAll('&quot;','"').replaceAll('&#39;',"'").replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&amp;','&');
@@ -97,4 +98,29 @@ test('닫힌 경보 줄은 세션 죽음에 합쳐진 것과 상위로 올라간
  assert.equal(eventSummary({...closed,escalatedTo:'idle:kadan-qa-boss:상위'}),'끊김 · AMBER · 상위로 올라가 닫힘');
  assert.equal(eventSummary(closed),'끊김 · AMBER · 해소 기록');
  assert.match(renderLedgerTable([{...closed,escalatedTo:'death:kadan-qa-worker'}]),/세션 죽음 경보에 합쳐져 닫힘/);
+});
+
+// 사고·일상 기록 판정은 조회 캐시(filters)에 저장된다. 판(LEDGER_VIEW_VERSION)을 올리지 않고 규칙만 바꾸면 이미 저장된 행은 옛 판정으로
+// 남는다(KDN-TODO-205). 규칙을 바꾸려면 판을 올리고 그 판의 표를 새로 적는다(옛 판의 표는 고치지 않는다). [사건, 사고인가, 일상 기록인가]
+const VERDICTS={
+ 3:[
+  [{kind:'done',result:'failed'},true,false],[{kind:'done',result:'ok'},false,false],
+  [{kind:'plan',result:'failed'},false,false],
+  [{kind:'alert'},true,false],[{kind:'alert',resolved:false},true,false],[{kind:'alert',resolved:true},false,false],
+  [{kind:'send-failed'},true,false],[{kind:'send'},false,false],
+  [{kind:'send',replyFinalRejected:true},true,false],[{kind:'send',replyFinalRejected:false},false,false],
+  ...['call-failed','error','Rejected','전송 실패','내부 오류','요청 거부'].map(reason=>[{kind:'stop',reason},true,false]),
+  [{kind:'stop',reason:'reported'},false,false],[{kind:'stop',reason:null},false,false],
+  ...['watch-cycle','watch-scope','hierarchy-loaded','watch-mail-reminder'].flatMap(kind=>
+   [[{kind,by:'watch'},false,true],[{kind,by:'감독'},false,false],[{kind},false,false]]),
+  [{kind:'watch-ai-call',by:'watch'},false,false],[{kind:'watch-cycle',by:'watch',reason:'순회 실패'},true,true],
+ ],
+};
+test('사고·일상 기록 판정은 조회 캐시 판에 묶여 있다: 판을 올리지 않고 규칙만 바꾸면 여기서 실패한다',()=>{
+ const pinned=VERDICTS[LEDGER_VIEW_VERSION];
+ assert.ok(pinned,`VERDICTS에 새 판(${LEDGER_VIEW_VERSION})의 표를 더하십시오`);
+ const changed=pinned.filter(([entry,incident,routine])=>
+  Boolean(isIncident(entry))!==incident||Boolean(isWatchRoutine(entry))!==routine);
+ assert.equal(changed.length,0,'사고·일상 기록 판정이 바뀌었습니다. src/ledger-view-store.mjs의 LEDGER_VIEW_VERSION도 올리십시오'+
+  `(그리고 VERDICTS에 새 판의 표를 더하십시오). 달라진 사건: ${JSON.stringify(changed.map(([entry])=>entry))}`);
 });

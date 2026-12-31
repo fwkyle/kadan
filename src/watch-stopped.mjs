@@ -116,13 +116,17 @@ function inherit(previous, candidates, create) {
 
 export function createStoppedWatch({home, intervalMs = 60_000, notify = () => null, env = process.env,
   timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone, store = fileStore(home)}) {
-  let state = null, firstTick = true;
+  let state = null, firstTick = true, lastAwakeAt = null;
 
-  function passedMs(now, slept) {
+  // awakeAt: 이 순회를 시작할 때의 깨어 있던 시계. 지난 순회 도중 잠든 시간은 slept로 알 수 없어 두 시계의 차이로 뺀다.
+  function passedMs(now, slept, awakeAt) {
     const gap = state.lastAt === null ? 0 : now - state.lastAt;
     // 꺼져 있던 동안은 멈춘 시간으로 세지 않는다. 켜져 있는 동안의 긴 순회는 센다(잠들었는지는 slept가 알려 준다).
     const asleep = slept === true || (firstTick && gap > intervalMs * 3);
-    return asleep || gap < 0 ? 0 : gap;
+    // 한쪽이라도 못 읽었으면 예전처럼 다 센다(진짜 멈춤을 놓치지 않는 쪽).
+    const awake = awakeAt === null || lastAwakeAt === null ? gap : Math.max(0, awakeAt - lastAwakeAt);
+    lastAwakeAt = awakeAt;
+    return asleep || gap < 0 ? 0 : Math.min(gap, awake);
   }
 
   // 전역 실패: 항목은 그대로 두고 알리지 않는다. 다음에 읽힌 순회에서 이어 판정한다.
@@ -172,13 +176,13 @@ export function createStoppedWatch({home, intervalMs = 60_000, notify = () => nu
   }
 
   function tick(input) {
-    const {now, slept = false, parents, observations, liveSessions = null, profiles = new Map(), waits,
+    const {now, slept = false, awakeAt = null, parents, observations, liveSessions = null, profiles = new Map(), waits,
       roleWaits = new Set(), sleepingSessions = new Set(), stoppedOnPurpose = () => false,
       retrySessions = new Set(), resumedSessions = new Set(), deliveredRecipients = new Set(),
       cardRole = card => card.role, works, cards} = input;
     const letters = lettersOf(input);
     state ??= usableState(store.load()) ?? freshState();
-    const delta = passedMs(now, slept);
+    const delta = passedMs(now, slept, awakeAt);
     const solo = role => role === SECRETARY || profiles.get(role) === 'solo';
     const watched = isMap(observations)
       ? [...observations].filter(([, seen]) => seen?.role && seen.alive !== false && !solo(seen.role)) : [];
