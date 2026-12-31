@@ -12,7 +12,7 @@ export const notifyHeldAlertId = role => `notify-held:${role}`;
 export class NotifyHoldTracker {
   constructor({record = () => {}} = {}) {
     this.record = record;
-    this.streaks = new Map(); // role -> {count, code, message, since}
+    this.streaks = new Map(); // role -> {count, code, message, since, copyModeStuck?}
     this.heldNow = new Map();
     this.sentNow = new Set();
     this.forcedNow = new Set();
@@ -52,6 +52,16 @@ export class NotifyHoldTracker {
     if (isNotificationHold(error)) this.held(role, error);
   }
 
+  // 실제 전송이 실패했다. 강제 차례인데도 복사 모드로 거절됐으면 해제가 안 되는 창이다: 사람이 빠져나올 때까지 사전 확인이
+  // 보류로 답해, 순회마다 해제를 되풀이하고 원장에 쓰지 않게 한다(KDN-TODO-794).
+  sendFailed(role, error) {
+    this.heldIfGuard(role, error);
+    const streak = this.forcedNow.has(role) && error.code === 'KADAN_PANE_IN_MODE' ? this.streaks.get(role) : null;
+    if (streak && error.delivery === 'not-sent') streak.copyModeStuck = true;
+  }
+  copyModeStuck(role) { return this.streaks.get(role)?.copyModeStuck === true; }
+  copyModeLeft(role) { delete this.streaks.get(role)?.copyModeStuck; }
+
   delivered(role, receipt) {
     if (!role) return;
     this.sentNow.add(role);
@@ -69,7 +79,8 @@ export class NotifyHoldTracker {
       if (this.sentNow.has(role)) { this.streaks.delete(role); continue; }
       const previous = this.streaks.get(role);
       this.streaks.set(role, {count: (previous?.count ?? 0) + 1, code: held.code, message: held.message,
-        since: previous?.since ?? new Date(now).toISOString()});
+        since: previous?.since ?? new Date(now).toISOString(),
+        ...(previous?.copyModeStuck ? {copyModeStuck: true} : {})});
     }
     // 강제로 넣으려다 입력 보호 밖의 이유로 실패했다면 전달도 "보낼 것 없음"도 아니다. 횟수를 유지한다.
     for (const role of [...this.streaks.keys()]) {

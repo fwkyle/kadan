@@ -55,7 +55,8 @@ test('카드 없는 solo: 1·2·3분 뒤 최대 3회, 완료 기록·새 우편�
   const f = fixture();
   assert.deepEqual([...f.tick(0)], [SESSION]);
   assert.deepEqual({...f.entries[0]}, {kind: 'rate-limit-retry', by: 'watch', key: `${SESSION}:start:1:solo`, role: SOLO, session: SESSION,
-    pid: 1, at: 0, action: 'scheduled', solo: true, attempt: 1, dueAt: 60_000, fingerprint: terminal429(screen(1), 0).fingerprint});
+    pid: 1, at: 0, action: 'scheduled', solo: true, attempt: 1, dueAt: 60_000,
+    fingerprint: terminal429(screen(1), 0).fingerprint, errorKey: terminal429(screen(1), 0).errorKey});
   f.tick(59_999); assert.equal(f.sent.length, 0);
   assert.deepEqual([...f.tick(60_000)], [SESSION]);
   assert.deepEqual(f.sent, [[SOLO, TEXT(1), 1, {solo: true}]]);

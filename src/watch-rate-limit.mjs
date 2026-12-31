@@ -50,6 +50,13 @@ const recovered429 = screen => {
   return index >= 0 && repliedAfter(lines, index);
 };
 
+// 오류 열쇠(`<429 오류 수>:<본문 해시>`)로 같은 오류인지 본다. 재예약을 막는 데만 쓴다(KDN-TODO-1171).
+// 본문이 같고 수가 늘지 않았으면 같은 오류다(위쪽 옛 오류가 화면 밖으로 밀려 줄어든 것 포함). 수가 늘었으면 새 429다.
+const sameError = (saved, now) => {
+  const [count, body] = String(saved ?? '').split(':'), [nowCount, nowBody] = now.split(':');
+  return body === nowBody && Number(nowCount) <= Number(count);
+};
+
 // Only a terminal CLI error followed by an empty prompt; tool/API output is not a resume signal.
 export function terminal429(screen, now) {
   if (typeof screen !== 'string') return null;
@@ -75,8 +82,14 @@ export function terminal429(screen, now) {
     if (!Number.isFinite(afterMs)) return hardLimit.test(error) ? {blocked: true} : {blocked: true, unreadRetry: true};
   }
   // Include preceding error occurrences to distinguish a new failure from retained scrollback.
-  const fingerprint = createHash('sha256').update(lines.slice(0,index + 1).filter(line => /^\s*[■✕×]/u.test(line)).join('\n') + error).digest('hex');
-  return {blocked: hardLimit.test(error), afterMs: Math.max(0, afterMs), fingerprint};
+  const heads = lines.slice(0,index + 1).filter(line => /^\s*[■✕×]/u.test(line));
+  const fingerprint = createHash('sha256').update(heads.join('\n') + error).digest('hex');
+  // 지문은 줄이 접히면 바뀐다. 열쇠는 위에서 읽은 오류 본문에서 공백만 빼므로 접혀도 같고, 본문 값이 바뀌면 달라진다.
+  const body = createHash('sha256').update(error.replace(/\s+/gu, '')).digest('hex').slice(0, 16);
+  // 429 오류 수도 줄이 아니라 공백을 뺀 글에서 센다: 위쪽 다른 429 줄이 접혔다 펴져도 수가 그대로다.
+  const count = (lines.slice(0,index).join('') + error).replace(/\s+/gu, '')
+    .match(/[■✕×][^■✕×]*?(?:exceededretrylimit|429TooManyRequests)/giu)?.length ?? 0;
+  return {blocked: hardLimit.test(error), afterMs: Math.max(0, afterMs), fingerprint, errorKey: `${count}:${body}`};
 }
 
 // 재개 기록의 카드는 실행 키다. taskId는 표시용이라 다른 저장소에 같은 짧은 ID가 생기면 표기가 바뀐다.
@@ -121,7 +134,7 @@ export class RateLimitRetry {
       const owned = current
         && (last.solo || tasks.some(t=>t.role===last.role&&sameExecution(last,t)));
       if(last.action==='scheduled' && !owned)
-        this.record({...last, action:'cancelled', at:now, reason:'no-active-owner'});
+        this.record({...last, action:'cancelled', at:now, scheduledAt:last.at, reason:'no-active-owner'});
     }
     const targets = [...Array.from(observations, ([session, seen]) => [session, seen, false]),
       ...Array.from(soloObservations, ([session, seen]) => [session, seen, true])];
@@ -155,16 +168,21 @@ export class RateLimitRetry {
         : entries.some(e => e.kind === 'send' && e.transport !== 'mailbox' && e.role === seen.role && Date.parse(e.t) > since));
       const newInput = pending && inputAfter(last.at);
       // 원래 오류 지문을 남긴다: 새 지시 뒤에도 같은 오류 화면이 남아 있으면 아래 '같은 오류' 검사가 다시 예약하지 않는다.
-      const cancelForInput = () => emit('cancelled', {reason:'input-changed', fingerprint:last.fingerprint});
+      // 줄이 접혀 지문만 바뀐 같은 오류도 막도록, 취소마다 예약 때의 오류 열쇠와 예약 시각을 함께 남긴다(KDN-TODO-1171).
+      // blockedKey: 새 지시로 이미 막은 앞 오류. 그 뒤의 새 429 예약이 취소되고 앞 오류만 다시 보여도 재개하지 않게 이어 적는다.
+      const scheduled = () => ({scheduledAt:last.at, ...(last.errorKey ? {errorKey:last.errorKey} : {}),
+        ...(last.blockedKey ? {blockedKey:last.blockedKey} : {})});
+      const cancelForInput = () => emit('cancelled',
+        {reason:'input-changed', fingerprint:last.fingerprint, ...scheduled()});
       // 새 지시가 아닌 취소(화면 변경·send-held·전송 직전 확인 오류)는 지문 칸을 비워 다시 예약할 수 있게 한다.
-      // 대신 이 두 값을 남겨, 그 예약 뒤에 새 지시가 들어왔으면 아래 예약 직전 검사가 같은 오류를 막는다.
-      const prior = () => ({priorFingerprint:last.fingerprint, scheduledAt:last.at});
+      // 대신 이 값들을 남겨, 그 예약 뒤에 새 지시가 들어왔으면 아래 예약 직전 검사가 같은 오류를 막는다.
+      const prior = () => ({priorFingerprint:last.fingerprint, ...scheduled()});
       if (!eligible || !error || error.blocked) {
         // 새 지시와 화면 변경(입력창 글자·작업 중 표시)이 겹치면 새 지시로 본다.
         // 회복된 화면(새 응답)이면 지문을 남긴다: 같은 429 화면이 다시 보여도 다시 예약하지 않는다(재개를 늘리지 않는다).
         if (newInput) cancelForInput();
         else if (pending) emit('cancelled', {reason:'inactive-or-screen-changed',
-          ...(eligible && recovered429(seen.screen) ? {fingerprint:last.fingerprint} : prior())});
+          ...(eligible && recovered429(seen.screen) ? {fingerprint:last.fingerprint, ...scheduled()} : prior())});
         continue;
       }
       const taskId = assigned[0]?.taskId, execution = solo ? undefined : executionOf(assigned[0]);
@@ -183,7 +201,7 @@ export class RateLimitRetry {
         // 이어서 3번이면 아래에서 재예약을 멈추고 알린다.
         if (ready === 'error') { emit('cancelled', {reason:'pre-send-check-failed', ...prior()}); continue; }
         if (!ready) {
-          emit('cancelled', {reason:'pre-send-changed', fingerprint:last.fingerprint}); continue;
+          emit('cancelled', {reason:'pre-send-changed', fingerprint:last.fingerprint, ...scheduled()}); continue;
         }
         emit('attempt', {...owner, attempt:used + 1, fingerprint:error.fingerprint});
         try {
@@ -205,10 +223,15 @@ export class RateLimitRetry {
       // 확인 오류가 이어지면 재개도 경보도 없이 예약·취소 줄만 쌓인다. 재개 상한과 같은 수에서 멈추고 작업자는 감독에게 알린다.
       if (failed >= RETRY_DELAYS.length) { notify('재개 직전 확인 3회 실패 — 자동 재개 중단'); continue; }
       if (last?.fingerprint === error.fingerprint) continue;
-      if (last?.action === 'cancelled' && last.priorFingerprint === error.fingerprint && inputAfter(last.scheduledAt)) continue;
+      const inputCame = last?.action === 'cancelled' && inputAfter(last.scheduledAt);
+      if (inputCame
+        && (last.priorFingerprint === error.fingerprint || sameError(last.errorKey, error.errorKey))) continue;
+      if (sameError(last?.blockedKey, error.errorKey)) continue;
+      const blockedKey = (inputCame && last.errorKey) || last?.blockedKey;
       // No new task may reset this session's retry count.
       const dueAt = now + Math.max(RETRY_DELAYS[used], error.afterMs);
-      emit('scheduled', {...owner, attempt:used + 1, dueAt, fingerprint:error.fingerprint});
+      emit('scheduled', {...owner, attempt:used + 1, dueAt, fingerprint:error.fingerprint, errorKey:error.errorKey,
+        ...(blockedKey ? {blockedKey} : {})});
       // 예약을 만든 바로 이 순간이 첫 한도다. 새로고침 실패는 재개 예약에 영향을 주지 않는다.
       try { this.onSchedule?.({role:seen.role, session, entries, now}); } catch { /* 재개 계약 불변 */ }
       suppressed.add(session);

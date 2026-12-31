@@ -174,8 +174,11 @@ const word = (value) => SAFE_WORD.test(value) ? value : shellQuote(value);
 
 // 인계(swap)로 이어받은 세션이 고정 프리셋을 잃지 않게, 선임의 고정 프리셋을 거슬러 찾는다. start 기록을 건드리지 않고 원장 항목만 본다.
 // 현재 세대 start 뒤의 완료·전환 인계(to가 이 역할)만 보고, 인계 시점 이전의 선임 세대 start로 올라간다(같은 이름 새 세대는 옛 인계를 잇지 않는다).
-// `kadan restart`로 다시 뜬 세대(restartOf)는 같은 세션의 연속이라 그 앞 세대로 올라가 이어 찾는다. 설정값으로 바꾼 재시작
-// (modelFromSettings)은 활성 프리셋 값으로 옮긴 것이라 잇지 않는다. 배열을 복사하지 않고 상한(upto)만 줄여 거꾸로 훑는다.
+// `kadan restart`로 다시 뜬 세대(restartOf), 잠들었다 다시 연 세대(reopenOf), 복원된 세대(restoredFrom·recoverySource,
+// tmux 서버가 통째로 사라져 자동 복원되면 serverRestoreOf)는 같은 세션의 연속이라 그 앞 세대로 올라가 이어 찾는다(KDN-TODO-1174).
+// 설정값으로 바꾼 세대(modelFromSettings)는 활성 프리셋 값으로 옮긴 것이라 잇지 않는다. 배열을 복사하지 않고 상한(upto)만 줄여 거꾸로 훑는다.
+const continuesSession = ({ restartOf, reopenOf, restoredFrom, recoverySource, serverRestoreOf }) =>
+  Boolean(restartOf || reopenOf || restoredFrom || recoverySource || serverRestoreOf);
 function pinnedPresetOf(entries, role, start) {
   const seen = new Set([role]);
   let current = role, currentStart = start, upto = entries.length;
@@ -192,7 +195,7 @@ function pinnedPresetOf(entries, role, start) {
       if (typeof current !== "string" || seen.has(current)) return null;
       seen.add(current);
       upto = at;
-    } else if (currentStart.restartOf && !currentStart.modelFromSettings) upto = after;
+    } else if (continuesSession(currentStart) && !currentStart.modelFromSettings) upto = after;
     else return null;
     currentStart = generationStart(entries, current, upto);
   }

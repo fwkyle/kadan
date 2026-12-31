@@ -4,7 +4,7 @@ import { HANDOVER_ID_ENV, successorDifficulty } from "../handover.mjs";
 import { reviewerLaunchAs } from "../reviewer-launch.mjs";
 import { pickReviewerLaunch, releaseExtraReviewerPicks } from "../extra-reviewer-picks.mjs";
 import { pickCompareLaunch } from "../runner-compare.mjs";
-import { findAllBlocked, lacksEffort, launchFor, launchForFallback, launchForHard, readSettings, HARD_ROLE, PROFILE_ROLES } from "../runner-settings.mjs";
+import { findAllBlocked, lacksEffort, launchFor, launchForFallback, launchForHard, readSettings, runnerChoices, HARD_ROLE, PROFILE_ROLES } from "../runner-settings.mjs";
 import { settingsCells, slotHome } from "../runner-slots.mjs";
 import { AS_KIND, AS_PROFILES_MESSAGE, asCarryCells, asRestoreRefusalLine, assertAsRelaunchAllowed, isAsStart, launchAs, parseAsSpec, resumeAs, settingsFallbackHint } from "../start-as.mjs";
 import { WorkStore } from "../work-store.mjs";
@@ -127,6 +127,20 @@ function blockedLaunchMessage(settings, launch, hard) {
   const as = role === "reviewer" ? "--for <작업자> --as" : role === HARD_ROLE ? "--difficulty hard 없이 --as" : "--as";
   return `정책으로 막은 모델: ${model} — ${hits[0].reason} (${role} ${fallbackIndex ? `폴백 ${fallbackIndex}번` : "설정값"}). `
     + `${change}, ${unblock}로 차단을 풀거나, ${as} 실행기:모델[:강도]로 다른 모델을 지정하라`;
+}
+
+// 대체 후보(--fallback N)의 모델이 저장한 뒤 실행기의 모델 목록에서 빠졌을 때의 거절 한 줄(아니면 null, KDN-TODO-1173).
+// 목록을 읽지 못하면(파일 없음·손상) 거절하지 않는다: 한도로 막혔을 때 쓰는 비상 길이라 확인하지 못한 것만으로 막지 않는다.
+function unlistedFallbackMessage(settings, { role, runner, model, effort, fallbackIndex, preset }) {
+  let choices;
+  try { choices = runnerChoices(settings, runner); } catch { return null; }
+  if (choices.has(model)) return null;
+  const { at } = presetFix(settings, preset), save = "--revision N --reason <이유>";
+  const change = `kadan runners fallback ${role}${at} --set '<실행기:모델[:강도],…>' ${save}로 목록을 `;
+  // 모델 목록 파일을 쓰는 실행기(codex)는 직접 등록하지 않는다.
+  const fix = settings.runners[runner].catalog ? `${change}바꿔라`
+    : `${change}바꾸거나, kadan runners model ${runner} ${model}${effort ? " --efforts <강도,…>" : ""} ${save}로 모델을 등록해라`;
+  return `모델 목록에 없는 모델: ${model} — 지금 ${runner}에서 고를 수 없다 (${role} 폴백 ${fallbackIndex}번). 다른 번호를 고르거나, ${fix}`;
 }
 
 // 시작 기록을 남기지 못한 세션을 닫고 결과 글을 돌려준다. 이름만 보고 끄지 않는다: 창을 여는 사이 방금 만든 프로세스가 사라지고
@@ -361,7 +375,10 @@ export function cmdStart(argv, flags, { createOnly = false, unusedOnly = false }
   }
   const useSettings = !fallback && launch && !(typeof flags.cmd === "string" && flags.cmd.trim());
   const refusedMessage = fallback || useSettings
-    ? blockedLaunchMessage(launchSettings, fallback ?? launch, hard) ?? emptyEffortMessage(launchSettings, fallback ?? launch) : null;
+    ? blockedLaunchMessage(launchSettings, fallback ?? launch, hard)
+      ?? emptyEffortMessage(launchSettings, fallback ?? launch)
+      ?? (fallback ? unlistedFallbackMessage(launchSettings, fallback) : null)
+    : null;
   if (refusedMessage) die(refusedMessage, 2);
   if (useSettings) flags.cmd = launch.cmd;
   if (asLaunch) flags.cmd = asLaunch.cmd;
