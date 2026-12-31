@@ -6,7 +6,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {randomUUID} from 'node:crypto';
 import {shellArg} from './adopt-permissions.mjs';
 import {LOCK_WAIT_MS, acquireOwnedDirLock, ownedLockState} from './dir-lock.mjs';
 import {processStartToken} from './heavy-limit.mjs';
