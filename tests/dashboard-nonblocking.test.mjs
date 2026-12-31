@@ -17,7 +17,8 @@ import {watchProcessName} from '../src/watch-system.mjs';
 
 const isolatedSocket = process.env.KADAN_SOCKET && process.env.KADAN_SOCKET !== 'kadan';
 const needsSocket = {skip: isolatedSocket ? false : '격리 KADAN_SOCKET 없음(node tests/run.mjs로 실행)'};
-const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+const realTimeout = setTimeout; // 가짜 시계를 켠 시험에서도 실제로 기다린다
+const pause = ms => new Promise(resolve => realTimeout(resolve, ms));
 const tmp = name => fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), `kadan-dash-nb-${name}-`)));
 const STATUS = '/api/dashboard/status', KANBAN = '/api/dashboard/kanban', CARDS = '/api/cards';
 const DETAIL = '/api/dashboard/detail?card=demo%2Fcard-1', OTHER = '/api/dashboard/session';
@@ -190,11 +191,15 @@ test('1121 재사용한 자료의 본문이 바뀌어 다시 수집할 때도 OS
 
 test('1121 요청 뒤의 미리 수집도 늦은 tmux를 기다리는 동안 다른 요청을 막지 않는다', needsSocket, async t => {
   const bins = stage(t), {home} = bins, {readWallOs} = createDashboardReaders(home);
+  // 미리 수집의 예약만 가짜 시계에 둔다. 실제 시계면 첫 요청의 답과 아래 reset 사이가 warmAfterMs를 넘을 때
+  // 미리 수집이 reset 전에 지나가 세지 못했다(2026-12-31 main CI). tmux와 서버는 실제로 돈다.
+  t.mock.timers.enable({apis: ['setTimeout']});
   const loader = createWallSnapshotLoader(null, {summaryBodies: true, readOs: readWallOs});
   const port = await opened(t, createWallServer(loader, {home, cacheSec: 10, warmAfterMs: 300, gui: true})
     .listen(0, '127.0.0.1'));
   await request(port, STATUS);
   bins.set({tmux: 'slow'});bins.reset();
+  t.mock.timers.tick(300);
   // 시계 대신 순서로 본다: 가벼운 요청의 답이 왔을 때 미리 수집의 tmux가 아직 돌고 있어야 한다. 막히면 tmux가 끝난 뒤에야 온다.
   for (let i = 0; i < 200 && !bins.count('tmux'); i++) await pause(20);
   assert.equal(bins.count('tmux'), 1, '미리 수집이 시작됐다');
