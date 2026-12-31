@@ -70,9 +70,24 @@ export function prime(path: string, options: UseOptions = {}) {
 export function dropStored(path: string) {
   resources.get(api + path)?.dropStored();
 }
-export function invalidateResources() {
-  for (const resource of resources.values()) resource.invalidate();
+// only: 다시 읽을 주소(물음표 앞). 주지 않으면 전부다.
+export function invalidateResources(only?: readonly string[]) {
+  for (const [url, resource] of resources)
+    if (!only || only.includes(url.split("?")[0])) resource.invalidate();
 }
+// 실행 모델 저장이 바꾸는 조회(KDN-TODO-141). 설정값·버전은 runners와 비교 모드가, 저장 기록 한 줄은 기록 목록이 보인다.
+// 여기 없는 저장은 무엇이 바뀌는지 모르는 것이라 전부 다시 읽는다. 다른 화면이 실행 모델 설정을 읽게 되면 여기에 더한다.
+const SETTINGS_READS = [api + "runners", "/runners/compare", api + "ledger"];
+const CHANGED_BY = new Map<string, readonly string[]>([
+  ...["compare", "set", "preset-save", "machine-save", "preset", "fallback", "favorite", "preset-add", "preset-rename",
+    "preset-remove", "preset-import", "runner", "model-add", "model-remove"]
+    .map((name) => ["/runners/" + name, SETTINGS_READS] as const),
+  // 쉬는 역할 기준 시간은 현황의 정리 후보와 같은 요약(idleRolesSummary)에 실린다.
+  ["/runners/idle-hours", [...SETTINGS_READS, api + "status"]],
+  // 읽기만 하는 POST라 바뀌는 것이 없다.
+  ["/runners/models-list", []],
+  ["/runners/preset-export", []],
+]);
 export type SaveResult = {
   location: string;
   result: {
@@ -122,7 +137,7 @@ export async function save(
       );
     }
     const result = (await response.json()) as SaveResult;
-    invalidateResources();
+    invalidateResources(CHANGED_BY.get(action));
     return result;
   } catch (error) {
     if (controller.signal.aborted)
