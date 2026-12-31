@@ -5,7 +5,7 @@ import {isUserActor, isSupervisorActor} from '../actors.mjs';
 import {superProfiles} from '../super-role.mjs';
 import {WorkStore} from '../work-store.mjs';
 import {
-  autopilotState, autopilotTargets, resolveEnd, buildAutopilotMessage, sendAutopilotMail, finishAutopilot, readDecisionEvents, clock, endOf, NO_END_TEXT, AUTO_CHECKLIST, parseDecideAfter, storedDecideAfterMs, decideAfterText,
+  autopilotState, autopilotTargets, currentTargets, resolveEnd, buildAutopilotMessage, sendAutopilotMail, finishAutopilot, readDecisionEvents, clock, endOf, NO_END_TEXT, AUTO_CHECKLIST, parseDecideAfter, storedDecideAfterMs, decideAfterText,
 } from '../autopilot.mjs';
 import {buildAutopilotNote, noteLine} from '../autopilot-note.mjs';
 import {summarizeAutopilot} from '../autopilot-summary.mjs';
@@ -40,14 +40,19 @@ function describeOn(state, now, missing, lateDelivered = []) {
   };
 }
 
-// 열린 업무를 가진 슈퍼감독 중 문구를 받지 못한 이름. 관계표나 업무를 못 읽으면 모른다(null).
+// 열린 업무를 가진 슈퍼감독 중 문구를 받지 못한 이름({missing, unclear}). 관계표나 업무를 못 읽으면 모른다(null).
+// 인계를 끝낸 이름은 지금 담당으로 본다. unclear는 지금 담당을 하나로 정하지 못한 이름과 이유다(보내지 않는다).
+// 넘기기 전에 받은 기록이 있어도 unclear면 missing에 남긴다: 지금 담당이 받았는지 모른다.
 function missingSupers(home, entries, on, deps = {}) {
   try {
-    const {to} = autopilotTargets({works: deps.readWorks ? deps.readWorks() : new WorkStore(home).list(), entries, by: on.by});
+    const {to, unclear} = autopilotTargets({works: deps.readWorks ? deps.readWorks() : new WorkStore(home).list(), entries, by: on.by});
     const received = receivedRoles(entries, on);
-    return to.filter(role => !received.has(role));
+    return {missing: to.filter(role => unclear.has(role) || !received.has(role)), unclear};
   } catch { return null; }
 }
+
+// 지금 담당을 하나로 정하지 못해 보내지 않은 결과. 확실히 안 간 것(not-sent)이라 deliver로 다시 시도할 수 있다.
+const unclearResult = (role, error) => ({role, ok: false, delivery: 'not-sent', error});
 
 // 가장 최근 켜짐의 원문. 원장의 마지막 `on` 사건과 그 뒤 끝 사건에서 읽는다(새 저장소 없음). 켠 적이 없으면 null.
 function lastRun(entries, state) {
@@ -212,13 +217,15 @@ function deliverCommand(args, {home, by, now, entries, state, deps}) {
   if (!isUserActor(by) && !isSupervisorActor(by, superTable(entries)))
     throw new Error('켜짐 안내 전달은 사람 또는 슈퍼감독만 합니다');
   if (!state.on) throw Object.assign(new Error('Autopilot이 켜져 있을 때만 전달할 수 있습니다'), {exitCode: 2});
-  const on = state.start, missing = missingSupers(home, entries, on, deps);
-  if (missing === null) throw new Error('관계표나 업무를 읽지 못해 받지 못한 슈퍼감독을 정할 수 없습니다: 보내지 않았습니다');
+  const on = state.start, found = missingSupers(home, entries, on, deps);
+  if (found === null) throw new Error('관계표나 업무를 읽지 못해 받지 못한 슈퍼감독을 정할 수 없습니다: 보내지 않았습니다');
   const [only] = args;
   if (only !== undefined && !isSupervisorActor(only, superTable(entries)))
     throw new Error(`슈퍼감독 이름이 아닙니다: ${only}. ${usage}`);
-  // 이름을 주면 업무가 없어도 그 슈퍼감독에게 보낸다(이미 받았으면 건너뜀). 안 주면 missing 전체.
-  const targets = only !== undefined ? (receivedRoles(entries, on).has(only) ? [] : [only]) : missing;
+  // 이름을 주면 업무가 없어도 그 슈퍼감독(인계를 끝냈으면 지금 담당)에게 보낸다(이미 받았으면 건너뜀). 안 주면 missing 전체.
+  const named = only !== undefined ? currentTargets([[only, Infinity]], entries) : null;
+  const targets = named ? [...named.to, ...named.unclear.keys()] : found.missing;
+  const {unclear} = named ?? found;
   const send = deps.sendMail ?? sendAutopilotMail(home, by);
   const record = deps.record ?? (entry => appendLedger(entry, home));
   // 보내기 직전에 원장을 한 번 다시 읽어 이미 받았으면 건너뛰고, 아니면 보낸 뒤 실제 결과를 기록한다(예약·잠금 없음).
@@ -226,13 +233,13 @@ function deliverCommand(args, {home, by, now, entries, state, deps}) {
   const readNow = deps.readEntries ?? (() => readLedger(home));
   const results = [], skipped = [];
   for (const role of targets) {
-    if (receivedRoles(readNow(), on).has(role)) { skipped.push(role); continue; }
+    if (!unclear.has(role) && receivedRoles(readNow(), on).has(role)) { skipped.push(role); continue; }
     let result;
-    try { result = {role, ...send(role, lateMessage(on, role))}; } catch (error) { result = {role, ok: false, delivery: error.delivery ?? 'unknown', error: String(error.message).slice(0, 200)}; }
+    if (unclear.has(role)) result = unclearResult(role, unclear.get(role));
+    else try { result = {role, ...send(role, lateMessage(on, role))}; } catch (error) { result = {role, ok: false, delivery: error.delivery ?? 'unknown', error: String(error.message).slice(0, 200)}; }
     finishDelivery({on, role, via: 'deliver', by, result, now, record});
     results.push(result);
   }
-  if (only !== undefined && !targets.length) skipped.push(only);
   return {on: true, delivered: results, skipped};
 }
 
@@ -262,7 +269,10 @@ export function autopilotCommand(args, flags, {home, by, deps = {}}) {
   const state = autopilotState(entries, now);
 
   if (sub === 'status') {
-    if (state.on) return describeOn(state, now, missingSupers(home, entries, state.start, deps), lateRoles(entries, state.start));
+    if (state.on) {
+      const found = missingSupers(home, entries, state.start, deps);
+      return describeOn(state, now, found?.missing ?? null, lateRoles(entries, state.start));
+    }
     return {on: false, ...(state.pending ? {pendingEnd: state.pending.phase, note: '끝났지만 아직 요약 전입니다(감시기 다음 주기나 다음 autopilot 명령이 마무리합니다)'} : {}),
       last: lastRun(entries, state)};
   }
@@ -332,7 +342,7 @@ export function autopilotCommand(args, flags, {home, by, deps = {}}) {
 
   const until = resolveEnd({until: flags.until, for: flags.for}, now);
   const works = deps.readWorks ? deps.readWorks() : new WorkStore(home).list();
-  const {to, unreachable} = autopilotTargets({works, entries, by});
+  const {to, unreachable, unclear} = autopilotTargets({works, entries, by});
   let wingman = explicit, wingmanSource = 'flag', wingmanNote;
   if (!wingman && wingmanFlag === undefined && auto) {
     const saved = readDefaultWingman(home);
@@ -340,12 +350,15 @@ export function autopilotCommand(args, flags, {home, by, deps = {}}) {
     if (saved.corrupt) wingmanNote = `기본 Wingman 파일을 읽지 못함(${saved.corrupt}) — Wingman 없음`;
   }
   if (wingman) {
-    const why = !isSupervisorActor(wingman, superTable(entries)) ? '슈퍼감독 이름이 아님' : !to.includes(wingman) ? '이번 문구를 받는 슈퍼감독이 아님(열린 업무 없음)' : null;
+    const [heir = wingman] = currentTargets([[wingman, Infinity]], entries).to;
+    const why = !isSupervisorActor(wingman, superTable(entries)) ? '슈퍼감독 이름이 아님'
+      : heir !== wingman ? `인계를 끝낸 옛 이름, 지금 담당은 ${heir}` : !to.includes(wingman) ? '이번 문구를 받는 슈퍼감독이 아님(열린 업무 없음)' : null;
     if (why && explicit) throw new Error(`Wingman ${wingman}을(를) 쓸 수 없습니다(${why}): 켜지 않았습니다`);
     if (why) { wingmanNote = `기본 Wingman ${wingman} 못 씀(${why}) — Wingman 없음`; wingman = null; }
   }
   const send = deps.sendMail ?? sendAutopilotMail(home, by);
   const attempt = (role, isWingman) => {
+    if (unclear.has(role)) return unclearResult(role, unclear.get(role));
     const message = buildAutopilotMessage({text, quote, viaChat, by, untilMs: until ? Date.parse(until) : null, level, allow, isWingman, decideAfterMs});
     // 던진 오류도 결과로 바꾼다. 전달 상태를 모르는 실패는 unknown(갔을 수 있음)이다.
     try { return {role, ...send(role, message)}; } catch (error) { return {role, ok: false, delivery: error.delivery ?? 'unknown', error: String(error.message).slice(0, 200)}; }

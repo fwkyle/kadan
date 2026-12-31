@@ -132,6 +132,10 @@ test('8. Autopilot 단계 지침 (6)은 늘 autopilot picks 일감 고르기 줄
   assert.match(auto, /`\[밤 허용\]` 후보\(가\)와 미배정 ready 카드\(라\)에서만/);
   assert.match(auto, /건너뜀\(나\)·후보\(다\) 항목은 시작하지 않습니다/);
   assert.match(AUTO_CHECKLIST.join('\n'), /\(가\) 후보가 되고, 미배정 ready 카드는 \(라\)/);
+  // 태그 자리는 새 형식의 `- 태그:` 줄이 먼저고, 옛 체크박스형도 읽힌다고 함께 적는다(TODO-719).
+  assert.match(AUTO_CHECKLIST.join('\n'), /`- 태그: \[밤 허용\]` 줄/);
+  assert.match(AUTO_CHECKLIST.join('\n'), /옛 체크박스형/);
+  assert.doesNotMatch(AUTO_CHECKLIST.join('\n'), /제목 뒤에/);
   // 없앤 onlyRunning을 넘겨도 (6)은 일감 고르기 줄이다.
   assert.equal(buildAutopilotMessage({...args, onlyRunning: true}), auto);
   assert.doesNotMatch(auto, /새 일감을 시작하지 않습니다|진행 중인 업무만/);

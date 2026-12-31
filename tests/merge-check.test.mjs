@@ -413,12 +413,12 @@ test('PR-A 2라운드: 공백 문자열 역할 카드는 서로 합치지 않고
   assert.equal(wsVsNull.result, '같은 커밋 검수 changes');
   assert.equal(wsVsNull.review.key, 'repo/ws-1');
 
-  // judgeReviews 단독 호출에서 같은 커밋의 ok·exception 항목은 same에서 제외된다
-  const filtered = judgeReviews([
-    {key: 'repo/ok-1', role: 'rv-co', outcome: 'ok', sha: A},
-    {key: 'repo/exc-1', role: 'rv-a', outcome: 'exception', sha: A},
-    {key: 'repo/pass-1', role: 'rv-a', outcome: 'pass', sha: A},
-  ], A);
+  // judgeReviews 단독 호출에서 ok 항목은 판정에 담지 않고, 같은 검수자의 exception은 그 앞의 pass를 무효로 한다(TODO-067)
+  const ok = {key: 'repo/ok-1', role: 'rv-co', outcome: 'ok', sha: A};
+  const exception = {key: 'repo/exc-1', role: 'rv-a', outcome: 'exception', sha: A};
+  const pass = {key: 'repo/pass-1', role: 'rv-a', outcome: 'pass', sha: A};
+  assert.equal(judgeReviews([ok, exception, pass], A).result, '검수 pass 없음');
+  const filtered = judgeReviews([ok, pass, exception], A);
   assert.equal(filtered.result, '같음');
   assert.equal(filtered.review.key, 'repo/pass-1');
   assert.equal(filtered.reviewSha, A);
