@@ -106,7 +106,7 @@ const ATTACH_ONLY = {broken: [true], rawTaskId: ['attached-raw'], board: ['attac
 // 변형 갈래: 지우기 / 틀린 값(다른 형·빈 값·null) / 다른 줄 값(kind 칸) / 다른 줄 값(그 밖의 칸) / 붙이기.
 export function fieldVariants(rows) {
   const out = [];
-  // 모델 분류(modelOf)는 변형마다 저장 함수를 실제로 부르므로, 고른 갈래를 대조할 때(compareAll) 한다. 여기서는 바꾼 자리와 값만 남긴다.
+  // 모델 분류(modelOf)는 저장 함수를 실제로 부르므로, 대조(compareAll)가 어긋남을 찾았을 때만 한다. 여기서는 바꾼 자리와 값만 남긴다.
   const push = (family, name, at, value) => out.push({family, name, rows: withValue(rows, at, value), source: rows, at, value});
   rows.forEach((row, at) => {
     for (const key of Object.keys(row.value)) {
@@ -153,8 +153,8 @@ export function runFieldFamily(t, families, {part = 0, of = 1} = {}) {
   // 판정은 모델 표지와 무관하다: 모든 변형에서 전체 읽기가 거절하면 좁은 읽기도 같은 문구로 거절해야 한다(예외는 인계 읽기의 둘뿐).
   const {escapes, differs, counts} = compareAll(all);
   t.diagnostic(`${families.join('·')}${of > 1 ? ` ${part + 1}/${of}` : ''}: 변형 ${all.length}개 × 읽기 3종 = 비교 ${counts.compared}번`
-    + `(표지: 모델 안 ${counts.variants.in}, 모델 밖 ${counts.variants.out}, 과거 원문 ${counts.variants.legacy}).`
-    + ` 전체 읽기 거절 ${counts.rejected}건(표지별 안 ${counts.rejectedBy.in}·밖 ${counts.rejectedBy.out}·과거 원문 ${counts.rejectedBy.legacy}), 수용 ${counts.accepted}건,`
+    + `(표지: 모델 안 ${counts.variants.in}, 모델 밖 ${counts.variants.out}, 과거 원문 ${counts.variants.legacy}, 계산 안 함 ${counts.variants.unlabeled}).`
+    + ` 전체 읽기 거절 ${counts.rejected}건(표지별 안 ${counts.rejectedBy.in}·밖 ${counts.rejectedBy.out}·과거 원문 ${counts.rejectedBy.legacy}·계산 안 함 ${counts.rejectedBy.unlabeled}), 수용 ${counts.accepted}건,`
     + ` 허용 예외: 인계 읽기 ${counts.skipped}건·계산 중 죽음 ${counts.crashSkipped}건. 차이 ${escapes.length + differs.length}건`);
   assert.ok(all.length > 0 && counts.rejected > 0, `변형 ${all.length}개, 전체 읽기 거절 ${counts.rejected}건`);
   assert.equal(counts.compared, all.length * READERS.length);
