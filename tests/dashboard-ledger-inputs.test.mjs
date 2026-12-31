@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {spawnSync} from 'node:child_process';
 import {DatabaseSync} from 'node:sqlite';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {createDatabase, writeStorageMarker, appendStream, databaseIdentity, storagePath, storageVersion}
@@ -13,7 +14,8 @@ import {createDatabase, writeStorageMarker, appendStream, databaseIdentity, stor
 import {incrementalCounts, incrementalInfo, readLedgerIncremental, resetIncremental}
   from '../src/ledger-incremental.mjs';
 import {ledgerViewPath} from '../src/ledger-view-store.mjs';
-import {DASH_STATE_VERSION, prewarmDashState, withDashState} from '../src/dashboard-state-store.mjs';
+import {DASH_STATE_VERSION, prewarmDashState, withDashState, yieldToWriter} from '../src/dashboard-state-store.mjs';
+import {createWallLedger} from '../src/dashboard-wall-ledger.mjs';
 import {prewarmSlimInputs, readTreeInputs, resetSlimInputs, slimInputsInfo, slimTree, transientTreeInputs}
   from '../src/dashboard-ledger-inputs.mjs';
 import {ledgerStreams} from '../src/ledger-domains.mjs';
@@ -681,6 +683,39 @@ test('[R2 775ee668-2] 예열은 stop이 참이면 다음 청크 전에 멈춘다
   const slim = await prewarmSlimInputs(home, {chunk: 1, pause: async () => { open = false; }, stop: () => !open});
   assert.deepEqual([slim.stopped, slim.chunks], [true, 1]);
   sameTree(home);
+});
+
+test('요청이 하나도 없는 서버에서도 예열이 청크 사이에서 멈추지 않는다', () => {
+  const home = makeHome();
+  for (let i = 0; i < 6; i++) appendLedger(probeTask(`s${i}`), home);
+  const src = name => JSON.stringify(new URL(`../src/${name}`, import.meta.url).href);
+  // 시험 프로세스는 다른 일이 이벤트 루프를 깨우므로, 서버 하나만 떠 있는 프로세스에서 본다.
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import http from 'node:http';
+    import {prewarmSlimInputs} from ${src('dashboard-ledger-inputs.mjs')};
+    import {prewarmDashState} from ${src('dashboard-state-store.mjs')};
+    import {createWallLedger} from ${src('dashboard-wall-ledger.mjs')};
+    http.createServer().listen(0, '127.0.0.1', async () => {
+      const home = ${JSON.stringify(home)}, dash = await prewarmDashState(home, {holdRows: 2});
+      const slim = await prewarmSlimInputs(home, {chunk: 1}), wall = await createWallLedger(home).prewarm();
+      console.log([dash, slim, wall].every(step => step.chunks > 2));
+      process.exit(0);
+    });`], {encoding: 'utf8', timeout: 20_000});
+  assert.equal(child.stdout.trim(), 'true', `${child.signal} ${child.stderr}`);
+});
+
+test('예열은 단계마다 첫 청크 뒤와 8청크마다, 쓰기 잠금을 기다리는 다른 프로세스가 끼어들 틈을 준다', async () => {
+  const home = makeHome(), slim = [], wall = [];
+  for (let i = 0; i < 4; i++) appendLedger(probeTask(`s${i}`), home);
+  withDashState(home, () => true);
+  await prewarmSlimInputs(home, {chunk: 1, pause: async n => { slim.push(n); }});
+  await createWallLedger(home).prewarm({pause: async n => { wall.push(n); }});
+  assert.deepEqual([slim, wall], [[1, 2, 3], [1, 2]], '몇째 청크인지 넘겨야 틈을 주는 때를 안다');
+  for (const n of [1, 8, 16]) {
+    const from = performance.now();
+    await yieldToWriter(n);
+    assert.ok(performance.now() - from >= 100, `${n}청크 뒤에는 SQLite 재시도 간격(최대 100ms)보다 길게 비운다`);
+  }
 });
 
 // ── 3라운드: 2라운드 직전 수정 회귀(exec-03c024ac O·P·T·U·V)를 상시 회귀 시험으로 ──

@@ -19,7 +19,7 @@
 //
 // 데이터가 10배면? 프로세스에 남는 것은 슬림 행(작업·수명 사건 수), send 연결 칸(send 수 × 약 200바이트), 며칠 치 감시
 // 주기의 작은 칸, 1시간 활동, 운영 흐름에 쓰는 작업 사건 원문 한 벌이다. 평소 갱신은 새 꼬리를 읽는다.
-import {ROW, withDashState, sourceMark, yieldTurn, addressRows} from './dashboard-state-store.mjs';
+import {ROW, withDashState, sourceMark, yieldToWriter, addressRows} from './dashboard-state-store.mjs';
 import {slimTreeInputs, SLIM_CHUNK, warnFallback} from './dashboard-ledger-inputs.mjs';
 import {withLedgerView} from './ledger-view.mjs';
 import {mailboxView, mailWaitingLetters} from './mail-view.mjs';
@@ -262,11 +262,11 @@ export function createWallLedger(home, {now = () => Date.now(), log = console.er
     },
     // 서버 시작 예열: 처음 적재(슬림 행·send 연결 칸·며칠 치 감시 사건·하루 치 활동)를 청크마다 잠금을 따로 쥐고 양보하며 읽는다.
     // 데이터가 10배면? 청크 수만 늘고 청크당 잠금 시간은 같다. 쓸 수 없는 상태표면 바로 끝낸다(첫 요청이 폴백한다).
-    async prewarm({pause = yieldTurn, stop = () => false} = {}) {
+    async prewarm({pause = yieldToWriter, stop = () => false} = {}) {
       for (let chunks = 1; ; chunks++) {
         if (stop()) return {chunks: chunks - 1, stopped: true};
         if (!withDashState(home, (view, context) => collect(view, context))?.more) return {chunks};
-        await pause();
+        await pause(chunks);
       }
     },
     // 표식이 거듭 어긋날 때: 캐시 잠금 안에서 사실을 끝까지 모으고 그 안에서 read(prepared)를 부른다(잠금 순서 캐시 → 원본,

@@ -525,12 +525,15 @@ export function withDashState(home, read, {holdRows = HOLD_ROWS, busyMs} = {}) {
 // 서버 시작 예열: 상태표를 holdRows씩 적용하고 청크마다 이벤트 루프에 양보한다(동시 요청·404가 전체 생성 시간 동안
 // 막히지 않게). 판독기 경로의 withDashState는 같은 저장 위치에서 남은 청크만 이어 만든다(중복 작업 없음).
 // 데이터가 10배면? 청크 수만 10배(청크당 잠금 시간은 같다). 실패는 던진다(부르는 쪽이 한 줄 기록, 첫 요청이 다시 만든다).
-// 양보는 unref: 서버가 닫히면 예열 대기만으로 프로세스를 붙잡지 않는다. stop()이 참이면 다음 청크 전에 멈춘다.
-export const yieldTurn = () => new Promise(resolve => setImmediate(resolve).unref?.());
-// 감시기는 SQLite가 잠금 재시도를 위해 자는 동안 짧은 커밋 사이를 놓칠 수 있다.
+// 서버가 닫히면 stop()이 참이 되어 다음 청크 전에 멈춘다.
+//
+// 예열 청크 사이의 양보. 감시기는 SQLite가 잠금 재시도를 위해 자는 동안 짧은 커밋 사이를 놓칠 수 있다.
 // 첫 청크 뒤와 이후 8청크마다 120ms를 비워, 쓰기를 기다리는 연결이 그 사이 잠금을 잡을 수 있게 한다.
-const yieldToWriter = chunks => chunks === 1 || chunks % 8 === 0
-  ? new Promise(resolve => setTimeout(resolve, 120).unref()) : yieldTurn();
+// setImmediate에는 unref를 쓰지 않는다: 잠든 서버를 깨우지 못해, 요청이 없으면 다른 일이 생길 때까지 예열이 서 있다
+// (운영 자료 사본: 청크 17개에 16.3초, 고친 뒤 1.4초). unref한 setTimeout은 제때 깨운다.
+export const yieldToWriter = chunks => new Promise(resolve => {
+  if (chunks === 1 || chunks % 8 === 0) setTimeout(resolve, 120).unref(); else setImmediate(resolve);
+});
 export async function prewarmDashState(home, {holdRows = HOLD_ROWS, pause = yieldToWriter, stop = () => false} = {}) {
   let chunks = 0;
   for (;;) {

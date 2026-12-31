@@ -20,7 +20,7 @@
 // 늘지만 원장 전체(감시 주기·감시 요청·우편 본문)는 들지 않는다. 평소 갱신은 새 꼬리 행 + 바뀐 세션 키 수에 비례하고,
 // 배열 복사(슬림 배열 길이)가 한 번 든다. 처음 적재는 슬림 행 수만큼 원문 기본키 조회다.
 import path from 'node:path';
-import {ROW, withDashState, yieldTurn} from './dashboard-state-store.mjs';
+import {ROW, withDashState, yieldToWriter} from './dashboard-state-store.mjs';
 import {createUniqueDone} from './ledger-domains.mjs';
 import {buildTree} from './cli-tree.mjs';
 import {createTreeInputCache} from './dashboard-tree-inputs.mjs';
@@ -112,11 +112,11 @@ function advance(id, state, view, limit) {
 export const SLIM_CHUNK = 3000;
 const slimChunk = (home, chunk) => withDashState(home, view => view.corrupt || view.activityOdd ||
   slimTreeInputs(home, view, {limit: chunk}) !== null);
-export async function prewarmSlimInputs(home, {chunk = SLIM_CHUNK, pause = yieldTurn, stop = () => false} = {}) {
+export async function prewarmSlimInputs(home, {chunk = SLIM_CHUNK, pause = yieldToWriter, stop = () => false} = {}) {
   for (let chunks = 1; ; chunks++) {
     if (stop()) return {chunks: chunks - 1, stopped: true};
     if (slimChunk(home, chunk) !== false) return {chunks};
-    await pause();
+    await pause(chunks);
   }
 }
 

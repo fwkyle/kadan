@@ -563,7 +563,7 @@ export function cmdWall(_argv, flags) {
     // 상태표(판 4)를 청크마다 양보하며 먼저 만든다. 첫 생성 중에도 다른 요청을 처리한다.
     // 실패하면 한 줄 남기고 첫 요청이 만든다. 데이터가 10배면? 청크 수만 늘고 청크마다 양보한다.
     const timer = setTimeout(async () => {
-      // 서버가 닫히면 기다림과 청크 사이에서 멈춘다(양보는 unref라 닫힌 서버를 위해 프로세스·쓰기 잠금을 붙잡지 않음).
+      // 서버가 닫히면 기다림과 청크 사이에서 멈춘다(닫힌 서버를 위해 프로세스·쓰기 잠금을 붙잡지 않음).
       const stop = () => !server.listening;
       const state = await waitPrewarmReady(home, {stop, onBusy: () =>
         console.log('관제 화면 예열 미룸: 다른 프로세스가 조회 캐시를 쓰는 중(풀리면 시작한다)')});
