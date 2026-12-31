@@ -251,3 +251,19 @@ test('감시기 프로세스·관계 파일이 바뀌면 원장이 그대로여�
  assert.deepEqual(watchOverview({...base,entries}),running);
  assert.equal(await builds(),start); // 위 호출 모두 같은 원장: 색인은 그대로, 결과만 매번 다시 계산
 });
+
+test('감시 개요는 슈퍼 15분 넘김을 세션 부재로 적지 않고, 진짜 부재는 그대로 적는다',()=>{
+ const row=route=>({kind:'alert',alertKind:'선택창',role:'worker',recipient:route.recipient,delivered:true,route,
+  t:new Date(now-1000).toISOString()});
+ const shown=route=>{
+  const m=watchOverview({...base,entries:[...base.entries,row(route)]});
+  return renderWatchOverview({...center,monitoring:m},center.boards[0]).match(/<h3>최근 관련 감시 기록<\/h3>(.*?)<\/ul>/su)[1];
+ };
+ const handoff=shown({recipient:'@user',basis:'super-handoff',skipped:['super(15분 넘김)'],post:'p'});
+ assert.match(handoff,/슈퍼가 15분 안에 못 풀어 사용자로 넘김 · 먼저 받은 슈퍼: super\(15분 넘김\)/);
+ assert.doesNotMatch(handoff,/생존 세션 없어/);
+ assert.doesNotMatch(shown({recipient:'@user',basis:'super-handoff',skipped:[]}),/먼저 받은 슈퍼|생존 세션 없어/);
+ assert.match(shown({recipient:'@user',basis:'super-gone',skipped:['super(슈퍼 부재 넘김)']}),
+  /슈퍼 세션이 없어 사용자로 넘김 · 생존 세션 없어 건너뜀: super\(슈퍼 부재 넘김\)/);
+ assert.match(shown({recipient:'super',basis:'hierarchy',skipped:['supervisor']}),/명시한 직속 관계 · 생존 세션 없어 건너뜀: supervisor/);
+});

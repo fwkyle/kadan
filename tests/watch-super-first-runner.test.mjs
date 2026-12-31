@@ -472,17 +472,44 @@ test('Q5 Q1 + 실패 주기에 사본 저장소도 막혀 있어도 회복 주�
   assert.equal(r.sent.filter(m => m.role === SUP && hierMessage(m.message)).length, 0);
 });
 
-test('Q1b 대체 알림이 계속 실패하는 동안 매 주기 다시 시도하되 원장 기록은 늘지 않고, 회복하면 1통', async () => {
+test('Q1b 대체 알림은 처음 1번과 재시도 2번까지만 보내고, 실패하는 동안 원장 기록은 늘지 않는다(KDN-TODO-728)', async () => {
   const w = await world({discord: false});
-  const r = await run(w, {until: 12, hierarchy: unreadable(parents), ledgerFail: m => m === 3,
-    preSendThrow: m => m === 3, osFails: (m, message) => m >= 3 && m < 9 && hierMessage(message)});
-  assert.deepEqual(hierTries(w), [3, 4, 5, 6, 7, 8, 9]);
+  const failing = until => ({until: 12, hierarchy: unreadable(parents), ledgerFail: m => m === 3,
+    preSendThrow: m => m === 3, osFails: (m, message) => m >= 3 && m < until && hierMessage(message)});
+  const r = await run(w, failing(5));
+  assert.deepEqual(hierTries(w), [3, 4, 5], '세 번째 시도에 나간다');
   assert.equal(hierSystem(w).length, 1);
   assert.equal(w.copies().length, 1);
-  const rows = r.records.filter(e => e.id?.startsWith('delivery-failed:') || e.id === 'hierarchy:unreadable');
-  // 첫 주기의 실패 기록(상신 행·원 경보 행)과 성공 때의 두 행뿐이다: 실패가 이어진 5주기 동안 기록이 늘지 않는다.
-  assert.equal(rows.filter(e => e.minute < 9).length, 2, JSON.stringify(rows.map(e => [e.minute, e.id, e.delivered])));
-  assert.equal(rows.filter(e => e.minute >= 9).length, 2);
+  const rowsOf = out => out.records
+    .filter(e => e.id?.startsWith('delivery-failed:') || e.id === 'hierarchy:unreadable');
+  // 첫 주기의 실패 기록(상신 행·원 경보 행)과 성공 때의 두 행뿐이다: 실패가 이어진 주기에는 기록이 늘지 않는다.
+  assert.deepEqual(rowsOf(r).map(e => e.minute), [3, 3, 5, 5]);
+  const never = await world({discord: false});
+  const lost = await run(never, failing(99));
+  assert.deepEqual(hierTries(never), [3, 4, 5], '네 번째는 보내지 않는다');
+  assert.deepEqual(rowsOf(lost).map(e => e.minute), [3, 3]);
+});
+
+// 슈퍼 먼저가 아니라 처음부터 kyle에게 가는 경보(관계표에 kadan- 슈퍼가 없음)도 원장을 못 읽는 동안에는 다시 보낸다.
+test('Q1c 원장을 못 읽는 동안 kyle에게 바로 간 경보도 실패하면 3번까지 다시 보내고, 비서 사본은 끝내 못 나가도 1통이다', async () => {
+  const tree = new Map([[OW, OBOSS], [OBOSS, '@user']]);
+  const down = (from, until) => ({until: 14, tree, hierarchy: m => {
+    if (m >= from) throw new Error('관계표 깨짐(시험)');
+    return {parents: tree, hash: 'h', path: '/qa/hierarchy.json'};
+  }, osFails: (m, message) => m < until && hierMessage(message)});
+  const w = await world({discord: false});
+  const r = await run(w, {...down(3, 5), ledgerFail: m => m >= 3 && m < 8});
+  assert.deepEqual([hierTries(w), hierSystem(w).map(item => item.minute), w.copies().length], [[3, 4, 5], [5], 1]);
+  const rows = r.records.filter(e => e.id === 'hierarchy:unreadable');
+  assert.deepEqual(rows.map(e => [e.minute, e.recipient, e.delivered]), [[3, '@user', false], [5, '@user', true]]);
+  assert.deepEqual(Object.keys(rows[0]).sort(), Object.keys(rows[1]).sort(), '원장 줄 모양은 같다');
+  const never = await world({discord: false});
+  await run(never, {...down(3, 99), ledgerFail: m => m >= 3 && m < 8});
+  assert.deepEqual([hierTries(never), never.copies().length], [[3, 4, 5], 1]);
+  // 원장이 읽히는 순회의 실패는 예전 그대로 한 번뿐이다(재시도를 넓히지 않는다).
+  const readable = await world({discord: false});
+  await run(readable, down(3, 99));
+  assert.deepEqual(hierTries(readable), [3]);
 });
 
 const cohort = (w, ids) => ids.every(id => w.editedIds().includes(id));

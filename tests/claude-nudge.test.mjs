@@ -12,6 +12,7 @@ import { buildPreview, formatPreview } from '../src/claude-refresh.mjs';
 import { secretaryGuard } from '../src/secretary-nudge.mjs';
 import { currentStopPhrases, phraseOfLine } from '../src/watch-stop-phrases.mjs';
 import { foldedFenceAbove } from './fixtures/choice-dialog-screens.mjs';
+import { nudgeWakes } from '../src/watch-status-line.mjs';
 import { sendTmuxKey } from '../src/floor-tmux.mjs';
 import { guardedSend } from '../src/cli-guarded-send.mjs';
 import { appendLedger, readLedger } from '../src/ledger.mjs';
@@ -56,6 +57,8 @@ test('실제 메뉴 문구의 합성 화면: Escape 1회, 기존 send 1회, stop
   assert.equal(w.records[0].nudge, true);
   assert.equal(w.records[0].escaped, true);
   assert.match(formatNudgeResult(results), /깨움/);
+  // Escape로 닫고 보내는 온전한 메뉴 화면은 경보의 --nudge 안내 대상이기도 하다.
+  assert.equal(nudgeWakes(MENU), true);
 });
 
 test('메뉴 없이 한도·빈 입력창이면 Escape 없이 우편, 남은 한도는 그대로 한도', () => {
