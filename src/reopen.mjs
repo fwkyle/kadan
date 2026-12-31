@@ -22,6 +22,7 @@ import {launchIdentityOf} from './ai-identity.mjs';
 import {conversationOf} from './conversation-ref.mjs';
 import {runnerTemplate, rebuildResumeCommand, conversationStored} from './runner-table.mjs';
 import {withInlineScreen} from './inline-screen.mjs';
+import {checkAlternateScreen} from './alternate-screen.mjs';
 import {withStopHook} from './stop-hook-settings.mjs';
 import {buildStartLedgerEntry, workdirInsideHome, workdirInsideHomeMessage} from './cli-start-support.mjs';
 import {sessionOwner} from './session-ownership.mjs';
@@ -213,8 +214,10 @@ export function reopenRole({home, role, session, floor, settings, deps, hidden =
     catch (error) {
       fail(`새 세션을 만들지 못했다: ${error.message}`, 'start-failed', {error: String(error?.message ?? error)}, 'failed');
     }
+    const alternateFields = checkAlternateScreen({floor, session});
     const window = hidden ? {method: 'hidden'}
       : deps.openWindow({session, role, cwd: start.cwd, panePid: evidence.panePid ?? evidence.rottiePid}) ?? {};
+    const alternate = alternateFields(window.method);
     try {
       deps.record({
         ...buildStartLedgerEntry({floorName: floor.name, role, session, evidence, window: window.method ?? 'hidden',
@@ -232,7 +235,7 @@ export function reopenRole({home, role, session, floor, settings, deps, hidden =
         ...asCarryCells(start, command),
         // 추가 검수자 목록에서 뜬 검수자: 같은 모델로 다시 열 때 목록 번호·검수 대상을 잇는다(reviewer-launch.mjs).
         ...extraReviewerCarryCells(start, command),
-        ...windowFields,
+        ...windowFields, ...alternate,
         // 무엇으로 열었는지: reopen, 어느 세대(그 세대의 마지막 start 사건 지문)·어느 stop(시각)의 번호인지.
         reopenOf: startDigest(lastStart), reopenStopAt: stop.t ?? null, reopenConversation: conversation,
       });
