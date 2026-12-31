@@ -330,3 +330,14 @@ test("이름이 '자동'인 프로필 슈퍼감독이 직접 취소하면 슈퍼
   const c=f.store.cancel(d.id,{revision:1,reason:'직접 취소'},'자동');
   assert.deepEqual([c.status,c.cancelledBy,c.cancelledProfile],['cancelled','자동','super']);
 });
+test("이름이 '자동'이어도 업무 명령의 자동 닫기가 아니면 남의 채팅 결정을 닫지 못한다",()=>{
+  for(const roleProfile of ['worker','super']){
+    const f=fixture();appendLedger({kind:'start',role:'자동',session:'kadan-자동',roleProfile},f.home);
+    const d=f.store.request(null,{...chatInput,chat:true},SUPER);
+    assert.throws(()=>f.store.cancel(d.id,{revision:1,reason:'x'},'자동'),/요청자 또는 사용자만/,roleProfile);
+    assert.throws(()=>f.store.cancel(d.id,{revision:1,reason:'x',via:'work complete',autoClose:true},'자동'),/요청자 또는 사용자만/);
+    assert.equal(f.store.get(d.id).status,'open');
+    const {closed}=f.store.closeChatForWork('repo/w1','마감','work complete');
+    assert.deepEqual([closed.length,closed[0].cancelledBy,closed[0].cancelledVia],[1,'자동','work complete']);
+  }
+});

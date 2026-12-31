@@ -43,6 +43,9 @@ const WITH_MODEL = new Map([
   ["detail", detailData],
 ]);
 
+// 수집한 자료로 답하는 화면 이름인가. 서버(wall.mjs)가 없는 이름을 수집 전에 거른다.
+export const isDashboardRoute = (route) => [STANDALONE, CENTER_ONLY, WITH_MODEL].some((routes) => routes.has(route));
+
 export function dashboardData(snapshot, url) {
   const route = url.pathname.slice("/api/dashboard/".length),
     stamp = {

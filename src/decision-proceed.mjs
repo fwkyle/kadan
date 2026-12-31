@@ -14,6 +14,7 @@ export const PROHIBITED_SUMMARY = '운영 배포·운영 데이터·영구 삭�
 export const WORD_HINT = '낱말 때문에 막혔으면 kyle 답을 기다립니다';
 const GATED = new RegExp([
   'https?://github\\.com/\\S+/pull/\\d+', '(?:^|[^\\w])#\\d+', 'merge-gate', 'night-merge', 'deploy-branch', '--allow',
+  '--required-checks', '--auto-merge', '등록\\s*검사',
   '관문', '머지', '금지 목록', '정책', '보류', '배포', '운영', '삭제', '영구', '강제', '비밀', '결제', '권한', '설정', '인증', '계정', '유료', '증액', '초기화',
   '\\b(?:merge|deploy\\w*|prod\\w*|force|push|secret\\w*|token|credential\\w*|password|billing|payment|rm|drop|delete|truncate|DB|sudo|chmod|schema|migration)\\b',
 ].join('|'), 'i');

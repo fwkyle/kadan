@@ -53,14 +53,16 @@ function missingPresetWarning(home,work){
 export const workPhases={implementation:'구현',review:'검수',fix:'수정',release:'배포·연결',research:'조사',other:'기타'};
 // 보류(archived)는 시작 전에 미뤄 둔 카드라 끝이 아니다(status-labels.mjs·docs/card-center.md).
 export const endedExecution=c=>['done','failed','cancelled','superseded'].includes(c.displayState);
-// 화면 요약은 하나라도 failed면 failed지만(card-center.mjs), 마감은 같은 카드의 미완료 실행(failed 뒤 다른 담당에게 다시 보낸 것)을 가리면 안 된다.
+// 화면 상태는 지금 담당의 실행으로 정하지만(card-center.mjs), 마감은 같은 카드에 남은 다른 담당의 미완료 실행을 가리면 안 된다.
+// 저장 상태가 그대로 표시된 카드(완료·취소·대체로 정한 것)는 그 결정이 과거 실행보다 앞선다.
 const openRuns=c=>(c.runs??[]).filter(r=>!['done','failed'].includes(r.state));
-export const closableExecution=c=>endedExecution(c)&&!(c.displayState==='failed'&&openRuns(c).length);
+export const closableExecution=c=>endedExecution(c)&&!(c.displayState!==c.status&&openRuns(c).length);
 const remainingText=(x,card)=>{
  if(!card)return `${x.key}(카드 없음)`;
  if(card.ambiguous)return `${x.key}(실행 연결 모호)`;
  const open=openRuns(card);
- return `${x.key}(${open.length&&card.displayState==='failed'?`failed 뒤 미완료 ${open.map(r=>`${r.role} ${r.state}`).join('·')}`:card.displayState})`;
+ const left=open.length&&endedExecution(card)?` 뒤 미완료 ${open.map(r=>`${r.role} ${r.state}`).join('·')}`:'';
+ return `${x.key}(${card.displayState}${left})`;
 };
 // 잠금 안에서 원장·카드 전체를 보고 정하는 변경과, 그때 읽는 것.
 const READ_AHEAD={

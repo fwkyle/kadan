@@ -96,7 +96,8 @@ test('작업/결과대기 상태는 하루 뒤에도 유지하지만 재발령·
  assert.equal(state(active,[...rows,{...rows[1],t:new Date(at+1000).toISOString()}]),'unconfirmed');
  for(const [result,expected] of [['ok','done'],['failed','failed']])assert.equal(state(active,[...rows,{kind:'done',role:active.role,taskId:active.id,result,t:new Date(at+1000).toISOString()}]),expected);
  assert.equal(state({...active,status:'hold',at:new Date(at+1000).toISOString()}),'hold');
- assert.equal(state({...active,role:'successor'}),'unconfirmed');
+ // 새 담당에게 아직 발령하지 않았으면 옛 담당의 미완료 발령이 아니라 카드 단계로 보인다(TODO:KDN-TODO-516).
+ assert.equal(state({...active,role:'successor'}),'assigned');
  assert.equal(state(active,rows,[{roles:[{role:active.role,life:{state:'alive',pidState:'changed'}}]}]),'unconfirmed');
  assert.equal(state(active,rows,tree,false),'unconfirmed');
  assert.equal(state({...active,activity:'unknown'}),'unconfirmed');

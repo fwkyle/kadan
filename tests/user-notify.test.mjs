@@ -901,7 +901,9 @@ test('S11 보고 기준 표시는 지금 담당의 최신 발령 이후 보고�
   assert.match(line2(), /시작함\(보고 기준\)/);
   // 인계: 담당이 바뀌고 새 담당에게 발령 — 새 담당 보고 없음 → 발령됨 (옛 activityRole은 지금 담당이 아니다)
   c2 = cards2.update(key2, {role: 'kadan-을'}, {revision: c2.revision, note: '인계'});
-  appendLedger({kind: 'send', role: 'kadan-을', taskId: id2, t: new Date(Date.now() - 1000).toISOString()}, w2);
+  // 발령은 담당을 바꾼 뒤에만 나간다(card-store checkSend).
+  appendLedger({kind: 'send', role: 'kadan-을', taskId: id2, t: new Date().toISOString()}, w2);
+  await new Promise(r => setTimeout(r, 5));
   assert.match(line2(), /발령됨/); assert.ok(!line2().includes('보고 기준'));
   // (4) 재발령 뒤 새 보고 → 보고 기준
   cards2.update(key2, {activity: 'waiting'}, {revision: c2.revision, by: 'kadan-을', note: '대기'});

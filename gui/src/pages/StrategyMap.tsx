@@ -12,6 +12,7 @@ import {
   visibleUnits,
 } from "../strategy-map";
 import { buildForest } from "../strategy-tree";
+import { screenText } from "../screen-text";
 import StrategyTree, { TreeLegend } from "./StrategyTree";
 
 // 전략 맵(2026-10-05 [kyle]): 현황판과 같은 자료(status)를 판(슈퍼감독) → 감독 → 작업자·검수자 나무로 그린다.
@@ -118,21 +119,21 @@ export default function StrategyMap({ url }: { url: URL }) {
             <h3>진행 카드 {unit.rows.length}장</h3>
             {unit.rows.length ? <ul className="sm-cards">{unit.rows.map((row) => <li key={row.key}>
               <span className={"sm-dot sm-c-" + row.bucket} /><CardLink row={row} />
-              <small><Pulse at={row.signalAt} />{row.healthLabel}{row.signalAt ? ` · 마지막 신호 ${time(row.signalAt)}` : ""}</small></li>)}</ul>
+              <small><Pulse at={row.signalAt} />{screenText(row.healthLabel)}{row.signalAt ? ` · 마지막 신호 ${time(row.signalAt)}` : ""}</small></li>)}</ul>
               : <p className="st-empty">진행 중인 카드가 없습니다.</p>}
             {shown && !resource.stored && <AskSuper key={"ask:" + unit.role} unit={unit} base={shown.base} gone={gone}
               to={askTarget(data.askTo, unit.role)} live={data.live} />}
           </>}
         </aside>
       </div>
-      <BaseSessions live={data.live} readOnly={readOnly} />
+      <BaseSessions live={data.live} />
     </>}
   </section>;
 }
 
 // 기반 세션(2026-10-25 PR #298 검수 F3): 감시기·대시보드는 지도 유닛이 아니지만, 옛 담당자 상태 표가 보이던
-// 생존·실행 도구 · 모델·다시 띄우기를 여기서 그대로 보인다. 같은 RestartRole을 쓰고 원격 읽기 전용이면 버튼이 없다.
-function BaseSessions({ live, readOnly }: { live: LiveSession[] | null; readOnly: boolean }) {
+// 생존·실행 도구 · 모델을 여기서 그대로 보인다. 다시 띄우기는 서버가 늘 거절하므로 버튼 대신 터미널에서 칠 명령을 보인다(KDN-TODO-1158).
+function BaseSessions({ live }: { live: LiveSession[] | null }) {
   const sessions = systemSessions(live);
   return <section className="sm-base-sessions" aria-label="기반 세션">
     <h2>기반 세션</h2>
@@ -140,10 +141,10 @@ function BaseSessions({ live, readOnly }: { live: LiveSession[] | null; readOnly
       : !sessions.length ? <p className="st-empty">열린 기반 세션(감시기·대시보드)이 없습니다.</p>
       : <div className="table-scroll"><table>
         <thead><tr><th>역할</th><th>생존</th><th>실행 도구 · 모델</th><th>다시 띄우기</th></tr></thead>
-        <tbody>{sessions.map((s) => { const life = { alive: true, session: s }; return <tr key={s.role}>
-          <td>{s.role}</td><td>{lifeLabel(life)}</td><td>{liveLabel(s)}</td>
-          <td><RestartRole key={"restart:" + s.role} role={s.role} generation={restartGeneration(life, readOnly)} /></td>
-        </tr>; })}</tbody>
+        <tbody>{sessions.map((s) => <tr key={s.role}>
+          <td>{s.role}</td><td>{lifeLabel({ alive: true, session: s })}</td><td>{liveLabel(s)}</td>
+          <td><code>kadan restart {s.role}</code></td>
+        </tr>)}</tbody>
       </table></div>}
   </section>;
 }
