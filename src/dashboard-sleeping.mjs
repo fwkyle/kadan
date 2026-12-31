@@ -363,6 +363,7 @@ export function createDashboardSleepingReader(home, {
   }
 
   // 관계표에서 잠든 역할마다 모든 하위의 수·살아 있는 수·잠든 수. 관계표를 읽지 못하면 셋 다 null, 등록된 적 없으면 0.
+  // 세션 목록을 못 읽어도 셀 하위가 없으면(total 0) 살아 있는 수는 0으로 확정이다(KDN-TODO-045).
   function childCounts(sleepers, parents, tableKnown, live) {
     const asleep = new Set(sleepers.map(stop => stop.role));
     const counts = new Map(sleepers.map(stop => [stop.role, {total: 0, live: 0, sleeping: 0}]));
@@ -378,7 +379,7 @@ export function createDashboardSleepingReader(home, {
     return role => {
       if (!tableKnown) return {total: null, live: null, sleeping: null};
       const count = counts.get(role);
-      return parents && live === null ? {...count, live: null} : count;
+      return live === null && count.total > 0 ? {...count, live: null} : count;
     };
   }
 

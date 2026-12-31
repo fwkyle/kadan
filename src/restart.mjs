@@ -18,6 +18,7 @@ import {asCarryCells, assertAsRelaunchAllowed, isAsStart, settingsValueProblem} 
 import {extraReviewerCarryCells} from './reviewer-launch.mjs';
 import {confirmPaneConversation, launchStart} from './role-conversation.mjs';
 import {withInlineScreen} from './inline-screen.mjs';
+import {checkAlternateScreen} from './alternate-screen.mjs';
 import {withStopHook} from './stop-hook-settings.mjs';
 import {buildStartLedgerEntry, buildStopLedgerEntry, workdirInsideHome, workdirInsideHomeMessage} from './cli-start-support.mjs';
 import {sessionOwner, assertSessionOwner} from './session-ownership.mjs';
@@ -266,7 +267,9 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
     // stop 기록에 대화 번호가 남았으니 reopen이 같은 대화로 다시 연다.
     fail(`기존 ${session}은 종료됐고 새 세션을 만들지 못했다: ${error.message} — 다시 열기: kadan wake ${role}`);
   }
+  const alternateFields = checkAlternateScreen({floor, session});
   const window = deps.openWindow({session, role, cwd: start.cwd, panePid: evidence.panePid ?? evidence.rottiePid}) ?? {};
+  const alternate = alternateFields(window.method);
   try {
     deps.record({
       ...buildStartLedgerEntry({floorName: floor.name, role, session, evidence, window: window.method ?? 'hidden',
@@ -294,7 +297,7 @@ function restartLocked({home, role, session, flags, floor, settings, deps, reaso
         ...(swap.previousModel ? {previousModel: swap.previousModel} : {}),
         ...(swap.previousEffort ? {previousEffort: swap.previousEffort} : {}),
       } : {}),
-      restartOf: startDigest(last), restartConversation: conversation,
+      ...alternate, restartOf: startDigest(last), restartConversation: conversation,
       ...(reason ? {reason} : {}),
       ...(force ? {forced: true, forcedTasks: pending} : {}),
       ...(refresh ? {accountRefresh: true, pendingTasks: pending, ...(reasonNote ? {reasonNote} : {})} : pending.length ? {pendingTasks: pending} : {}),

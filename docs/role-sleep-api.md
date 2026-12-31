@@ -71,7 +71,7 @@ curl 'http://127.0.0.1:8790/api/dashboard/sleeping'
   조회는 약 0.7초까지 다시 해 보고 503이다. 그동안 원장 파일이 바뀌거나 되돌려졌거나, 손상된 줄이 붙었거나, 직전 조회
   뒤 한 번에 5,000행 넘게(카드·업무 기록 포함) 붙었으면 앞 목록으로 덮지 않고 503이다.
 - 세션 목록(tmux)은 약 1.5초까지만 기다린다(첫 조회의 재시도와 시간을 같이 쓴다). 넘으면 200이고 `children.live`가
-  `null`이다(관계표가 있을 때). 잠든 역할이 없으면 세션 목록을 부르지 않는다.
+  `null`이다(하위가 있는 역할만). 잠든 역할이 없으면 세션 목록을 부르지 않는다.
 - 400은 없다. 쿼리 값을 검사하지 않는다.
 - 원장 말고 다른 것(실행 모델 설정·관계표·세션 목록·우편 상태·파일)을 못 읽으면 503이 아니라 **200이고 그 칸만 `null`** 이다
   (아래 "모를 때").
@@ -153,7 +153,8 @@ curl 'http://127.0.0.1:8790/api/dashboard/sleeping'
 - **"없다"는 없음이 확정일 때만이다.** 대화 파일도 작업 폴더도 그 파일·폴더가 없을 때만 `false`
   (`conversation-file-missing`·`cwd-missing`)다. 권한이 없어 폴더를 볼 수 없는 것처럼 확인하지 못했으면
   `wakeable: null`·`unknown`이다. 대화 파일이면 `storedChecked: false`, `details`는 `check: "stored"`와
-  `error`(`EACCES` 같은 오류 코드)다. 권한이 돌아오면 다음 조회에 `true`로 바뀐다.
+  `error`(`EACCES` 같은 오류 코드)다. 권한이 돌아오면 다음 조회에 다시 판정한다: 대화 파일이 실제로 있으면 `true`,
+  없으면 `false`(`conversation-file-missing`)다.
 - 깨우기 명령이 내는 `runner-unregistered`·`wake-check-failed`는 목록에 나오지 않는다([7절](#7-거절실패-코드와-이유-낱말--전체-표)의 짝).
 
 ### 우편 두 수
@@ -174,11 +175,11 @@ curl 'http://127.0.0.1:8790/api/dashboard/sleeping'
 | 원장 | 503 |
 | 실행 모델 설정·모델 목록, 대화 파일, 작업 폴더 | 200. 그 항목의 `wakeable: null`(확정 거절이 있으면 `false`) |
 | 관계표 | 200. `parent: null`, `children`의 세 수 모두 `null`(`children` 객체는 있다) |
-| 세션 목록(약 1.5초 안에 안 온 경우 포함) | 200. `children.live`만 `null` |
+| 세션 목록(약 1.5초 안에 안 온 경우 포함) | 200. 하위가 있는 역할의 `children.live`만 `null` |
 | 우편 상태 | 200. `unreadMail`·`waitingQuestions`가 `null` |
 
-- 관계표가 **등록된 적이 없으면** 하위 없음이 확정이라 `children`의 세 수가 모두 `0`이다. 세션 목록을 읽지 못해도 같다
-  (셀 하위가 없으니 `live`도 `0`이 맞다). 위 표의 `null`은 등록된 관계표가 있을 때의 것이다.
+- 관계표가 **등록된 적이 없거나**, 읽은 관계표에서 이 역할 아래에 **아무도 없으면** 하위 없음이 확정이라 `children`의 세 수가
+  모두 `0`이다. 세션 목록을 읽지 못해도 같다(셀 하위가 없으니 `live`도 `0`이 맞다).
 
 ### 정렬
 
@@ -422,7 +423,7 @@ U+FFFF를 넘는 글자(이모지 등)가 전각 글자(`Ａ` U+FF21)보다 앞�
 | `conversation-file-missing` | 깨·목 | — | `reason: "file-missing"` | 대화 저장 파일이 없음(확정). 재우기의 짝은 `no-conversation` + `file-missing` |
 | `cwd-missing` | 재·깨·목 | false | `cwd`. 깨: `reason: "inside-home"`(작업 폴더가 카단 홈 안) | 작업 폴더가 없음 |
 | `decision-unreadable` | 재 | false | `lines`(결정 기록에서 읽지 못한 줄 번호, 1부터) | 읽지 못한 결정이 이 역할이 물어 둔 것이거나, 누구 것인지 알 수 없음. 다른 역할의 것으로 읽히면 걸리지 않는다. `--force`로 넘길 수 없으니 결정 기록을 확인한 뒤 다시 부른다 |
-| `wake-check-failed` | 재·깨 | **true** | `check`: `runner`(설정·모델 목록 확인 오류) · `cwd`(재우기만) · `stored`(대화 파일 확인 오류), `error` | 깨울 수 있는지 확인하다 오류 — "확인 필요". 목록의 짝은 `unknown` |
+| `wake-check-failed` | 재·깨 | **true** | `check`: `runner`(설정·모델 목록 확인 오류) · `cwd`(재우기만) · `stored`(대화 파일 확인 오류), `error`(깨: `EACCES` 같은 오류 코드, 코드가 없으면 `error`. 원인 문장은 `message`에 있다) | 깨울 수 있는지 확인하다 오류 — "확인 필요". 목록의 짝은 `unknown` |
 | `unknown` | 목 | — | `check`: `runner`·`cwd`·`stored`, `error` | 목록에서 `wakeable: null`일 때의 코드 |
 | `window-refused` | 깨 | — | `reason: "window-setting"`(기계 창 설정 오류 — 적은 이름마다 같은 항목) | 창 규칙 거절(로티에 연결되지 않음, 프로필 역할의 `--hidden` 등). 세션을 만들기 전이다 |
 | `busy` | 재 | **true** | — | 화면이 응답 생성 중(자기 세션은 보지 않는다) |
