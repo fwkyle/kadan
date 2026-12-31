@@ -64,7 +64,7 @@ fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .inline-nav { font-size: 12px; gap: 16px; margin: 12px 0; }
 .toolbar { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
 .toolbar label { min-width: 0; }
-.toolbar .search { flex: 1; }
+.toolbar .search { flex: 1; min-width: 160px; }
 .toolbar .search input { width: 100%; min-width: 160px; }
 .toolbar select { max-width: 190px; }
 .toolbar .favorite-pick select { max-width: 360px; }
@@ -519,6 +519,7 @@ summary .preview, summary .muted { display: block; font-weight: 400; margin-top:
 /* 담당자 상태의 '다시 띄우기' 칸(2026-10-15). 좁은 폭에서는 세로로 쌓는다. */
 .sm-side .restart-cell { margin: 8px 0 4px; }
 .sm-base-sessions { margin-top: 20px; }
+.sm-base-sessions code { overflow-wrap: normal; word-break: keep-all; }
 .restart-cell .restart-form { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .restart-cell .restart-form input { flex: 1; min-width: 140px; }
 .restart-cell small { display: block; margin-top: 4px; overflow-wrap: anywhere; }
@@ -738,6 +739,8 @@ summary .preview, summary .muted { display: block; font-weight: 400; margin-top:
 .st-repo-lead { margin: 0 0 8px; }
 .st-front-sub { margin-bottom: 18px; }
 .st-more-fold { margin-top: 14px; }
+/* 이 요약 줄은 원래 위 상자에 붙도록 -16px인데(dashboard-status.mjs), 접힘 안에서는 제목 글자를 덮는다. */
+.st-more-fold > .st-band-more { margin-top: 8px; }
 /* 저장소 화면의 새 한국어 영역(PR2 검수 S1): 줄바꿈 기준을 공용 규칙대로 적용한다. */
 .st-front-sub, .st-repo-lead, .dw-side { word-break: keep-all; overflow-wrap: break-word; }
 .st-front-sub h3, .st-front-sub h2 { text-wrap: balance; }
@@ -775,6 +778,8 @@ summary .preview, summary .muted { display: block; font-weight: 400; margin-top:
 .howto-view .prose p, .howto-view .prose li { line-height: 1.7; text-wrap: pretty; }
 .howto-view .prose li { margin: 4px 0; }
 .howto-view .prose ul, .howto-view .prose ol { padding-left: 20px; }
+/* 명령은 낱말마다 묶여 온다(dashboard-how-to.mjs). 한 줄에 들어가는 낱말은 "<이유>"처럼 기호가 있어도 가르지 않는다. */
+.howto-view code .w { display: inline-block; max-width: 100%; }
 .howto-view .dw-document-table { margin: 8px 0 12px; border: 1px solid var(--ds-color-border); border-radius: 6px; }
 .howto-view .dw-document-table table { width: 100%; border-collapse: collapse; }
 .howto-view .dw-document-table th, .howto-view .dw-document-table td { padding: 8px 10px; border-bottom: 1px solid var(--ds-color-border); text-align: left; vertical-align: top; line-height: 1.6; }

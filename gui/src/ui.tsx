@@ -6,6 +6,7 @@ import { save } from "./resource";
 import { radioChecked } from "./form-state";
 import { lastReadLabel } from "./freshness-label";
 import { saveNotice } from "./save-notice";
+import { screenReason, screenText } from "./screen-text";
 import type { SaveResult } from "./resource";
 import type { Field, FormSpec, Row } from "./types";
 
@@ -51,8 +52,8 @@ export function Health({
   row: Pick<Row, "healthKind" | "healthLabel" | "healthReason">;
 }) {
   return (
-    <span className={"health " + row.healthKind} title={row.healthReason}>
-      {row.healthLabel || "모름"}
+    <span className={"health " + row.healthKind} title={screenReason(row.healthReason)}>
+      {screenText(row.healthLabel) || "모름"}
     </span>
   );
 }
