@@ -495,8 +495,8 @@ export class Handover {
         };
         // 이 파일을 읽은 마지막 사건 하나로만 판정한다. 앞선 사건은 감시기가 그 뒤 다른 표로 바꿔 읽었다는 뜻이다.
         // 원문은 전환을 쓴 뒤의 사건에만 쓴다. 기준 수가 없는 옛 상태는 직접 확인한 지문으로만 넘어간다.
-        const loaded = () => {
-          const events = this.entries().filter(e => e.kind === 'hierarchy-loaded');
+        const loaded = (entries = this.entries()) => {
+          const events = entries.filter(e => e.kind === 'hierarchy-loaded');
           const at = events.findLastIndex(e => typeof e.path === 'string' && sameFile(e.path));
           if (at < 0) return false;
           const { hash: seen, pid } = events[at];
@@ -514,8 +514,10 @@ export class Handover {
         confirm();
         if (hash(fs.readFileSync(s.context)) !== s.contextHash || hash(fs.readFileSync(s.receipt)) !== s.receiptHash)
           throw new Error('대기 중 승인/근거 변경: 선임 보존');
-        if (JSON.stringify(openTaskIds(this.entries(), s.from)) !== JSON.stringify(s.taskIds))
+        const finalEntries = this.entries();
+        if (JSON.stringify(openTaskIds(finalEntries, s.from)) !== JSON.stringify(s.taskIds))
           throw new Error('대기 중 카드 변경: 선임 보존');
+        if (!loaded(finalEntries)) return { ...s, waiting: 'watch 관계표 반영 확인 대기; 선임 유지' };
         this.record({ kind: 'handover', phase: 'transferred', handoverId: id, from: s.from, to: s.to, taskIds: s.taskIds });
         s.phase = 'transferred'; this.save(s);
       }
