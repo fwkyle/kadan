@@ -62,3 +62,31 @@ test('1160 실제 CLI: 옛 이름 --reply-to는 stderr 한 줄로 알리고, 답
   assert.equal(JSON.parse(run('사람', 'list').stdout).length, 1);
   t.diagnostic(`두 갈래 stderr: ${refused.stderr.trim()}`);
 });
+function plainHome(roles) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-decision-cli-'));
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
+  const env = {...process.env, KADAN_HOME: home, KADAN_SOCKET: path.basename(home), KADAN_WINDOW: 'none', KADAN_FLOOR: 'tmux', KADAN_NOTIFY: 'off'};
+  delete env.TMUX; delete env.TMUX_PANE;
+  createDatabase(home); writeStorageMarker(home, 'sqlite');
+  for (const [role, roleProfile] of roles) {
+    appendLedger({kind: 'start', role, session: `kadan-${role.replace(/[./]/g, '-')}`, panePid: '4242', roleProfile}, home);
+  }
+  return {home, run: (by, ...args) => spawnSync(process.execPath, [cli, 'decision', ...args], {env: {...env, KADAN_ROLE: by}, encoding: 'utf8'})};
+}
+test('1160 실제 CLI: 슬래시가 든 옛 이름도 지금 담당으로 바꿔 저장하고 답이 후임 우편함에 간다', () => {
+  const {home, run} = plainHome([['qa-슈퍼감독', 'super'], ['rev/감독', 'conductor'], ['rev-감독2', 'conductor']]);
+  appendLedger({kind: 'handover', phase: 'transferred', from: 'rev/감독', to: 'rev-감독2', taskIds: [], handoverId: 'h'}, home);
+  const asked = run('qa-슈퍼감독', 'request', '--chat', '--question', '정할까요?', '--reply-to', 'rev/감독');
+  assert.equal(asked.status, 0, asked.stderr);
+  assert.equal(JSON.parse(asked.stdout).replyTo, 'rev-감독2');
+  assert.match(asked.stderr, /rev\/감독은\(는\).*rev-감독2/);
+  const answered = run('사람', 'answer', JSON.parse(asked.stdout).id, '--revision', '1', '--text', '네');
+  assert.deepEqual(JSON.parse(answered.stdout).replyDelivery, {status: 'stored', role: 'rev-감독2'});
+});
+test("537 실제 CLI: 이름이 '자동'인 일반 역할은 남의 채팅 결정을 닫지 못한다", () => {
+  const {run} = plainHome([['qa-슈퍼감독', 'super'], ['자동', 'worker']]);
+  const d = JSON.parse(run('qa-슈퍼감독', 'request', '--chat', '--question', '정할까요?').stdout);
+  const refused = run('자동', 'cancel', d.id, '--revision', '1', '--reason', '정리');
+  assert.notEqual(refused.status, 0); assert.match(refused.stderr, /요청자 또는 사용자만 취소/);
+  assert.equal(JSON.parse(run('사람', 'show', d.id).stdout).status, 'open');
+});

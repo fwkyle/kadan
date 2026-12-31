@@ -88,3 +88,30 @@ test('537: kyle이 답한 결정은 후임이 닫지 못한다(디코 자유 답
     assert.equal(f.store.get(d.id).status, 'answered');
   }
 });
+
+test('537: 넘긴 이름이 새 대화로 따로 넘긴 인계는 두 갈래가 아니고, 새 대화 없는 분기는 거절한다', () => {
+  const reborn = (f, role) => appendLedger({kind: 'start', role, session: `kadan-${role}`, panePid: '5000', cmd: 'claude', roleProfile: 'super'}, f.home);
+  for (const [again, label] of [[S2, '중간 선임'], [S1, '요청자']]) {
+    const f = fixture(), d = f.chat();
+    f.hand(S1, S2, 60); f.hand(S2, S3, 61); reborn(f, again); f.hand(again, CHIEF, 120);
+    f.refused(d, CHIEF, `${label}의 새 대화가 넘긴 일은 이 결정이 아니다`);
+    f.refused(d, S2, `${label}: 다시 넘긴 중간 선임`);
+    assert.equal(f.cancel(d, S3).cancelledBy, S3, label);
+    const g = fixture(), split = g.chat();
+    g.hand(S1, S2, 60); g.hand(S2, S3, 61); g.hand(again, CHIEF, 120);
+    for (const by of [S3, CHIEF]) g.refused(split, by, `${label}: 새 대화 없는 분기`);
+  }
+  // 묻기 전에 넘긴 인계는 새 대화가 있든 없든 따르지 않는다.
+  const past = fixture(); past.hand(S1, S2, -60);
+  past.refused(past.chat(), S2, '묻기 전 인계');
+  reborn(past, S1);
+  past.refused(past.store.request(null, {question: '새 대화가 물음', chat: true}, S1), S2, '묻기 전 인계, 새 대화');
+});
+
+test('537: 점이 든 옛 슈퍼감독 이름의 결정도 넘겨받은 후임이 닫는다', () => {
+  const OLD = 'qa.app-슈퍼감독', f = fixture();
+  const d = f.store.request(null, {question: '옛 이름', chat: true}, OLD);
+  f.hand('qa-app-슈퍼감독', S2, 60);
+  f.refused(d, S3, '남');
+  assert.equal(f.cancel(d, S2).cancelledBy, S2);
+});

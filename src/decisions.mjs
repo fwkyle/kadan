@@ -66,13 +66,16 @@ export function withoutAuditFields(d){
 // 물은 시각(at) 뒤에 확정된 인계를 원장 순서로 따라간 지금 담당. 옛 이름 앞 새 우편은 kadan send가 거절한다(KDN-TODO-538).
 // 카드 결정도 요청한 역할의 인계를 따른다: 인계의 taskIds는 선임이 직접 맡은 카드라, 슈퍼감독이 작업자 카드로 물은 결정은 들어 있지 않다.
 // 하나로 정할 수 없으면 짐작하지 않고 던진다. 같은 인계의 재등장은 한 번만 센다. 비용은 인계 줄 수에만 비례한다.
+// 이름은 kadan send처럼 정규화해 견준다(점·슬래시가 든 옛 이름). 돌려주는 값은 인계에 적힌 원문이다.
+const nameKey=name=>typeof name==='string'?canonicalRoleName(name):name;
 export function currentHolder(name,at,handovers){
  const unclear=why=>new Error(`${name}의 지금 담당을 하나로 정할 수 없습니다: ${why}`);
  const seen=new Map(),passed=new Set(),asked=Date.parse(at);let holder=name;
  for(const e of handovers){
-  if(e?.newConversation)passed.delete(e.role); // replyHolder만 넣는 표시: 이 이름의 새 대화가 넘기는 일은 앞 대화의 일이 아니다
+  if(e?.newConversation)passed.delete(nameKey(e.role)); // handoverTrail의 표시: 이 이름의 새 대화가 넘기는 일은 앞 대화의 일이 아니다
   if(!isMailTransfer(e))continue;
-  const move=JSON.stringify([e.from,e.to]),id=e.handoverId||move+e.t,known=seen.get(id),mine=e.from===holder||passed.has(e.from);
+  const from=nameKey(e.from),now=nameKey(holder),mine=from===now||passed.has(from);
+  const move=JSON.stringify([e.from,e.to]),id=e.handoverId||move+e.t,known=seen.get(id);
   if(known?.move===move)continue;
   if(known&&(mine||known.mine))throw unclear('같은 인계 ID에 서로 다른 대상');
   if(!known)seen.set(id,{move,mine});
@@ -81,33 +84,46 @@ export function currentHolder(name,at,handovers){
   const time=Date.parse(e.t);if(Number.isNaN(time))throw unclear('인계 시각 없음');
   if(time<asked)continue;
   if(typeof e.to!=='string'||!e.to.trim())throw unclear('인계받은 역할 이름 없음');
-  if(e.from!==holder){if(e.to===holder)continue;throw unclear(`${e.from}의 인계가 두 갈래`);}
-  passed.add(holder);holder=e.to;passed.delete(holder);
+  if(from!==now){if(nameKey(e.to)===now)continue;throw unclear(`${e.from}의 인계가 두 갈래`);}
+  passed.add(now);holder=e.to;passed.delete(nameKey(holder));
  }
  return holder;
 }
-// --reply-to로 적은 이름의 지금 담당. 요청자와 달리 남의 이름을 적는 칸이라, 묻기 전에 이미 인계를 끝낸 옛 이름일 수 있다(KDN-TODO-1160).
-// 그래서 물은 시각(at) 전의 인계도 따라간다. 다만 묻기 전에 같은 이름으로 새 대화가 시작됐으면 그 앞의 인계는 옛 대화의 것이다.
-// 새 대화인지는 kadan send의 successorOf와 같은 기준(mail-generation.mjs)으로, 원장 순서대로 본다.
-// successorOf를 그대로 쓰지 않는 이유: 두 갈래 인계에서 첫 갈래를 고른다. 여기서는 정하지 못하면 던져야 한다(currentHolder).
-// rows: handover·start·stop 줄. at이 Infinity면 지금까지의 모든 줄이 묻기 전이다. 비용은 그 줄 수에 비례한다.
-export function replyHolder(name,at,rows){
- const own=canonicalRoleName(name),asked=at===Infinity?at:Date.parse(at);
- const generations=createMailGenerations(),seen=new Set(),moves=[];
+// currentHolder에 넘길 줄: 인계와, 같은 이름으로 새 대화가 시작됐다는 표시만 원장 순서대로 남긴다. 같은 인계의 재등장은 뺀다.
+// 새 대화인지는 kadan send의 successorOf와 같은 기준(mail-generation.mjs)으로 본다.
+// 세대는 name과 인계에 나온 이름만 따라간다: 무관한 역할의 시작·종료가 쌓여도 그 줄은 이름만 보고 넘긴다.
+function handoverTrail(name,rows){
+ const moves=rows.filter(isMailTransfer);
+ if(!moves.length)return moves;
+ const involved=new Set([name,...moves.flatMap(e=>[e.from,e.to])].map(nameKey)),keys=new Map();
+ const isInvolved=role=>{if(!keys.has(role))keys.set(role,involved.has(nameKey(role)));return keys.get(role);};
+ const generations=createMailGenerations(),seen=new Set(),trail=[];
  for(const [index,e] of rows.entries()){
   if(isMailTransfer(e)){
    const id=JSON.stringify([e.handoverId||e.t,e.from,e.to]);
-   if(!seen.has(id)){seen.add(id);moves.push(e);}
-  }else if(e?.kind==='start'||e?.kind==='stop'){
-   const role=e.role??String(e.session??'').replace(/^kadan-/,''),before=generations.generationOf(role);
-   generations.apply(e,index);
-   if(generations.generationOf(role)===before)continue;
-   if(canonicalRoleName(role)===own&&Date.parse(e.t)<=asked)moves.length=0;
-   else moves.push({newConversation:true,role});
+   if(!seen.has(id)){seen.add(id);trail.push(e);}
+   continue;
   }
+  if(e?.kind!=='start'&&e?.kind!=='stop')continue;
+  const role=e.role??String(e.session??'').replace(/^kadan-/,'');
+  if(!isInvolved(role))continue;
+  const before=generations.generationOf(role);
+  generations.apply(e,index);
+  if(generations.generationOf(role)!==before)trail.push({newConversation:true,role,t:e.t});
  }
- const holder=currentHolder(own,Number.isNaN(asked)?at:new Date(0).toISOString(),moves);
- return holder===own?name:holder;
+ return trail;
+}
+// --reply-to로 적은 이름의 지금 담당. 요청자와 달리 남의 이름을 적는 칸이라, 묻기 전에 이미 인계를 끝낸 옛 이름일 수 있다(KDN-TODO-1160).
+// 그래서 물은 시각(at) 전의 인계도 따라간다. 다만 묻기 전에 같은 이름으로 새 대화가 시작됐으면 그 앞의 인계는 옛 대화의 것이다.
+// successorOf를 그대로 쓰지 않는 이유: 두 갈래 인계에서 첫 갈래를 고른다. 여기서는 정하지 못하면 던져야 한다(currentHolder).
+// rows: handover·start·stop 줄. at이 Infinity면 지금까지의 모든 줄이 묻기 전이다(시각이 없는 과거 줄도).
+export function replyHolder(name,at,rows){
+ const trail=handoverTrail(name,rows);
+ if(!trail.length)return name;
+ const own=nameKey(name),all=at===Infinity,asked=all?at:Date.parse(at);
+ const born=trail.findLastIndex(e=>e.newConversation&&nameKey(e.role)===own&&(all||Date.parse(e.t)<=asked));
+ const holder=currentHolder(name,Number.isNaN(asked)?at:new Date(0).toISOString(),trail.slice(born+1));
+ return nameKey(holder)===own?name:holder;
 }
 export class DecisionStore {
  // announceAnswer(home, 결정): 답변 알림을 부르는 쪽이 따로 보낼 때만 준다(대시보드는 자식 프로세스로 보낸다). 없으면 여기서 끝까지 보낸다.
@@ -284,8 +300,9 @@ export class DecisionStore {
   const message=`[kyle] 결정 답변 ${id} / ${d.chat===true?(d.work?`업무 ${d.work}`:'업무 없음'):`카드 ${d.card}`}: ${text}${choice?` (선택: ${choice})`:''}.${late} decision show로 질문/답변을 확인하고 기존 승인 범위에서 후속 처리하라.`;
   // 후임이 받는 글에만 원래 누구에게 온 답인지 적는다.
   const movedNote=(what,from,to)=>from===to?'':`\n원래 ${what} 역할: ${from} (인계되어 지금 담당인 ${to}에게 보냅니다)`;
-  let replyError;
-  const replyRole=()=>{
+  let replyError,replyFound;
+  const replyRole=()=>replyFound===undefined?replyFound=findReply():replyFound;
+  const findReply=()=>{
    if(!d.replyTo)return undefined;
    try{if(!handovers)throw new Error('인계 기록을 읽지 못해 지금 담당을 정하지 못했습니다');return replyHolder(d.replyTo,d.at,handovers);}
    catch(error){replyError=error.message;return null;}
@@ -294,8 +311,10 @@ export class DecisionStore {
    // 과거 원문의 깨진 줄은 여기서 막는다: 살아 있는 세션으로 바로 가는 kadan send는 그 줄을 보지 않는다.
    // 새 영역의 손상은 kadan send가 보내기 전에 거절하므로 여기서 원장 전체를 다시 읽지 않는다(예외: docs/sqlite-storage.md).
    if(readStream(this.home,'ledger.jsonl',{optional:true}).some(e=>e?.broken))throw new Error('원장 손상');
-   // 시작·종료 줄은 --reply-to 이름이 새 대화로 다시 쓰였는지 볼 때만 읽는다.
-   handovers=readRecoveryLedger(this.home,d.replyTo?['handover','start','stop']:['handover']);
+   handovers=readRecoveryLedger(this.home,['handover']);
+   // 시작·종료 줄은 --reply-to 이름이 새 대화로 다시 쓰였는지 볼 때만, 확정 인계가 있을 때만 읽는다.
+   // 인계와의 앞뒤를 봐야 하므로 세 종류를 원장 순서대로 한 번에 읽는다.
+   if(d.replyTo&&handovers.some(isMailTransfer))handovers=readRecoveryLedger(this.home,['handover','start','stop']);
    role=currentHolder(d.requestedBy,d.at,handovers);
    // 두 통지의 지금 담당이 같으면 한 통만 보내므로, 답을 기다리던 원래 이름도 이 글에 함께 적는다.
    receipt=this.notify(role,message+movedNote('요청한',d.requestedBy,role)+(replyRole()===role?movedNote('답을 기다리던',d.replyTo,role):''));
@@ -327,7 +346,7 @@ export class DecisionStore {
   // 이름만으로 정해지면 프로필은 읽지 않는다. 업무 명령이 닫는 것(autoClose)도 역할이 아니라 프로필이 없다.
   // 이름이 '자동'인 역할의 직접 취소는 여기에 들지 않는다.
   const byProfile=!human(by)&&!supervisor(by)&&!autoClose;let inLock=false,readers;
-  const owns=d=>human(by)||by===d.requestedBy||(by===AUTO_BY&&d.chat===true);
+  const owns=d=>human(by)||by===d.requestedBy||(autoClose&&by===AUTO_BY&&d.chat===true);
   // 넘겨받은 지금 담당이면 null, 아니면 거절 이유. 잠금 안에서 다시 부르면 그 사이 붙은 줄만 이어 읽는다(read-ahead.mjs).
   const notHeir=(d,profiles)=>{
    if(owns(d)||d.status!=='open'||!isSupervisorActor(by,profiles))return '';
@@ -335,7 +354,7 @@ export class DecisionStore {
     readers??=createReadAhead(this.home,{checkHeads:true});
     const rows=readers.readEntries();
     if(rows.some(e=>e?.broken))return '원장 손상';
-    const holder=currentHolder(d.requestedBy,d.at,rows);
+    const holder=currentHolder(d.requestedBy,d.at,handoverTrail(d.requestedBy,rows));
     return holder===by?null:`이 결정의 지금 담당은 ${holder}`;
    }catch(error){return error.message;}
   };
@@ -345,14 +364,15 @@ export class DecisionStore {
     return {d,profiles,refused:notHeir(d,profiles),fresh:inLock};
    },
    {affects:(rows,context)=>rowsAffect(rows,context,{decisions:true,ignore:['stop']})});
-  const cancelled=this.locked(()=>{inLock=true;const {d,profiles,refused,fresh}=prepared();
+  const cancelled=this.locked(()=>{inLock=true;let {d,profiles,refused,fresh}=prepared();
+  // 잠금 밖에서 프로필을 못 읽었으면(null) 일반 역할로 굳히지 않고 여기서 한 번 읽는다. 또 못 읽으면 이름 규칙만 쓴다.
+  // 이미 잠금 안에서 읽은 값(fresh)이면 못 읽었더라도 다시 읽지 않는다: 잠금 안 조회는 많아야 한 번이다.
+  if(byProfile&&profiles===null&&!fresh){profiles=homeSuperProfiles(this.home);refused=notHeir(d,profiles);}
   if(!owns(d)&&refused!==null)throw new Error('요청자 또는 사용자만 취소'
    +(refused?`(선임의 열린 결정은 확정 인계로 넘겨받은 지금 담당 슈퍼감독도 가능): ${refused}`:''));
   freeAnswer=d.status==='answered'&&d.answer.source==='discord'&&!d.answer.choice&&by===d.requestedBy;
   if((d.status!=='open'&&!freeAnswer)||Number(revision)!==d.revision)throw new Error('요청 상태/버전 변경');
-  // 잠금 밖에서 프로필을 못 읽었으면(null) 일반 역할로 굳히지 않고 여기서 한 번 읽는다. 또 못 읽으면 이름 규칙만 쓴다.
-  // 이미 잠금 안에서 읽은 값(fresh)이면 못 읽었더라도 다시 읽지 않는다: 잠금 안 조회는 많아야 한 번이다.
-  const asSuper=byProfile&&isSupervisorActor(by,fresh?profiles:profiles??homeSuperProfiles(this.home));
+  const asSuper=byProfile&&isSupervisorActor(by,profiles);
   // 취소한 쪽이 프로필로만 슈퍼감독이면(asSuper) 그 사실을 행에 남긴다:
   // 요약이 끝난 구간을 나중의 start로 다시 세지 않게 한다(이름 규칙이면 필요 없다).
   return this.write({...d,status:'cancelled',revision:d.revision+1,cancelReason:required(reason,'취소 이유'),cancelledBy:by,

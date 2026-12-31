@@ -30,7 +30,7 @@ function fixture({chat = false} = {}) {
   const handover = (from, to, taskIds, more = {}) =>
     ({kind: 'handover', phase: 'transferred', from, to, taskIds, t: after(d, 60), ...more});
   const answer = (by = store) => by.answer(d.id, {revision: 1, choice: '분리'}, '사람');
-  return {home, cards, card, d, calls, answer, handover, say: entry => appendLedger(entry, home)};
+  return {home, cards, store, card, d, calls, answer, handover, say: entry => appendLedger(entry, home)};
 }
 // 전에 하던 계산: 원장 전체와 모든 카드를 읽어 지금 담당을 찾는다.
 const wholeRead = f => effectiveCardRole({key: f.d.card, role: f.d.requestedBy, id: 'a', at: f.d.at},
@@ -146,4 +146,36 @@ test('정상 원장의 답은 실제 kadan send로 우편 한 통이 된다', ()
   const f = fixture(), saved = f.answer(new DecisionStore(f.home));
   assert.deepEqual(saved.delivery, {status: 'sent', role: SUPER});
   assert.equal(readLedger(f.home).filter(e => e.kind === 'send' && e.role === SUPER).length, 1);
+});
+
+// ── KDN-TODO-1160 2라운드: --reply-to가 있어도 확정 인계가 없으면 시작·종료 줄을 읽지 않고, 지금 담당은 한 번만 찾는다 ──
+test('회신 대상이 있는 답: 확정 인계가 없으면 handover만 읽고, 있으면 원장 순서대로 start·stop까지 읽는다', t => {
+  for (const [label, phase, kinds, expected, searches] of [
+    ['인계 없음', null, [['handover']], THIRD, 0],
+    ['확정 전 인계뿐', 'prepared', [['handover']], THIRD, 0],
+    ['확정 인계', 'transferred', [['handover'], ['handover', 'start', 'stop']], NEXT, 1],
+  ]) {
+    const f = fixture({chat: true}), asked = [], sqlOf = new WeakMap(), {prepare} = DatabaseSync.prototype;
+    const start = (role, panePid) => f.say({kind: 'start', role, session: `kadan-${role}`, panePid, cmd: 'claude'});
+    start(THIRD, 1);
+    // 앞 인계 → 새 대화 → 다시 인계. 순서가 섞이면 답이 SUPER로 가거나 두 갈래가 된다.
+    if (phase) { f.say(f.handover(THIRD, SUPER, [], {phase, handoverId: 'h1'})); start(THIRD, 2); f.say(f.handover(THIRD, NEXT, [], {phase, handoverId: 'h2'})); }
+    const d = f.store.write({...f.d, id: 'with-reply', replyTo: THIRD, at: new Date(Date.now() + 60_000).toISOString()});
+    t.mock.method(DatabaseSync.prototype, 'prepare', function (...args) {
+      const statement = prepare.apply(this, args); sqlOf.set(statement, args[0]); return statement;
+    });
+    const {all} = StatementSync.prototype;
+    t.mock.method(StatementSync.prototype, 'all', function (...args) {
+      if (/\bFROM events\b/.test(sqlOf.get(this) ?? '') && args.includes(SYSTEM)) asked.push(args.filter(arg => arg !== SYSTEM));
+      return all.apply(this, args);
+    });
+    // replyHolder는 모든 인계를 보려고 기준 시각 0으로 currentHolder를 한 번 부른다. 그 횟수가 담당을 찾은 횟수다.
+    const parse = Date.parse; let holders = 0;
+    t.mock.method(Date, 'parse', value => { if (value === '1970-01-01T00:00:00.000Z') holders++; return parse(value); });
+    const saved = f.store.answer(d.id, {revision: 1, choice: '분리'}, '사람');
+    t.mock.restoreAll();
+    assert.equal(saved.replyDelivery.role, expected, label);
+    assert.deepEqual(asked, kinds, label);
+    assert.equal(holders, searches, label);
+  }
 });

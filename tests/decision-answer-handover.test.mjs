@@ -6,10 +6,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
+import {appendStream, createDatabase, writeStorageMarker} from '../src/storage.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {CardStore} from '../src/card-store.mjs';
-import {currentHolder, DecisionStore, decisionCommand} from '../src/decisions.mjs';
+import {currentHolder, DecisionStore, decisionCommand, replyHolder} from '../src/decisions.mjs';
 import {successorOf} from '../src/commands/send.mjs';
 
 const SUPER = 'p-슈퍼감독', NEXT = 'p-슈퍼감독2', THIRD = 'p-슈퍼감독3', ASKER = 'p-감독', HEIR = 'p-감독2';
@@ -253,4 +253,56 @@ test('538: 지금 담당 찾기 — 되돌려받기·같은 인계 재등장·�
     assert.equal(currentHolder('a', asked, [move('x', 'y', 1)]), 'a', '넘긴 적이 없으면 시각을 몰라도 원래 이름이다');
   }
   assert.equal(holder(move('a', 'b', 1), move('a', 'b', 2)), 'b', '도착한 이름이 같으면 두 갈래가 아니다');
+});
+
+// ── 1160 2라운드: 정규화하면 바뀌는 글자(점·슬래시)가 든 옛 이름. kadan send처럼 양쪽을 정규화해 견주고, 이름은 원문으로 돌려준다 ──
+for (const OLD of ['qa.app-슈퍼감독', 'rev/감독']) {
+  test(`1160: ${OLD} — 묻기 전·물은 뒤 인계, 두 갈래, 새 대화를 정규화한 이름으로 견준다`, t => {
+    const world = () => { const f = fixture(t); f.reborn(OLD); return f; };
+    const f = world();
+    const kept = f.chat('넘기기 전', OLD);
+    assert.equal(kept.replyTo, OLD, '넘긴 적이 없으면 적은 이름 그대로다');
+    f.hand(OLD, B, 60); f.hand(B, C, 61);
+    assert.equal(f.answer(kept).replyDelivery.role, C, '물은 뒤 인계');
+    assert.equal(f.chat('넘긴 뒤', OLD).replyTo, C, '묻기 전 인계');
+    assert.equal(f.answer(f.old(OLD, 120)).replyDelivery.role, C, '옛 이름으로 저장된 결정');
+    assert.equal(successorOf(readLedger(f.home), OLD), C);
+    f.reborn(OLD);
+    assert.equal(f.chat('새 대화', OLD).replyTo, OLD);
+    const g = world(), asked = g.chat('두 갈래 전', OLD);
+    g.hand(OLD, B, 60); g.hand(OLD, C, 61);
+    assert.throws(() => g.chat('두 갈래', OLD), /두 갈래/);
+    assert.match(g.answer(asked).replyDelivery.error, /두 갈래/);
+    // 돌려받는 쪽·중간 이름도 같은 기준이다. 돌려주는 값은 인계에 적힌 원문이다.
+    const h = world();
+    h.hand(A, OLD, -60);
+    assert.equal(h.chat('원문 이름으로 저장', A).replyTo, OLD);
+    h.hand(OLD, B, -50);
+    assert.equal(h.chat('중간 이름', A).replyTo, B);
+    h.reborn(OLD); h.hand(OLD, C, -30);
+    assert.equal(h.chat('중간 이름의 새 대화', A).replyTo, B);
+  });
+}
+
+test('1160: currentHolder도 정규화한 이름으로 견준다(요청자 통지)', () => {
+  const at = '2026-01-01T00:00:00Z', move = (from, to, minute) => ({kind: 'handover', phase: 'transferred', from, to,
+    handoverId: `${from}${to}${minute}`, t: `2026-01-01T00:0${minute}:00Z`});
+  assert.equal(currentHolder('q.a', at, [move('q.a', 'b', 1)]), 'b');
+  assert.equal(currentHolder('q-a', at, [move('q.a', 'x.y', 1)]), 'x.y', '원문 이름을 돌려준다');
+  assert.equal(currentHolder('q.a', at, [move('q.a', 'b', 1), move('b', 'q-a', 2)]), 'q-a');
+  assert.throws(() => currentHolder('q.a', at, [move('q-a', 'b', 1), move('q.a', 'c', 2)]), /두 갈래/);
+  assert.equal(currentHolder('q.a', at, [move('qa', 'b', 1)]), 'q.a', '비슷할 뿐인 이름은 다르다');
+});
+
+test('1160: 시각이 없는 과거 start도 요청할 때는 새 대화로 본다(successorOf와 같다)', t => {
+  const f = fixture(t);
+  const legacy = entry => appendStream(f.home, 'ledger.jsonl', entry);
+  const start = pid => ({kind: 'start', role: 'old-a', session: 'kadan-old-a', cmd: 'claude', panePid: pid});
+  legacy({...start('1'), t: '2025-01-01T00:00:00Z'});
+  legacy({kind: 'handover', phase: 'transferred', from: 'old-a', to: 'old-b', taskIds: [], handoverId: 'h', t: '2025-01-02T00:00:00Z'});
+  legacy(start('2'));
+  const rows = readLedger(f.home);
+  assert.equal(successorOf(rows, 'old-a'), null);
+  assert.equal(replyHolder('old-a', Infinity, rows), 'old-a');
+  assert.equal(f.chat('시각 없는 새 대화', 'old-a').replyTo, 'old-a');
 });
