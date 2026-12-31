@@ -7,7 +7,8 @@ export const repoOfRow = (row) => row.repo || repoOfKey(row.key);
 export const repoOfDecision = (d) => repoOfKey(d.card ?? d.work);
 
 // 특정 저장소를 고른 화면에 알릴 '저장소를 알 수 없는 열린 결정' 건수 칸(업무·카드 없는 채팅 결정 등). 그 저장소 목록에는 끼워 넣지 않는다.
-// 전체 보기·'저장소 모름' 탭(이미 그 결정이 보인다)·0건·결정을 못 읽은 때(null)는 칸을 싣지 않는다. 이미 읽은 목록만 센다.
+// 전체 보기·'저장소 모름' 탭·0건·결정을 못 읽은 때(null)는 칸을 싣지 않는다. 이미 읽은 목록만 센다.
+// '저장소 모름' 탭의 현황 목록에는 그 결정이 이미 보인다. 칸반은 업무도 카드도 없는 채팅 결정을 어느 탭에서도 카드로 그리지 않는다.
 export function unknownRepoDecisions(decisions, repo) {
   if (!repo || repo === UNKNOWN_REPO) return {};
   const count = (decisions ?? []).filter((d) => d.status === "open" && repoOfDecision(d) === UNKNOWN_REPO).length;

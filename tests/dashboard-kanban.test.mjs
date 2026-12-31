@@ -368,6 +368,28 @@ test("PR 주소: 한글·콜론에 붙여 쓴 주소도 읽고, pull은 소문�
   }
 });
 
+test("PR 주소: 업무 키·슬래시 뒤에 붙인 주소와 쉼표로 이은 여러 주소를 읽고, 긴 글도 한 번만 훑는다", () => {
+  const url = (n) => `https://github.com/o/r/pull/${n}`;
+  for (const [text, expected] of [
+    [`repo/w1:${url(12)}`, ["12"]], ["repo/w1:github.com/o/r/pull/12", ["12"]],
+    [`검토/확인${url(12)}`, ["12"]], ["검토/확인github.com/o/r/pull/12", ["12"]],
+    [`PR:${url(12)},PR:${url(13)}`, ["12", "13"]], [`${url(12)},확인${url(13)}`, ["12", "13"]],
+    [`${url(12)},${url(13)}`, ["12", "13"]], [`${url(12)}/files,PR:${url(13)}`, ["12", "13"]],
+    [`https://github.com/o/r/issues/3,PR:${url(13)}`, ["13"]],
+    // PR 주소 자신의 뒷부분에 든 주소는 따로 세지 않는다.
+    [`${url(12)}?next=${url(13)}`, ["12"]], [`${url(12)}#확인${url(13)}`, ["12"]],
+  ]) {
+    assert.deepEqual(prNumbers({ question: text }), expected, text);
+    assert.equal(isMergeRequest(mergeD("x", { question: text })), true, text);
+  }
+  // 앞부분을 되짚으면 12만 자에 3초가 걸렸다. 한 번 훑으면 수 ms라 느린 CI에서도 1초를 넘지 않는다.
+  for (const text of ["가github.com".repeat(10_000), "확인github.com".repeat(10_000)]) {
+    const started = performance.now();
+    assert.deepEqual(prNumbers({ question: text }), []);
+    assert.ok(performance.now() - started < 1000, text.slice(0, 12));
+  }
+});
+
 test("읽기 전용 새 주소 /api/dashboard/kanban: 쓰기 없이 판을 낸다", async (t) => {
   const f = dashboardFixture({ mode: "sqlite" });
   t.after(() => f.server.close());

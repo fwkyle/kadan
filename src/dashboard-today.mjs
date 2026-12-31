@@ -44,7 +44,7 @@ import {isUserActor} from './actors.mjs';
 import {sessionName} from './cli-basics.mjs';
 import {splitQuestion} from './decision-wall.mjs';
 // GitHub PR 주소를 알아보는 규칙은 대시보드 칸반과 같은 정규식을 쓴다.
-import {PR_URL} from './dashboard-kanban.mjs';
+import {prNumbersIn} from './dashboard-kanban.mjs';
 import {createProjectScope} from './today-project-scope.mjs';
 import {compareText, executionEndedAt, executionFacts, stageOf} from './today-stage.mjs';
 import {
@@ -86,7 +86,7 @@ const NAME_CHAR = /[\p{L}\p{N}\p{Extended_Pictographic}_]/u;
 // 칸반의 머지 요청 판정(질문·이유만 본다)과 주소 규칙은 같고 보는 글의 범위만 넓다. 칸마다 따로 견준다
 // (칸의 첫 글자가 주소여도 "문장 처음"으로 인정되게).
 const mentionsPr = decision => [decision.question, decision.reason, decision.recommendation,
-  ...(decision.options ?? [])].some(text => typeof text === 'string' && text.match(PR_URL) !== null);
+  ...(decision.options ?? [])].some(text => typeof text === 'string' && prNumbersIn(text).length > 0);
 
 const bad = message => Object.assign(new Error(message), {status: 400});
 const WORK_KEY = /^[\p{L}\p{N}_-]+\/[\p{L}\p{N}_-]+$/u;

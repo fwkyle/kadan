@@ -35,19 +35,20 @@ const endedSince = (row) => {
 // 머지 요청 결정: 열린 결정이고, kyle 앞이고, 질문이나 이유에 GitHub PR 주소가 있다.
 // 결정 기록에 따로 필드를 두지 않고 이 세 조건으로만 가른다(우편 글에서 추측하지 않는다).
 // 호스트는 github.com 또는 www.github.com(대소문자 무시)이고, `/pull/`은 GitHub처럼 소문자만 받는다.
-// 앞은 문장 처음·공백·여는 괄호·`<`·따옴표, 또는 바로 붙여 쓴 한글·콜론이다(`PR:https://…`, `확인github.com/…`).
-// 한글·콜론은 공백 없이 이어진 앞부분에 `/`가 있으면 다른 주소의 일부일 수 있어 받지 않는다.
-// 그 바로 뒤에 http(s)://가 올 수 있다. `//`만 단독으로 오는 것은 다른 호스트 경로 안일 수 있어 허용하지 않는다.
-// 번호 뒤에 숫자·영문자가 이어지면 PR 주소가 아니다.
+// 앞은 문장 처음·공백·쉼표·여는 괄호·`<`·따옴표, 또는 바로 붙여 쓴 한글·콜론이다(`PR:https://…`, `저장소/w1:github.com/…`).
+// 그 바로 뒤에 http(s)://가 올 수 있다. 번호 뒤에 숫자·영문자가 이어지면 PR 주소가 아니다.
+// 왼쪽부터 한 번만 훑으며, PR 주소의 나머지와 그 밖의 주소(`//…`)는 끝까지 건너뛰어 그 안에 든 github.com을 PR로 읽지 않는다.
+// 주소는 공백·쉼표·여는 괄호·`<`·따옴표에서 끝난 것으로 본다. 앞을 되짚지 않으므로 시간은 글 길이에 비례한다.
 // scheme·호스트만 글자마다 대소문자를 함께 적는다. `(?i:…)`는 Node 24.20에서 앞 갈래(`^|…`)와 함께 쓰면 대문자 주소를 놓친다.
 const anyCase = (text) => text.replace(/[a-z]/g, (c) => `[${c}${c.toUpperCase()}]`);
-const HTTP = `${anyCase("http")}[sS]?://`, WWW = `${anyCase("www")}\\.`, HOST = `${anyCase("github")}\\.${anyCase("com")}`;
-export const PR_URL = new RegExp(
-  `(?:^|[\\s([<"']|[:\\p{Script=Hangul}](?=${HTTP}|${WWW}|${HOST})(?<!/\\S*))` +
-  `(?:${HTTP})?(?:${WWW})?${HOST}/[^\\s/]+/[^\\s/]+/pull/(\\d+)(?![0-9A-Za-z])`, "gu");
+const HOST = `(?:${anyCase("https")}?://)?(?:${anyCase("www")}\\.)?${anyCase("github")}\\.${anyCase("com")}`;
+const REST = `[^\\s,([<"']*`;
+const ADDRESS = new RegExp(
+  `(?:^|[\\s,([<"':\\p{Script=Hangul}])${HOST}/[^\\s/]+/[^\\s/]+/pull/(\\d+)(?![0-9A-Za-z])(?:[/?#]${REST})?|//${REST}`, "gu");
+// 글 하나에 든 PR 번호(나온 순서, 중복 포함). 칸반과 오늘 패널이 함께 쓴다.
+export const prNumbersIn = (text) => [...text.matchAll(ADDRESS)].flatMap((m) => m[1] ?? []);
 export function prNumbers(decision) {
-  const text = `${decision?.question ?? ""}\n${decision?.reason ?? ""}`;
-  return [...new Set([...text.matchAll(PR_URL)].map((m) => m[1]))];
+  return [...new Set(prNumbersIn(`${decision?.question ?? ""}\n${decision?.reason ?? ""}`))];
 }
 export const isMergeRequest = (decision) =>
   decision?.status === "open" && decision.to === "@user" && prNumbers(decision).length > 0;

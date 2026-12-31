@@ -641,6 +641,14 @@ test('today f0455ac9-4 merge 표시는 대시보드 칸반과 같은 PR 주소 �
     ['https://github.com/example/project/PULL/7', false],
     ['https://github.com/example/project/Pull/7', false],
     ['https://evil.com/https://github.com/example/project/pull/7', false],
+    ['repo/w1:https://github.com/example/project/pull/7', true],
+    ['repo/w1:github.com/example/project/pull/7', true],
+    ['검토/확인https://github.com/example/project/pull/7', true],
+    ['검토/확인github.com/example/project/pull/7', true],
+    ['https://example.test/a,PR:https://github.com/example/project/pull/7', true],
+    ['PR:https://github.com/example/project/pull/7,PR:https://github.com/example/project/pull/8', true],
+    ['https://evil.com/확인https://github.com/example/project/pull/7', false],
+    ['https://evil.com/a:github.com/example/project/pull/7', false],
   ];
   const ids = cases.map(([address]) => ask(address).id);
   const server = await serve(home, withSessions(home));
