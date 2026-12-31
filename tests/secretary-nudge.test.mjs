@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { NUDGE_MESSAGE, runNudge } from '../src/claude-nudge.mjs';
 import { guardedSend } from '../src/cli-guarded-send.mjs';
 import { appendLedger, readLedger, readRecoveryLedger } from '../src/ledger.mjs';
+import { createReadAhead } from '../src/read-ahead.mjs';
 import { generationStartedAt, isSecretaryCaller, secretaryGuard } from '../src/secretary-nudge.mjs';
 import { AutoContinueResume, autoContinueStop, screenFingerprint } from '../src/watch-auto-continue-resume.mjs';
 import { collectRoles } from '../src/watch-roles.mjs';
@@ -465,6 +466,23 @@ test('키 직전 재확인: 실제 원장에 감시기 줄이 끼면 거절하�
   const [blind, blindSends] = run(() => []);
   assert.match(blind.reason, /다시 읽지 못함/u);
   assert.equal(blindSends, 0);
+});
+
+// KDN-TODO-526: 명령(src/commands/claude.mjs)과 같은 두 판독기로 본다. 멈춤 종류 칸이 원장을 거쳐도 남고,
+// 키 직전 재확인은 이 종류의 줄만 읽지만 claim이 허용한 새 지시 뒤 재시도를 되막지 않는다.
+test('비서가 풀어 준 뒤 다시 뜬 멈춤: 실제 원장 판독기에서도 새 지시가 없으면 거절하고 있으면 보낸다', () => {
+  for (const [name, more, outcome] of [['새 지시 없음', [], 'skipped'], ['새 지시', [said(5)], 'nudged']]) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'secretary-release-'));
+    for (const row of [...releasedBefore(10), ...more]) appendLedger(row, home);
+    const kinds = readRecoveryLedger(home, ['auto-continue-resume']).map(row => row.stopKind);
+    assert.deepEqual(kinds, ['auto-continue', 'auto-continue'], name);
+    const { readEntries } = createReadAhead(home);
+    const w = world([], NEW_STOP, { guard: secretaryGuard({ by: 'fixture-sec',
+      readRows: () => readRecoveryLedger(home, ['auto-continue-resume']), record: row => appendLedger(row, home) }) });
+    const [result] = runNudge({ ...w.args, entriesOf: readEntries,
+      send: ({ floor, session, message }) => floor.send(session, message, {}) });
+    assert.deepEqual([result.outcome, w.sends.length], [outcome, outcome === 'nudged' ? 1 : 0], `${name}: ${result.reason}`);
+  }
 });
 
 // ee73824c-6 = 05ea52ba-5
