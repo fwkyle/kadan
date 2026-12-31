@@ -228,7 +228,9 @@ export class CardStore {
     if(seen&&this.#dispatchFingerprint(seen)===this.#dispatchFingerprint(current))return;
     throw new Error(seen?'카드가 변경됨: 범위·담당·상태·묶음이 바뀌었다. 새로 읽고 다시 저장':'카드가 변경됨: 새로 읽고 다시 저장');
   }
-  update(key,patch,{revision,by='사람',noteKind='decision',note,manual=false,[KNOWN_ROLE]:knownRole}={}) {
+  // dispatchRequested: 배정하면서 보내기까지 함께 요청했는가(work execute --assign의 --dispatch). 그 배정 줄에만 적고 다음 줄로는 옮기지 않는다.
+  // 발령 기록이 없는 배정이 "배정만 함"(false)인지 "보내기 실패"(true)인지 가른다. 칸이 없으면 모름이다(옛 기록·card update로 한 배정, KDN-TODO-429).
+  update(key,patch,{revision,by='사람',noteKind='decision',note,manual=false,dispatchRequested,[KNOWN_ROLE]:knownRole}={}) {
     const prepared=knownRole?()=>({role:knownRole(),refusal:null})
       :this.#prepare(key,{archiving:patch.status==='archived',patch});
     return this.locked(()=>{
@@ -250,8 +252,9 @@ export class CardStore {
       if(!['decision','question','answer','progress'].includes(noteKind))throw new Error('잘못된 기록 종류');
       const allowed=new Set(['title','status','scope','board','role','activity','workType','resolutionOwner','nextAction','statusReason','rallyId','rallyTitle','rallyRound','rallyStep','replacedBy','replacedByText','turnOwner','difficulty']);
       for(const k of Object.keys(patch))if(!allowed.has(k)||!(typeof patch[k]==='string'||patch[k]===null))throw new Error('잘못된 수정 항목');
-      const {history,body,path:bodyPath,resultPath,evidenceDir,...previous}=current;
-      const next={...previous,...patch,revision:current.revision+1,by,at:new Date().toISOString(),noteKind,note};
+      const {history,body,path:bodyPath,resultPath,evidenceDir,dispatchRequested:_asked,...previous}=current;
+      const next={...previous,...patch,revision:current.revision+1,by,at:new Date().toISOString(),noteKind,note,
+        ...(dispatchRequested!==undefined?{dispatchRequested:dispatchRequested===true}:{})};
       // 담당 없음을 다른 글자(null·빈 글자·공백)로 다시 적은 것은 저장된 글자를 지킨다. 글자가 달라지면 등록한 결과가 낡은 것으로 읽힌다.
       if(sameRole(next.role,current.role))next.role=current.role;
       // 화면이 줄바꿈 꼴이나 앞뒤 공백만 바꿔 다시 보낸 범위도 같은 이유로 저장된 글자를 지킨다.
@@ -405,7 +408,7 @@ export class CardStore {
       if(!text.trim())throw new Error('카드 내용 필요');
       if(text===card.body)return card;
       fs.writeFileSync(card.path,text,{mode:0o600});
-      const {history,body,path:bodyPath,resultPath,evidenceDir,...previous}=card;
+      const {history,body,path:bodyPath,resultPath,evidenceDir,dispatchRequested:_asked,...previous}=card;
       appendStream(this.home,`cards/${key}/events.jsonl`,{...previous,revision:card.revision+1,by,at:new Date().toISOString(),noteKind:'decision',note:'원본 카드 파일 다시 읽음(발령 전)'});
       return this.get(key);
     });
@@ -436,7 +439,7 @@ export class CardStore {
         if(['path','sha256','bytes','outcome'].every(k=>card.result[k]===result[k]))return card;
         throw new Error('이미 등록한 결과와 다릅니다. 기존 근거를 보존하고 수정·재검수는 새 실행으로 연결하세요');
       }
-      const {history,body,path:bodyPath,resultPath,evidenceDir,...previous}=card;
+      const {history,body,path:bodyPath,resultPath,evidenceDir,dispatchRequested:_asked,...previous}=card;
       const at=new Date().toISOString();
       appendStream(this.home,`cards/${key}/events.jsonl`,{...previous,result:{...result,reviewedSha,reviewedShaSource,at,by},revision:card.revision+1,at,by,noteKind:'progress',note:'실행 결과 파일과 지문 등록 (완료 확정과 별개)'});
       return this.get(key);

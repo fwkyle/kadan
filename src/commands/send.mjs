@@ -24,6 +24,8 @@ import { shellQuote } from "../mail-instructions.mjs";
 import { isMailTransfer } from "../mail-routing.mjs";
 import { createMailGenerations } from "../mail-generation.mjs";
 import { guardedSend } from "../cli-guarded-send.mjs";
+import { BRIEF_RECORD_RETRIES } from "../start-brief.mjs";
+import { isBusy } from "../source-tail.mjs";
 import { pendingCardsFor } from "../cli-start-support.mjs";
 import { sleepStop } from "../lifecycle-tail.mjs";
 import { readActiveHierarchy } from "../hierarchy-register.mjs";
@@ -152,7 +154,7 @@ function deliverMessage(argv, flags, command) {
 
   // 전송 함수를 부르기 전에 난 실패는 위치상 안 간 것이다(KADAN_MAIL_DELIVERY_EXIT 종료 코드 판정용).
   const snapshot = createSendSnapshot(ledgerHome());
-  let receipt, turnClaim = null, entries, startReportAt = null, sendCalled = false, loadHint = () => {}, reopenHint = () => {};
+  let receipt, turnClaim = null, entries, startReportAt = null, sendCalled = false, dispatching = false, loadHint = () => {}, reopenHint = () => {};
   try {
     // 기존 send만 --execution의 발령 추론을 유지한다. mail은 연결 주소로만 사용하며,
     // dispatch는 앞에서 검증한 명시 --task로 기존 발령 검사를 거친다.
@@ -249,6 +251,7 @@ function deliverMessage(argv, flags, command) {
     const outgoing = turnClaim ? message + turnReturnTail(turnClaim) : message;
     try {
       sendCalled = true;
+      dispatching = taskId != null;
       receipt = guardedSend({
         floor,
         session,
@@ -256,6 +259,8 @@ function deliverMessage(argv, flags, command) {
         message: outgoing,
         taskId,
         startReportAt,
+        // 발령만: 화면에 들어간 뒤 원장이 잠겨 있으면 화면에는 다시 넣지 않고 기록만 다시 한다(KDN-TODO-429).
+        ...(dispatching ? {recordRetries: BRIEF_RECORD_RETRIES} : {}),
         mailContext,
         raw:flags.raw===true,
         allowOldRunner:flags["allow-old-runner"],
@@ -278,7 +283,11 @@ function deliverMessage(argv, flags, command) {
     if (error.handedOver) throw error; // 문구와 종료 코드는 cli.mjs가 낸다. 옛 이름을 깨우라는 안내는 붙이지 않는다.
     reopenHint();
     // 종료 코드는 기본 error.exitCode || 1이다. KADAN_MAIL_DELIVERY_EXIT=1로 부른 쪽만 전달 상태별 코드(3·4·5)를 받는다.
-    die(error.delivery==="sent"?`전달은 됐지만 기록 반영 실패: ${error.message}. 자동 재시도하지 마세요`:error.message, mailFailureExitCode(error, process.env, {beforeSend: !sendCalled}));
+    const lost = dispatching && isBusy(error)
+      ? `화면에는 들어갔지만 기록 못 함 — 다시 보내지 말라(원장이 잠겨 발령 기록이 남지 않았다: ${error.message}). ` +
+        `kadan read ${role}로 창을 먼저 확인하라`
+      : `전달은 됐지만 기록 반영 실패: ${error.message}. 자동 재시도하지 마세요`;
+    die(error.delivery==="sent"?lost:error.message, mailFailureExitCode(error, process.env, {beforeSend: !sendCalled}));
   }
   console.log(
     `${floor.name === "tmux" ? "키 전송됨" : "전달됨"}: ${receipt.session} (${receipt.bytes}B, 지문 ${receipt.digest}, 우편ID ${receipt.mailId})` +

@@ -11,6 +11,8 @@
 // - 시작 기록: launchSource "override" + overrideKind "as" + runnerChoice. launchSource에 새 값을 만들지 않는다 — 이 값을 읽는 곳
 //   (비교 보고서·세션 출처 분류)이 값 목록을 고정해 두어, 새 값은 옛 화면에서 "귀속 불명"으로 보인다.
 import {launchIdentityOf} from './ai-identity.mjs';
+import {launchStart} from './lifecycle-tail.mjs';
+import {rebuildResumeCommand} from './runner-table.mjs';
 import {PROFILE_ROLES, checkChoice, fillLaunchCommand, findBlocked, launchFor, launchForHard, runnerChoices} from './runner-settings.mjs';
 
 export const AS_KIND = 'as';
@@ -84,6 +86,20 @@ export function assertAsRelaunchAllowed(settings, start, hint) {
   const role = roleOfProfile(start.roleProfile);
   if (!role) refuse(`시작 기록의 프로필(${start.roleProfile ?? '없음'})로는 검사할 수 없다`);
   try { checkChoice(settings, role, choice); } catch (error) { refuse(error.message); }
+}
+
+// `--as … --resume <대화ID>`: 잠재움 기록에 실패한 --as 역할을 같은 대화로 다시 여는 길이다(commands/sleep.mjs recoverCommand, KDN-TODO-040).
+// 이 역할이 직전에 같은 프로필·같은 값의 --as로 떴을 때만 받는다: 직접 고른 표시와 검수 대상을 그 시작 기록에서 이어 적기 때문이다.
+// 값이 지금도 쓸 수 있는지(등록·강도·차단)는 부르는 쪽이 launchAs로 먼저 본다. entries는 원장 전체다.
+export function resumeAs({settings, entries, session, profile, choice, conversation}) {
+  const previous = launchStart(entries.filter(entry => entry?.session === session));
+  const same = isAsStart(previous) && previous.roleProfile === profile
+    && ['runner', 'model', 'effort'].every(key => (previous.runnerChoice?.[key] ?? null) === (choice[key] ?? null));
+  if (!same) throw new Error(`--resume 거절: 이 역할의 직전 시작 기록이 같은 프로필·같은 값의 --as(${shown(choice)})가 아니다 — 다른 방식으로 뜬 대화는 이 명령으로 잇지 않는다`);
+  const cmd = rebuildResumeCommand(settings, choice.runner, previous.cmd, conversation);
+  const cells = asCarryCells(previous, cmd);
+  if (!Object.keys(cells).length) throw new Error(`--resume 거절: 다시 만든 명령의 실행기·모델이 --as 값(${shown(choice)})과 다르다`);
+  return {cmd, cells};
 }
 
 // 설정값(실행기·모델)을 지금 쓸 수 있는가: 정책 차단과 모델 목록만 본다(강도는 보지 않는다 — 설정에 강도가 없으면 옛 강도를 두는 규칙이 있다).

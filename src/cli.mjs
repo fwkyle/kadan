@@ -76,6 +76,7 @@ import { cmdStart, START_USAGE } from "./commands/start.mjs";
 import { cmdSuper, SUPER_USAGE } from "./commands/super.mjs";
 import { cmdConductor, CONDUCTOR_USAGE } from "./commands/conductor.mjs";
 import { cmdSolo, SOLO_USAGE, SOLO_MAIL_USAGE } from "./commands/solo.mjs";
+import { BRIEF_RECORD_RETRIES } from "./start-brief.mjs";
 import { cmdSend, cmdMail, cmdDispatch, SEND_USAGE } from "./commands/send.mjs";
 import { cmdPlan, PLAN_USAGE } from "./commands/plan.mjs";
 import { cmdDone, DONE_USAGE } from "./commands/done.mjs";
@@ -217,10 +218,11 @@ export const COMMANDS = {
   work:async(args,flags)=>printWorkResult(args,await workCommand(args,flags,{
     home:ledgerHome(),by:resolveLedgerBy({env:process.env}),floor,
     closeRoles:input=>closeWorkRoles({...input,floor,callerRole:process.env.KADAN_ROLE||resolveLedgerBy({env:process.env}),warn:line=>console.error(line)}),
-    send:({role,pid,message,taskId,workKey,executionKey,roleProfile,allowOldRunner,transmit})=>guardedSend({
+    send:({role,pid,message,taskId,workKey,executionKey,roleProfile,allowOldRunner,retryRecord,transmit})=>guardedSend({
       floor:{...floor,send:(name,text,options)=>transmit(()=>floor.send(name,text,options))},
       session:sessionName(role),role,message,taskId,roleProfile,recordedPid:pid,
       ...(allowOldRunner!==undefined?{allowOldRunner}:{}),
+      ...(retryRecord?{recordRetries:BRIEF_RECORD_RETRIES}:{}),
       mailContext:{workKey,executionKey},
     }),
     observeDone:s=>{

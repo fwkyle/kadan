@@ -152,8 +152,9 @@ export class DecisionStore {
  }
  // 감시기·대시보드 읽기 전용: 못 읽는 줄이 있는 결정만 빼고 {decisions, skipped}로 돌려준다. 부르는 쪽은 skipped를 드러내야 한다.
  // 새 꼴 줄 하나로 옛 상주 프로세스가 목록 전체를 버린 사고(2026-12-04) 때문에 나눴다. 쓰는 길에는 쓰지 않는다.
- readList({dashboard=false}={}){
-  return readDecisionList(this.home,{dashboard});
+ // gaps:true면 못 읽은 결정이 어느 역할·업무의 것인지도 준다(decision-reader.mjs decisionGaps).
+ readList({dashboard=false,gaps=false}={}){
+  return readDecisionList(this.home,{dashboard,gaps});
  }
  get(id){const d=this.list().find(d=>d.id===id);if(!d)throw new Error('결정 요청 없음');return d;}
  write(d){appendStream(this.home,'decisions/events.jsonl',d);return d;}

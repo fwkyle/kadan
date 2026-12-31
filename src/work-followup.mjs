@@ -33,10 +33,15 @@ function executionFollowup(work,c,decisions,transfers){
  return item('unspecified','다음 행동 미지정',owner,c.nextAction||'발령·현재 진행·다음 담당을 확인하세요.',c.sentAt);
 }
 
-export function workFollowup(work,executions,{automatic=null,decisions=[],error=null,transfers=[]}={}){
+export function workFollowup(work,executions,{automatic=null,decisions=[],error=null,transfers=[],decisionGap=null,stepGap=()=>decisionGap}={}){
  const steps=executions.map(c=>({...executionFollowup(work,c,decisions,transfers),key:c.key}));
+ // 화면에 실행별로 보일 상태: 못 읽은 결정이 걸렸을 수 있는 실행은 미지정 대신 모름이다. 업무의 다음 행동은 steps로 고르고 맨 끝에서 같은 규칙을 쓴다.
+ const shown=steps.map(s=>{
+  const gap=decisionGap&&s.state==='unspecified'?stepGap(s.key):null;
+  return gap?{...item('unknown','후속 근거 확인 필요',s.owner,gap,s.at),key:s.key}:s;
+ });
  const turnOwner=effectiveTurnOwnership(work,transfers).owner;
- const result=({state,label,owner,next,at})=>({state,label,owner,next,at,executions:steps});
+ const result=({state,label,owner,next,at})=>({state,label,owner,next,at,executions:shown});
  if(['done','cancelled'].includes(work.status))return result(item('closed',work.status==='done'?'업무 완료':'업무 취소',null,'',work.at));
  if(error||executions.some(c=>c.error||c.reportState==='unknown'))return result(item('unknown','후속 근거 확인 필요',work.owner,error||'일부 실행의 연결 근거를 확인하지 못했습니다.'));
  if(work.status==='hold')return result(item('hold','업무 보류',turnOwner||work.owner,work.nextAction||'보류 이유와 재개 조건을 기록하세요.',work.at));
@@ -44,10 +49,11 @@ export function workFollowup(work,executions,{automatic=null,decisions=[],error=
  const auto=automatic&&JSON.stringify(automatic.links)===JSON.stringify(work.executions)&&executions.find(c=>c.key===automatic.current?.key);
  const autoState=automatic?.status==='notifying'?automatic.terminal:automatic?.status;
  const reasons={pass:['confirm','감독 최종 확인 대기','검수 합격 근거와 전체 완료 조건을 확인하세요.'],boundary:['boundary','다음 블록 판단 대기','3라운드가 끝났습니다. 교대·계속·보류를 판단하세요.'],limit:['limit','사용자 결정 요청 필요','전체 라운드 상한에 도달했습니다. 기존 결정 요청 경로로 판단을 요청하세요.'],exception:['exception','예외 확인 필요','자동 전달의 실패·불명확 근거를 확인하세요.']};
- const pending=steps.filter((s,i)=>!closed(executions[i])&&!['ok','failed'].includes(executions[i].reportState));
+ const isPending=(_,i)=>!closed(executions[i])&&!['ok','failed'].includes(executions[i].reportState);
+ const pending=steps.filter(isPending);
  let next;
  if(pending.length){
-  next=pending.length===1?pending[0]:item('parallel','여러 실행의 후속 처리',[...new Set(pending.map(s=>s.owner).filter(Boolean))].join(' · '),pending.map(s=>`${s.label}: ${s.key}`).join(' / '));
+  next=pending.length===1?pending[0]:item('parallel','여러 실행의 후속 처리',[...new Set(pending.map(s=>s.owner).filter(Boolean))].join(' · '),shown.filter(isPending).map(s=>`${s.label}: ${s.key}`).join(' / '));
  }else{
   const round=Math.max(0,...executions.filter(c=>!closed(c)).map(c=>Number(c.round)||0));
   const latest=steps.filter((s,i)=>!closed(executions[i])&&Number(executions[i].round)===round);
@@ -69,5 +75,7 @@ export function workFollowup(work,executions,{automatic=null,decisions=[],error=
  const changed=workFactsOf(work).nextActionChange;
  const newest=Math.max(0,...executions.map(c=>Math.max(time(c.sentAt),time(c.completedAt),time(c.resultAt),time(c.activityAt))),time(auto?automatic.at:null),...decisions.map(d=>time(d.answer?.at||d.at)));
  if(changed&&work.nextAction?.trim()&&time(changed.at)>=newest&&!['decision','answer','unknown'].includes(next.state))next=item('assigned','기록된 다음 행동',turnOwner||work.owner,work.nextAction,changed.at);
+ // 이 업무에 걸렸을 수 있는 결정을 못 읽었으면 할 일이 없다고(미지정) 단정하지 않는다(KDN-TODO-726).
+ if(decisionGap&&next.state==='unspecified')next=item('unknown','후속 근거 확인 필요',next.owner,decisionGap,next.at);
  return result(next);
 }

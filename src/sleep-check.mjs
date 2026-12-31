@@ -7,11 +7,12 @@
 //   3 다른 요청과 겹침: in-progress                                 (역할 잠금, commands/sleep.mjs)
 //   4 소유 확인: pid-mismatch · handover-open
 //   5 깨울 수 없음이 확정(--force 불가): runner-no-resume → no-conversation → cwd-missing
+//   5-1 결정 기록 확인 못 함(--force 불가): decision-unreadable    (못 읽은 결정이 이 역할의 것이거나 누구 것인지 모름)
 //   5-2 깨울 수 있는지 확인 못 함(--force 가능): wake-check-failed  (대화 번호는 찾았는데 나머지 확인이 오류로 끝남)
 //   6 든 일(--force 가능): busy → pending-cards → owned-open-works → waiting-questions → live-children
 //     (등록된 관계표 파일을 읽지 못하면 live-children 자리에 hierarchy-unreadable — 하위가 없다고 보지 않는다)
 //   7 경고(재운다): asked-waiting · open-decision · unread-mail · stored-unchecked
-// 세션이 이미 없는 역할(잠재움으로 기록만)은 5번 묶음만 본다. 든 일(6)은 보지 않는다 — 세션이 없어 끊을 일이 없다.
+// 세션이 이미 없는 역할(잠재움으로 기록만)은 5번 묶음만 본다. 결정 기록(5-1)과 든 일(6)은 보지 않는다 — 세션이 없어 끊을 일이 없다.
 // 자기 세션을 재울 때는 busy를 보지 않는다: 명령을 치는 순간 그 화면은 늘 응답 중이다(2026-12-03 감독 수정-1).
 // 비용: 역할 하나에 대화 번호 조회(프로세스 조회, 상한 3초) 1번 + 카드 요약·업무·결정 목록 읽기 1번씩 + 살아 있는 하위마다 화면 읽기 1번.
 // 원장은 부르는 쪽이 읽은 것을 받는다. 한 번 치고 끝나는 명령에서만 돈다(감시 주기에서 부르지 않는다).
@@ -29,6 +30,7 @@ import {pendingCardsFor} from './cli-start-support.mjs';
 import {mailboxLetters, isAnswerWaiting} from './mailbox-state.mjs';
 import {isDescendant} from './hierarchy.mjs';
 import {readStatusLine} from './watch-status-line.mjs';
+import {decisionGapFor, decisionGapText} from './decision-reader.mjs';
 
 const SESSION_PREFIX = 'kadan-';
 const RETRYABLE = new Set(['timeout', 'lookup-failed']);
@@ -356,7 +358,15 @@ export function checkLiveSleep({home, role, session, floor, entries, owner, sett
   const start = launchStart(entries.filter(entry => entry.session === session));
   const checks = wakeChecks({role, start, conversation: conversation?.conversation ?? null, settings,
     settingsError, deps});
-  refusals.push(...sort5([...five, ...checks.confirmed]), ...checks.unsure);
+  refusals.push(...sort5([...five, ...checks.confirmed]));
+  // 5-1 못 읽은 결정: 이 역할이 물어 둔 것일 수 있으면 "열린 결정 없음"으로 보지 않는다. --force로도 못 넘는다(KDN-TODO-726).
+  const read = deps.decisions(), {decisions: listed, gaps} = Array.isArray(read) ? {decisions: read, gaps: []} : read;
+  const gap = decisionGapFor(gaps, role);
+  if (gap) {
+    refusals.push(refusal('decision-unreadable', `${decisionGapText(gap)} — 이 역할이 kyle에게 물어 둔 결정이 있는지 확인하지 못했다. ` +
+      '결정 기록을 확인한 뒤 다시 시도', false, {lines: gap.lines}));
+  }
+  refusals.push(...checks.unsure);
   // 6 든 일
   const busy = busyChecks({role, session, floor, entries, self, callerRole, prior, deps});
   refusals.push(...busy.refusals);
@@ -367,7 +377,7 @@ export function checkLiveSleep({home, role, session, floor, entries, owner, sett
     warnings.push({code: 'asked-waiting',
       message: `이 역할이 보낸 질문 ${asked.length}통이 답을 기다린다 — 답은 보관되고 깨우면 전달된다`, count: asked.length});
   }
-  const decisions = deps.decisions().filter(decision => decision?.status === 'open' && decision.requestedBy === role);
+  const decisions = listed.filter(decision => decision?.status === 'open' && decision.requestedBy === role);
   if (decisions.length) {
     warnings.push({code: 'open-decision',
       message: `이 역할이 kyle에게 물어 둔 열린 결정 ${decisions.length}건 — 결정은 열린 채 남고, 답은 깨운 뒤 전달된다`,

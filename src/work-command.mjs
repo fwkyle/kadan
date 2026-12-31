@@ -116,7 +116,8 @@ function assignAndDispatch(store,work,before,flags,{home,by,send}){
   exception:flags['allow-old-runner']!==undefined};
  let card;
  // 등록 직후의 초안은 늘 revision 1이다(CardStore.create). 그사이 다른 사람이 바꿨으면 덮어쓰지 않고 거절된다.
- try{card=cards.update(link.key,patch,{revision:1,by,note:flags.note,manual:true});}
+ try{card=cards.update(link.key,patch,{revision:1,by,note:flags.note,manual:true,
+  dispatchRequested:flags.dispatch!=null});}
  catch(error){
   error.unfinished=unfinished;error.expected={status:'draft',revision:1};
   throw error;
@@ -134,7 +135,8 @@ function assignAndDispatch(store,work,before,flags,{home,by,send}){
    const message=flags.dispatch;
    if(typeof send!=='function')throw new Error('이 환경에서는 --dispatch 전송을 할 수 없다');
    const session=`kadan-${role}`,start=readLedger(home).filter(e=>e.kind==='start'&&e.session===session).at(-1);
-   dispatch=send({role,pid:start?.panePid??start?.rottiePid??null,message,taskId:identity.taskIdFor(card),workKey:work.key,executionKey:card.key,
+   // retryRecord: 화면에 들어간 뒤 원장이 잠겨 있으면 기록만 다시 한다(cli.mjs). 같은 send를 쓰는 자동 왕복은 주지 않는다.
+   dispatch=send({role,retryRecord:true,pid:start?.panePid??start?.rottiePid??null,message,taskId:identity.taskIdFor(card),workKey:work.key,executionKey:card.key,
     roleProfile:flags.phase==='review'?'reviewer':'worker',
     ...(flags['allow-old-runner']!==undefined?{allowOldRunner:flags['allow-old-runner']}:{}),
     transmit:fn=>fn()});
