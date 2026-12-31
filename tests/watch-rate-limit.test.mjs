@@ -247,6 +247,44 @@ test('429 뒤 줄이 새 응답인지 확실하지 않으면 지금처럼 재개
   assert.equal(terminal429(after429(between,QUOTA),0)?.blocked,true,name);
  }
 });
+// cbebeb53-1: 창이 좁으면 codex가 답변을 접고 이어지는 줄을 2칸 들여쓴다. 판정은 창 너비와 무관해야 한다.
+const LONG='• You can now safely close the window because all twelve integration tests completed successfully.';
+const folded=(text,width)=>text.slice(2).split(' ').reduce((lines,word)=>{
+ if(lines.at(-1).length+word.length+1>width)lines.push(`  ${word}`);else lines[lines.length-1]+=` ${word}`;
+ return lines;
+},['•']).join('\n');
+test('접힌 영어 답변도 회복된 화면이다: 창 너비가 바뀌어도 예약·재개·한도 경보가 없다',()=>{
+ assert.deepEqual([100,80,60].map(width=>folded(LONG,width).split('\n').length),[1,2,2]);
+ for(const text of [LONG,'• All tests passed. The remaining work is listed in the result file'])
+  for(let width=30;width<=100;width++) for(const error of [failure,QUOTA])
+   assert.deepEqual(tickOnce(after429(folded(text,width),error)),{actions:[],alerts:[]},`${width}칸 ${text}`);
+ // 폭만 바뀌는 순서: 한 번(100→80, 뒤에 작업 중), 되풀이(100→80→60→100→60). 새 429가 없으므로 전송도 없다.
+ const working=`${failure}\n\n• Working (4s • esc to interrupt)\n\n›`;
+ for(const frames of [[100,80,80,null,null],[100,80,60,100,60,60,60]]) {
+  const f=fixture();
+  frames.forEach((width,at)=>{f.seen.screen=width?after429(folded(LONG,width)):working;f.setTime(at*60000);f.tick();});
+  assert.deepEqual([f.entries.map(e=>e.action),f.sent.length],[[],0],String(frames));
+ }
+ // 회복 뒤 실제로 새로 난 429는 지금처럼 한 번 재개한다.
+ const f=fixture();
+ for(let at=0;at<4;at++) {
+  f.seen.screen=at?`${failure}\n\n${folded(LONG,80)}\n\n${failure}\n\n›`:after429(folded(LONG,80));
+  f.setTime(at*60000);f.tick();
+ }
+ assert.equal(f.sent.length,1);
+});
+test('이어지는 줄은 2칸 들여쓴 글만 잇는다: 도구 출력·오류·우편 안내·깊은 출력·빈 줄·다음 항목에서 끊는다',()=>{
+ const head='• Fetched the project page',tail='and every check passed.';
+ assert.equal(terminal429(after429(`${head}\n  ${tail}`),0),null,'대조군: 이어지는 줄');
+ const cut={'└':`  └ ${tail}`,'│':`  │ ${tail}`,'⎿':`  ⎿  ${tail}`,'3칸':`   ${tail}`,'4칸':`    ${tail}`,'1칸':` ${tail}`,'0칸':tail,
+  '빈 줄':`\n  ${tail}`,'안쪽 점':`  • ${tail}`,'❯':`  ❯ ${tail}`,'우편 안내':`  [감시sh] 미확인 우편 1건\n  ${tail}\n  원 작업과 별개입니다.`,
+  '이어진 줄 뒤 └':`  ${tail}\n  └ done`,'이어진 줄 뒤 │':`  ${tail}\n  │ done`,'이어진 줄 뒤 ⎿':`  ${tail}\n  ⎿  done`};
+ for(const mark of ['■','✕','×','ⓘ']) {cut[mark]=`  ${mark} ${tail}`;cut[`이어진 줄 뒤 ${mark}`]=`  ${tail}\n  ${mark} stream error`;}
+ for(const [name,rest] of Object.entries(cut)) assert.equal(terminal429(after429(`${head}\n${rest}`,QUOTA),0)?.blocked,true,name);
+ // 접힌 codex 안내는 이어 붙여도 안내다.
+ for(const text of ['• You did not approve codex to run rg TODO .','• Ran a very long command that ends with a dot .'])
+  for(const width of [12,20,30]) assert.equal(terminal429(after429(folded(text,width),QUOTA),0)?.blocked,true,`${width}칸 ${text}`);
+});
 test('예약 뒤 회복된 화면이 보이면 취소하고, 같은 429 화면이 다시 보여도 예전처럼 다시 예약하지 않는다',()=>{
  const f=fixture();f.tick();
  f.seen.screen=after429(REPLY);f.setTime(1000);f.tick();
