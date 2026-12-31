@@ -35,7 +35,8 @@ function checkedSessions(sessions) {
   return new Map(sessions.map(s => [s.session, s]));
 }
 
-// 역할이 아직 들고 있는 일: 미완료 카드(담당·해결 담당) → 미완료 업무(책임 감독·다음 담당) → done 없는 발령 순서로 첫 이유만 남긴다.
+// 역할이 아직 들고 있는 일: 미완료 카드(담당·해결 담당) → 미완료 업무(책임 감독·다음 담당) → done 없는 발령(끝난 카드 것은 뺀다)
+// 순서로 첫 이유만 남긴다.
 // 관계표 정리(아래 planHierarchyPrune)와 대시보드 지도(dashboard/status.mjs의 held)가 이 함수 하나를 같이 쓴다 —
 // 지도에서 "든 일 없음"으로 뺀 최상위 역할을 정리가 다른 기준으로 붙잡지 않게 하기 위해서다(2026-11-26).
 // displayed는 buildCardCenter가 만든 카드(status·displayState·role·resolutionOwner·key)다. 파일·프로세스 조회는 없다.
@@ -46,12 +47,14 @@ export function heldRoles({ displayed, works, entries, identity }) {
   // 이미 마감된 업무(done·cancelled)에 속한 옛 카드·발령은 역할을 붙잡지 않는다(감시 범위 inactive와 같은 기준).
   const closedWorkCards = new Set(works.filter(w => ['done', 'cancelled'].includes(w.status))
     .flatMap(w => (w.executions ?? []).map(e => e.key)));
+  // 저장 상태와 화면 상태가 모두 끝난 카드. 그 카드의 발령은 done이 없어도 역할을 붙잡지 않는다(KDN-TODO-491): 완료 뒤 다시 보낸
+  // 발령은 첫 완료만 인정돼 짝이 영영 없다. 카드를 닫은 뒤의 새 발령은 화면 상태가 미완료라 여기 들지 않는다.
+  const closedCards = new Set();
   for (const card of displayed) {
     if (closedWorkCards.has(card.key)) continue;
-    if (!closedForPrune(card.status) || !closedForPrune(card.displayState)) {
-      keep(card.role, '미완료 카드');
-      keep(card.resolutionOwner, '미완료 카드');
-    }
+    if (closedForPrune(card.status) && closedForPrune(card.displayState)) { closedCards.add(card.key); continue; }
+    keep(card.role, '미완료 카드');
+    keep(card.resolutionOwner, '미완료 카드');
   }
   for (const work of works) if (!['done', 'cancelled'].includes(work.status)) {
     const current = withEffectiveOwner(work, entries);
@@ -62,7 +65,9 @@ export function heldRoles({ displayed, works, entries, identity }) {
     if (!['send', 'done'].includes(entry.kind) || !entry.role || !entry.taskId || entry.transport === 'mailbox') continue;
     if (taskConnectionError(entry)) { keep(entry.role, '카드 연결 모름'); continue; }
     const key = `${entry.role}\0${taskEventKey(entry)}`;
-    if (closedWorkCards.has(identity.resolve(entry.taskId, entry.executionKey).key)) continue;
+    // 카드를 찾지 못한 발령은 주소(key)가 없어 두 목록에 걸리지 않고 계속 붙잡는다.
+    const card = identity.resolve(entry.taskId, entry.executionKey).key;
+    if (closedWorkCards.has(card) || closedCards.has(card)) continue;
     if (entry.kind === 'send') pending.set(key, entry.role);
     else pending.delete(key);
   }

@@ -5,7 +5,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { planHierarchyPrune, pruneHierarchy, hierarchyCommand, PRUNE_GRACE_MS } from '../src/hierarchy-prune.mjs';
+import { heldRoles, planHierarchyPrune, pruneHierarchy, hierarchyCommand,
+  PRUNE_GRACE_MS } from '../src/hierarchy-prune.mjs';
+import { buildCardCenter } from '../src/card-center.mjs';
+import { taskIdentity } from '../src/task-identity.mjs';
 import { parseHierarchy } from '../src/hierarchy.mjs';
 import { registerStartedRole } from '../src/hierarchy-register.mjs';
 import { Handover } from '../src/handover.mjs';
@@ -99,7 +102,9 @@ test('카드 상태와 실제 발령 중 어느 한쪽이라도 미완료면 보
   for (const status of ['assigned','hold','draft','ready']) {
     assert.equal(reason(plan({cards:[{...card,status}]})), '미완료 카드');
   }
-  assert.equal(reason(plan({cards:[{...card,status:'done'}],entries:[...entries,send]})), '미완료 발령');
+  // 끝난 카드라도 그 뒤에 다시 발령했으면 미완료다. 끝난 카드의 옛 발령은 아래 KDN-TODO-491 시험이 본다.
+  const resent=[start('leaf'),{...send,t:old},stop('leaf')];
+  assert.equal(reason(plan({cards:[{...card,status:'done',at:started}],entries:resent})), '미완료 카드');
   const completed=[start('leaf'),send,{...send,kind:'done',result:'ok'},stop('leaf')];
   assert.equal(plan({cards:[{...card,status:'done'}],entries:completed}).removeCount, 1);
   const failed=[start('leaf'),send,{...send,kind:'done',result:'failed',t:old},stop('leaf')];
@@ -113,9 +118,74 @@ test('역할·정식 카드 주소·인계를 구별하여 남은 책임을 보�
   const send={kind:'send',role:'old',taskId:'repo/c',t:started};
   const transfer={kind:'handover',phase:'transferred',from:'old',to:'leaf',taskIds:['repo/c'],t:old};
   assert.equal(reason(plan({cards:[card],entries:[...entries,send,transfer]})), '미완료 카드');
-  assert.equal(reason(plan({cards:[{...card,status:'done'}],entries:[...entries,send,transfer]})), '미완료 발령');
+  assert.equal(plan({cards:[{...card,status:'done'}],entries:[...entries,send,transfer]}).removeCount, 1,
+    '끝난 카드의 발령은 인계받은 역할도 붙잡지 않는다');
   const otherDone={kind:'done',role:'other',taskId:'repo/c',result:'ok',t:old};
   assert.equal(reason(plan({cards:[{...card,status:'done'}],entries:[...entries,send,transfer,otherDone]})), '미완료 카드');
+});
+
+// KDN-TODO-491: 끝난 카드의 done 없는 옛 발령이 꺼진 역할을 '미완료 발령'으로 영구히 붙잡았다(2026-12-31 실측 32개 역할).
+// 발령은 종료 기록 앞에 둔다(종료 뒤 전달은 종료 근거를 지워 다른 이유로 남는다).
+const between = new Date(now - 2.5 * PRUNE_GRACE_MS).toISOString();
+const oldCard = {key:'repo/c',id:'c',role:'leaf',at:old,status:'done'};
+const sent = {kind:'send',role:'leaf',taskId:'c',t:started};
+const lived = (...records) => [start('boss'),start('leaf'),...records,stop('boss'),stop('leaf')];
+const held = (cards, records) => {
+  const {cards:displayed} = buildCardCenter({cards:cards.map(c=>({...c,history:[]})),entries:records,
+    tree:[],runtimeKnown:false,now});
+  return heldRoles({displayed,works:[],entries:records,identity:taskIdentity(cards)});
+};
+
+test('끝난 카드의 done 없는 옛 발령은 꺼진 역할을 붙잡지 않는다', () => {
+  for (const status of ['done','cancelled','superseded','archived']) {
+    const cards=[{...oldCard,status}];
+    assert.equal(held(cards,lived(sent)).has('leaf'), false, status);
+    assert.deepEqual(plan({cards,entries:lived(sent)}).remove.map(r=>r.role), ['leaf'], status);
+    // 업무가 열려 있거나 보류여도 그 안의 끝난 카드는 같다. 업무 책임자는 따로 남는다.
+    for (const work of ['open','hold']) {
+      const works=[{key:'repo/w',owner:'boss',status:work,executions:[{key:'repo/c'}]}];
+      const result=plan({cards,works,entries:lived(sent)});
+      assert.deepEqual([result.remove.map(r=>r.role),reason(result,'boss')], [['leaf'],'미완료 업무'], `${status} ${work}`);
+    }
+  }
+});
+
+test('완료 뒤 같은 실행에 다시 보낸 발령도 카드가 끝났으면 붙잡지 않는다', () => {
+  // 같은 역할·같은 실행은 첫 완료만 인정하므로, 다시 보낸 발령은 완료를 또 적어도 짝이 맞지 않는다(491의 11개 역할).
+  const finished={...sent,kind:'done',result:'ok',t:started}, again={...sent,t:between};
+  for (const records of [lived(sent,finished,again), lived(sent,finished,again,{...finished,t:between})]) {
+    assert.equal(held([oldCard],records).has('leaf'), false);
+    assert.deepEqual(plan({cards:[oldCard],entries:records}).remove.map(r=>r.role), ['leaf']);
+    // 짝: 카드를 닫은 뒤에 다시 보낸 발령이면 화면 상태가 미완료라 계속 붙잡는다.
+    assert.equal(reason(plan({cards:[{...oldCard,at:started}],entries:records})), '미완료 카드');
+  }
+});
+
+test('저장 상태만 끝난 카드, 다시 연 카드, 연결을 모르는 발령은 계속 붙잡는다', () => {
+  // 담당 칸이 다른 역할이라 '미완료 카드'로는 leaf가 잡히지 않는다. 발령 자체가 붙잡는지를 본다.
+  const elsewhere={...oldCard,role:'other'};
+  assert.equal(held([elsewhere],lived(sent)).has('leaf'), false, '견줄 기준: 끝난 카드');
+  for (const status of ['done','cancelled','archived']) {
+    const cards=[{...elsewhere,status,at:started}], records=lived({...sent,t:between});
+    assert.equal(held(cards,records).get('leaf'), '미완료 발령', `${status} 뒤 새 발령: 화면 상태가 미완료`);
+    assert.equal(reason(plan({cards,entries:records})), '미완료 발령', status);
+  }
+  for (const status of ['assigned','ready','draft','hold']) {
+    assert.equal(reason(plan({cards:[{...elsewhere,status}],entries:lived(sent)})), '미완료 발령', `다시 연 카드 ${status}`);
+  }
+  // 끝난 다른 카드가 있어도 주소를 풀지 못한 발령은 남긴다.
+  assert.equal(reason(plan({cards:[oldCard],entries:lived({...sent,taskId:'unregistered'})})), '미완료 발령');
+  assert.equal(reason(plan({cards:[oldCard],entries:lived({...sent,taskId:'missing/card'})})), '카드 연결 모름');
+  const twins=[oldCard,{...oldCard,key:'other/c'}];
+  assert.equal(reason(plan({cards:twins,entries:lived(sent)})), '카드 연결 모름', '짧은 ID가 두 저장소에 있음');
+});
+
+test('끝난 카드의 옛 발령만 있어도 살아 있는 역할과 잠든 역할은 관계표에 남는다', () => {
+  const alive=plan({cards:[oldCard],entries:lived(sent),sessions:[{session:'kadan-leaf',pid:10}]});
+  assert.deepEqual([alive.removeCount,reason(alive)], [0,'살아 있음']);
+  const asleep=[start('boss'),start('leaf'),sent,stop('boss'),{...stop('leaf'),sleep:true,conversation:'c-1'}];
+  const napping=plan({cards:[oldCard],entries:asleep});
+  assert.deepEqual([napping.removeCount,reason(napping)], [0,'잠재움']);
 });
 
 test('실행이 끝나도 열린·보류 업무의 현재 책임자와 다음 담당은 보존한다', () => {
