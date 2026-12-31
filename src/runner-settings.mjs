@@ -577,8 +577,8 @@ export function initSettings(home, {runnersFile = path.join(home, 'agent-runners
       const extra = defaultExtraReviewer(value, roles, readCodexModels);
       if (extra) {
         value.extraReviewers = [extra];
-        notes.push(`추가 검수자에 작업자와 다른 회사 모델 ${extra.model}을 넣었다 — 바꾸거나 비우려면 `
-          + "kadan runners extra-reviewers --set '실행기:모델[:강도],…' --revision N --reason 이유");
+        notes.push(`추가 검수자에 작업자와 다른 회사 모델 ${extra.model}을 넣었다 — 바꾸려면 `
+          + "kadan runners extra-reviewers --set '실행기:모델[:강도],…' --revision N --reason 이유 (비우려면 --set '')");
       }
     }
     write(home, value);

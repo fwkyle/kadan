@@ -28,6 +28,7 @@ test('안내는 사람이 띄웠고 관계표에 없는 조직 역할에만 나�
   const notice = extra => register.unregisteredStartNotice({role: 'lead', creator: '사람', cmd: 'codex', entries, ...extra});
   assert.equal(notice(), '관계표에 올리지 않았습니다. 올리려면 kadan hierarchy add lead @user (상위 역할이 있으면 @user 대신 그 이름)');
   assert.match(notice({roleProfile: 'worker'}), NOTICE);
+  assert.match(notice({role: "a;b'c"}), /add 'a;b'\\''c' @user /, '셸이 달리 읽을 글자는 감싼다');
   for (const [label, extra] of [
     ['역할이 띄움', {creator: 'boss'}],
     ['감시기가 띄움', {creator: 'watch'}],

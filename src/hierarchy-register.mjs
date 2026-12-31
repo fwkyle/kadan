@@ -5,6 +5,8 @@ import fs from "node:fs";
 import { ledgerHome, readLedger } from "./ledger.mjs";
 import { parseHierarchy, USER_RECIPIENT } from "./hierarchy.mjs";
 import { commandWords } from "./ai-identity.mjs";
+import { canonicalRoleName } from "./cli-basics.mjs";
+import { shellQuote } from "./mail-instructions.mjs";
 import { withHierarchyLock } from './hierarchy-lock.mjs';
 import { SOLO_PROFILE, isSoloRole, soloHierarchyRefusal, soloStartEntries } from './solo-guard.mjs';
 
@@ -171,7 +173,9 @@ export function unregisteredStartNotice({ role, creator, cmd, roleProfile, entri
   const table = readActiveHierarchy(entries);
   // 공백 있는 이름은 관계표에 올릴 수 없어 안내할 명령도 없다.
   if (!table || Object.hasOwn(table, role) || /\s/.test(role)) return null;
-  return `관계표에 올리지 않았습니다. 올리려면 kadan hierarchy add ${role} ${USER_RECIPIENT}`
+  // 셸이 달리 읽을 글자가 든 이름은 따옴표로 감싸, 안내를 그대로 복사해 칠 수 있게 한다.
+  const shown = canonicalRoleName(role) === role ? role : shellQuote(role);
+  return `관계표에 올리지 않았습니다. 올리려면 kadan hierarchy add ${shown} ${USER_RECIPIENT}`
     + ` (상위 역할이 있으면 ${USER_RECIPIENT} 대신 그 이름)`;
 }
 
