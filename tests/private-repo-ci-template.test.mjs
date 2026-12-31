@@ -187,6 +187,41 @@ esac
   assert.deepEqual([broken.calls, broken.status === 0], [[], false]);
 });
 
+test('필수 검사가 있는 저장소의 한 줄 예시: 실패 목록은 그대로 넘기고, 없음·조회 오류는 빈 목록이 되지 않아 관문이 거절한다', {
+  skip: spawnSync('jq', ['--version']).status === 0 ? false : 'jq가 없다(예시가 jq를 쓴다)'}, () => {
+  const line = CARDS.split('\n').find(l => l.startsWith('`jq -n --argjson pr ') && l.endsWith('| kadan merge-gate <업무>`'));
+  assert.ok(line, '한 줄 예시가 있다');
+  const script = line.slice(1, -1).replaceAll('<소유자/이름>', 'owner/repo').replaceAll('<소유자>/<이름>', 'owner/repo').replace('<업무>', 'repo/w');
+  assert.doesNotMatch(script, /<|\|\|/);
+  const bin = fs.mkdtempSync(path.join(process.env.KADAN_HOME, 'fake-line-')), seen = path.join(bin, 'gate-input');
+  fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/bash
+case "$1 $2" in
+  "pr checks") printf "%s" "$CHECKS_OUT"; printf "%s" "$CHECKS_ERR" >&2; exit "$CHECKS_CODE" ;;
+  "api --paginate") echo '[]' ;;
+  *) echo '{}' ;;
+esac
+`, {mode: 0o755});
+  fs.writeFileSync(path.join(bin, 'kadan'), '#!/bin/bash\ncat > "$GATE_SEEN"\n', {mode: 0o755});
+  const run = (code, out, err) => {
+    fs.writeFileSync(seen, '(부르지 않음)');
+    spawnSync('bash', ['-c', script], {encoding: 'utf8', timeout: 10_000, env: {...process.env,
+      PATH: `${bin}:${process.env.PATH}`, GATE_SEEN: seen, CHECKS_CODE: String(code), CHECKS_OUT: out, CHECKS_ERR: err}});
+    return fs.readFileSync(seen, 'utf8');
+  };
+  const checks = [{name: 'ci', state: 'FAILURE', bucket: 'fail'}];
+  assert.deepEqual(JSON.parse(run(0, JSON.stringify(checks), '')).requiredChecks, checks);
+  for (const [label, code, err] of [['필수 검사 없음', 1, "no required checks reported on the 'feat/x' branch"],
+    ['네트워크', 1, 'connect: connection refused'], ['인증', 1, 'HTTP 401: Bad credentials'], ['권한', 1, 'HTTP 403: Forbidden']]) {
+    assert.equal(run(code, '', err), '', `${label}: 관문 입력이 빈다`);
+  }
+  // 빈 입력은 실제 관문이 통과시키지 않는다.
+  const home = fs.mkdtempSync(path.join(process.env.KADAN_HOME, 'line-home-'));
+  createDatabase(home); writeStorageMarker(home, 'sqlite');
+  const gate = spawnSync(process.execPath, [CLI, 'merge-gate', 'repo/w'], {input: '', encoding: 'utf8', timeout: 20_000,
+    env: {...process.env, KADAN_HOME: home, KADAN_WINDOW: 'none', KADAN_ROLE: ''}});
+  assert.notEqual(gate.status, 0, gate.stdout);
+});
+
 test('kadan-super 지침: 검사 이름이 없으면 test, PR의 test Check Run 선확인, 없으면 틀부터', () => {
   const line = SUPER.split('\n').find(l => l.includes('기본 이름 `test`로 등록한다'));
   assert.ok(line, '안내 줄이 있다');
