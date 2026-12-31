@@ -22,7 +22,7 @@ import { withEffectiveOwner, effectiveCardRole } from "./handover-state.mjs";
 import { TARGETS } from "./revive.mjs";
 import { stopRole as defaultStopRole } from "./role-stop.mjs";
 import { createSelfStop } from "./self-stop.mjs";
-import { isInPaneTree, readProcessTable } from "./pane-tree.mjs";
+import { readProcessTable } from "./pane-tree.mjs";
 import { confirmIdleBeforeStop } from "./commands/restart.mjs";
 import { floor as defaultFloor } from "./floor.mjs";
 import { startConversationCertainty } from "./conversation-ref.mjs";
@@ -186,8 +186,9 @@ export function closeWorkRoles({ home, work, keep = false, callerRole = "", floo
   } catch (error) { out.skipped.push({ role: "(전체)", reason: `대상 판정 실패: ${error.message}` }); }
   // 자기 세션은 맨 마지막에 넘긴다: 넘겨받은 쪽은 이 명령이 끝나기를 5초만 기다린다(kadan sleep의 sleepOrder와 같은 이유).
   const table = keep || !roles.length ? null : readTable();
-  const isOwn = role => { try { return isInPaneTree(floor.pid(`kadan-${role}`), { table }); } catch { return false; } };
-  if (table) roles = [...roles.filter(role => !isOwn(role)), ...roles.filter(isOwn)];
+  // 순서도 넘길지 정하는 판정(isSelf)과 같은 것으로 정한다.
+  const isOwn = role => { try { return selfStopFor({}, table).isSelf(floor.pid(`kadan-${role}`)); } catch { return false; } };
+  if (table) roles.sort((a, b) => isOwn(a) - isOwn(b));
   for (const role of roles) {
     const session = `kadan-${role}`, input = { home, role, session, work, callerRole, floor };
     let verdict;

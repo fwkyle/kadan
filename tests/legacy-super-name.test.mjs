@@ -187,9 +187,10 @@ test('실제 CLI: 자기 세션 잠재우기를 넘겨받은 프로세스는 옛
   const slept = w.kadan('sleep', OLD, '--self-stop-tail', body(OLD));
   assert.equal(slept.status, 0, slept.all);
   assert.equal(w.rows(SESSION).at(-1).sleep, true);
-  // 문제없이 끝나면 기록 파일을 지운다(KDN-TODO-464). 정규화하지 않은 이름의 파일도 남지 않는다.
-  const logs = fs.existsSync(path.join(ledgerHome(), 'diagnostics')) ? fs.readdirSync(path.join(ledgerHome(), 'diagnostics')) : [];
-  assert.deepEqual(logs.filter(name => name.startsWith('self-stop-')), []);
+  // 가짜 실행기는 대화 파일을 확인할 수 없어 경고가 남으므로 기록 파일을 지우지 않는다(KDN-TODO-464). 파일 이름은 정규화한 세션 이름이다.
+  const dir = path.join(ledgerHome(), 'diagnostics'), logs = fs.readdirSync(dir).filter(name => name.startsWith('self-stop-'));
+  assert.deepEqual(logs, [`self-stop-${SESSION}-999999.log`]);
+  assert.match(fs.readFileSync(path.join(dir, logs[0]), 'utf8'), /"step":"out","text":"경고\(stored-unchecked\)/);
 });
 
 test('실제 CLI: 옛 이름 슈퍼감독도 자기 세션 안에서는 restart할 수 없고, KADAN_ROLE만 같은 바깥 명령은 막지 않는다', {skip}, t => {

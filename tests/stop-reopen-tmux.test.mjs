@@ -230,9 +230,15 @@ test('실제 tmux: 역할이 자기 세션 안에서 kadan sleep하면 넘겨받
   const self = JSON.parse(fs.readFileSync(s.ready + '.self', 'utf8'));
   assert.equal(self.status, 0, self.stderr);
   assert.match(self.stdout, /자기 세션 잠재우기를 분리된 프로세스로 넘김\(기록: .+\)/);
-  // 문제없이 끝났으므로 넘겨받은 쪽의 기록 파일은 남지 않는다(KDN-TODO-464).
+  // 넘겨받은 쪽의 기록 파일: 끄기 직전에 창 밖이었고, 결과 줄이 남는다. 가짜 실행기는 대화 파일을 확인할 수 없어 경고가 남으므로
+  // 성공이어도 지우지 않는다(KDN-TODO-464).
   const logPath = /기록: (.+) — 문제없이 끝나면 지워집니다\)/.exec(self.stdout)[1];
-  until(() => !fs.existsSync(logPath), '기록 파일이 지워졌다');
+  const rows = () => fs.readFileSync(logPath, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+  until(() => rows().at(-1).step === 'done', '넘겨받은 쪽이 끝났다');
+  assert.equal(rows().find(l => l.step === 'before-stop').inPaneTree, false);
+  assert.equal(rows().some(l => l.step === 'out' && /^잠재움: kadan-selfsleep /.test(l.text)), true);
+  assert.equal(rows().some(l => l.step === 'out' && /^경고\(stored-unchecked\)/.test(l.text)), true);
+  assert.equal(rows().at(-1).ok, true);
   // 깨우면 같은 대화다.
   fs.rmSync(s.ready, {force: true});
   const woke = kadan('wake', role);

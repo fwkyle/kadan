@@ -50,7 +50,9 @@ function world({profiles = {}, extraOpenWork = null, panePids = {}} = {}) {
   const done = () => change('repo/w', 'complete', {result: '근거'});
   return {home, store, floor, pids, alive, screens, stopped, stopCalls, stopRole, done, change, mk, link, cards};
 }
-const run = (w, extra = {}) => closeWorkRoles({home: w.home, work: w.store.get('repo/w'), floor: w.floor, stopRole: w.stopRole, callerRole: '감독', ...extra});
+// 프로세스 표는 정해 둔 것을 쓴다(기기 상태와 무관하게): 이 명령은 어느 역할의 세션 안에서도 돌지 않는다.
+const OUTSIDE = () => new Map([[process.pid, {ppid: 1, pgid: 1}]]);
+const run = (w, extra = {}) => closeWorkRoles({readTable: OUTSIDE, home: w.home, work: w.store.get('repo/w'), floor: w.floor, stopRole: w.stopRole, callerRole: '감독', ...extra});
 
 test('마감 뒤 대상 작업자·검수자를 끄고 대화 번호와 다시 열기 안내를 보인다', () => {
   const w = world(); w.done();
@@ -513,8 +515,8 @@ test('KDN-TODO-462 함께 끄기: 끄려는 세션이 자기 세션이면 끄기
   assert.deepEqual(handed[0].body, {closeWork: {key: 'repo/w', callerRole: '감독', pid: '100'}}, '넘겨받은 쪽이 다시 확인할 값');
   assert.match(out.lines.join('\n'), /자기 세션이라 분리된 프로세스가 이어서 끄는 역할 2개: .*\/log\/x/);
   // 넘기기 직전에 상태가 바뀌었으면 넘기지 않는다.
-  const v = world(); v.done(); let isSelfCalls = 0;
-  const late = run(v, {stopRole: realStop, selfStopFor: () => ({isSelf: () => { if (++isSelfCalls === 1) v.screens['kadan-작업A'] = undefined; return true; },
+  const v = world(); v.done();
+  const late = run(v, {stopRole: realStop, selfStopFor: body => ({isSelf: () => { if (body.closeWork) v.screens['kadan-작업A'] = undefined; return true; },
     handoff: () => ({logPath: '/log/y'})})});
   assert.match(late.skipped.find(s => s.role === '작업A').reason, /화면을 읽지 못함/);
 });
@@ -554,4 +556,10 @@ test('KDN-TODO-462 여러 역할을 끌 때 자기 세션은 다른 역할을 �
     selfStopFor: body => createSelfStop(w.home, {table, spawnFn: (exe, args) => { order.push(`handoff:${args[2]}`); return {pid: 777, unref() {}}; }}, body)});
   assert.deepEqual(order, ['stop:kadan-검수B', 'handoff:작업A']);
   assert.deepEqual([out.closed.map(c => c.role), out.handedOff.map(h => h.role)], [['검수B'], ['작업A']]);
+  // 순서는 넘기기를 정하는 판정(selfStop.isSelf)과 같은 것으로 정한다(검수 exec-365e98c8의 재현 모양).
+  const v = world({panePids: {'검수B': '200'}}); v.done();
+  const seen = [], stopV = v.floor.stop;
+  v.floor.stop = s => { seen.push(`stop:${s}`); stopV(s); };
+  run(v, {stopRole: realStop, selfStopFor: () => ({isSelf: pane => String(pane) === '100', handoff: p => { seen.push(`handoff:${p.role}`); return {logPath: '/log/x'}; }})});
+  assert.deepEqual(seen, ['stop:kadan-검수B', 'handoff:작업A']);
 });
