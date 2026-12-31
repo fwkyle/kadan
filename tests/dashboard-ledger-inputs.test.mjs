@@ -727,17 +727,18 @@ test('예열 단계는 다른 프로세스가 조회 캐시를 쥐고 있으면 
   const home = makeHome();
   for (let i = 0; i < 6; i++) appendLedger(probeTask(`s${i}`), home);
   for (const [name, run] of prewarmSteps(home)) {
-    let held = 0;
-    // 첫 청크 뒤에 쥔 잠금은 이벤트 루프가 돌아야 풀린다. 서버를 세운 채 기다리면 풀리지 않아 잠금 오류로 끝난다.
+    let held = 0, stood = 0;
+    // 첫 청크 뒤에 쥔 잠금은 이벤트 루프가 돌아야 풀린다. 서버를 세운 채 기다리면 캐시의 기본 한도 15초를 다 쓴다.
     const pause = async () => {
       if (held++) return;
-      const other = new DatabaseSync(ledgerViewPath(home));
+      const other = new DatabaseSync(ledgerViewPath(home)), from = performance.now();
       other.exec('PRAGMA busy_timeout=0; BEGIN IMMEDIATE');
-      setTimeout(() => { other.exec('ROLLBACK');other.close(); }, 30);
+      setTimeout(() => { stood = performance.now() - from;other.exec('ROLLBACK');other.close(); }, 30);
     };
     const out = await run({pause, retryMs: 5});
     assert.ok(out.chunks > 1 && !out.stopped, `${name}: ${JSON.stringify(out)}`);
     assert.equal(held, out.chunks - 1, `${name}: 잠겨서 못 한 시도는 청크로 세지 않는다`);
+    assert.ok(stood > 0 && stood < 5000, `${name}: 잠긴 동안 서버가 ${Math.round(stood)}ms 섰다`);
   }
   sameTree(home);
 });
