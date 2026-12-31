@@ -811,14 +811,20 @@ test('31 중단 신호의 abort 리스너가 조회·기본 대기마다 쌓이�
     let most = 0, settled = false;
     const watching = runWatch(chat, {intervalS: 0.005, out() {}, err() {}, signal: controller.signal});
     watching.finally(() => { settled = true; }).catch(() => {});
-    const deadline = Date.now() + 5000;
-    while (polls() - from < 6 && !settled && Date.now() < deadline) {
-      most = Math.max(most, listeners(controller.signal));
-      await new Promise(resolve => setTimeout(resolve, 1));
+    try {
+      const deadline = Date.now() + 5000;
+      while (polls() - from < 6 && !settled && Date.now() < deadline) {
+        most = Math.max(most, listeners(controller.signal));
+        await new Promise(resolve => setTimeout(resolve, 1));
+      }
+      assert.ok(polls() - from >= 6, '기본 대기로 여러 바퀴 돌았다');
+      controller.abort();
+      assert.equal(await watching, 'done');
+    } finally {
+      // 위 단언이 던져도 감시를 멈추고 끝까지 기다린다(잠금 반환). 여기서 난 오류가 원래 단언을 가리지 않게 삼킨다.
+      controller.abort();
+      await watching.catch(() => {});
     }
-    assert.ok(polls() - from >= 6, '기본 대기로 여러 바퀴 돌았다');
-    controller.abort();
-    assert.equal(await watching, 'done');
     assert.ok(most <= 1, `바퀴마다 쌓이지 않는다(최대 ${most}개)`);
     assert.equal(listeners(controller.signal), 0);
   } finally { await fake.close(); }

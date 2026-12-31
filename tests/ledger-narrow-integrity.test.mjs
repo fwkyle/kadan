@@ -347,6 +347,12 @@ test('대조는 모델 표지에 기대지 않는다: 표지가 밖인 변형에
     assert.equal(counts.variants.out, 1);
     assert.equal(escapes.length, 1);
     assert.match(escapes[0], /가짜 좁은 읽기 \/ 우편함 \[표지 out\]: 전체 ".+" 좁은 읽기는 받음/);
+    // 표지 없이 온 칸 변형도 똑같이 잡고, 잡았을 때만 계산한 표지를 문구에 단다.
+    const at = rows.findIndex(row => row.value.completionMailId), value = {...rows[at].value, completionMailId: 'x'};
+    const field = compareAll([{name: '가짜 칸 변형', rows: rows.map((row, k) => k === at ? {...row, value} : row), source: rows, at, value}]);
+    assert.equal(field.counts.variants.unlabeled, 1);
+    assert.equal(field.escapes.length, 1);
+    assert.match(field.escapes[0], /가짜 칸 변형 \/ 우편함 \[표지 out\]: 전체 ".+" 좁은 읽기는 받음/);
   } finally {
     READERS[0] = saved;
   }

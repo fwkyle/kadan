@@ -119,37 +119,40 @@ export function rowVariants(rows) {
 // 변형마다 읽기 3종을 전체 읽기와 대조한다. **모델 분류와 무관하게 모든 변형을 엄격하게 본다**:
 // 전체 읽기가 거절하면 좁은 읽기도 같은 문구로 거절해야 하고, 전체 읽기가 받으면 좁은 읽기도 받고 결과가 같아야 한다.
 // 분류(modelOf)는 결과를 읽을 때 쓰는 표지일 뿐 판정에 쓰지 않는다(분류가 틀려도 반례를 놓치지 않게 — 재검수 exec-f499dedf·exec-7145e9ed).
-// 분류가 아직 없는 칸 변형(variant.at·variant.value가 있다)은 여기서 modelOf로 표지를 단다. 줄 변형은 만들 때 모델 안으로 적혀 있다.
+// 줄 변형은 만들 때 모델 안으로 적혀 있다. 칸 변형(variant.at·variant.value가 있다)의 표지는 어긋남을 찾았을 때만 그 문구에 달려고
+// modelOf로 계산한다: 변형마다 저장 함수를 다시 부르면 시험 시간의 40%쯤을 판정에 쓰지 않는 표지에 쓴다(KDN-TODO-106).
+// 계산하지 않은 칸 변형은 counts에서 unlabeled로 센다(과거 원문 줄은 계산 없이 알 수 있어 legacy로 센다).
 // 허용하는 예외는 인계 읽기의 둘뿐이다(HANDOVER_SKIPS·HANDOVER_SKIP_CRASH, 전송 길 좁은 읽기가 같은 문구로 먼저 막는 경우만).
 // escapes = 전체는 거절하는데 좁은 읽기가 받음, differs = 문구가 다르거나 좁은 읽기만 거절하거나 받은 결과가 다름.
 export function compareAll(all) {
   const escapes = [], differs = [];
-  const tally = () => ({in: 0, out: 0, legacy: 0});
+  const tally = () => ({in: 0, out: 0, legacy: 0, unlabeled: 0});
   const counts = {variants: tally(), compared: 0, rejected: 0, rejectedBy: tally(), accepted: 0, skipped: 0, crashSkipped: 0};
   for (const variant of all) {
-    const model = variant.model ?? modelOf(variant.source, variant.at, variant.value);
+    const model = variant.model ?? (variant.source[variant.at].stream === LEGACY ? 'legacy' : 'unlabeled');
     counts.variants[model]++;
+    let mark = model === 'unlabeled' ? null : model;
     const home = build(variant.rows), slimErrors = {};
     for (const [name, narrow, full] of READERS) {
       const wide = outcome(() => full(home)), slim = outcome(() => narrow(home));
       slimErrors[name] = slim.error;
       counts.compared++;
-      const where = `${variant.name} / ${name} [표지 ${model}]`;
+      const where = () => `${variant.name} / ${name} [표지 ${mark ??= modelOf(variant.source, variant.at, variant.value)}]`;
       if (wide.error === undefined) {
         counts.accepted++;
-        if (slim.error !== undefined) differs.push(`${where}: 전체는 받고 좁은 읽기는 "${slim.error}"`);
-        else if (!isDeepStrictEqual(slim.value, wide.value)) differs.push(`${where}: 둘 다 받았지만 결과가 다름`);
+        if (slim.error !== undefined) differs.push(`${where()}: 전체는 받고 좁은 읽기는 "${slim.error}"`);
+        else if (!isDeepStrictEqual(slim.value, wide.value)) differs.push(`${where()}: 둘 다 받았지만 결과가 다름`);
         continue;
       }
       counts.rejected++; counts.rejectedBy[model]++;
       if (slim.error !== undefined) {
-        if (slim.error !== wide.error) differs.push(`${where}: 전체 "${wide.error}" 좁은 "${slim.error}"`);
+        if (slim.error !== wide.error) differs.push(`${where()}: 전체 "${wide.error}" 좁은 "${slim.error}"`);
         continue;
       }
       // 인계 읽기의 예외는 "같은 명령의 준비 읽기(전송 길 좁은 읽기)가 먼저 같은 문구로 막는다"는 전제에서만 허용한다.
       const skip = name === '인계' && (HANDOVER_SKIPS.test(wide.error) ? 'skipped' : HANDOVER_SKIP_CRASH.test(wide.error) ? 'crashSkipped' : null);
       if (skip && slimErrors['전송 길'] === wide.error) { counts[skip]++; continue; }
-      escapes.push(`${where}: 전체 "${wide.error}" 좁은 읽기는 받음${skip ? ` (전송 길 좁은 읽기는 "${slimErrors['전송 길']}")` : ''}`);
+      escapes.push(`${where()}: 전체 "${wide.error}" 좁은 읽기는 받음${skip ? ` (전송 길 좁은 읽기는 "${slimErrors['전송 길']}")` : ''}`);
     }
     fs.rmSync(home, {recursive: true, force: true});
   }
