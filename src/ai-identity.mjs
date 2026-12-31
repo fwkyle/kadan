@@ -49,6 +49,32 @@ export function splitEnvPrefix(command) {
   return { prefix, rest: text.slice(prefix.length) };
 }
 
+// 시작 명령의 실행 파일 이름(경로를 뗀 글자, 따옴표는 셸처럼 벗긴다). 단일 명령으로 확실히 읽힐 때만 돌려주고, 셸 결합·확장·
+// 닫히지 않은 따옴표처럼 commandWords가 거절하는 명령은 null이다. `sh -c 'claude …'`·`env … claude`는 감싼 쪽(sh·env)이 이름이다.
+export function executableNameOf(cmd) {
+  if (!commandWords(cmd)) return null;
+  const word = commandWords(splitEnvPrefix(`${cmd.trim()} `).rest)?.[0] ?? "";
+  const name = word.split("/").pop();
+  return name && !/\s/.test(name) ? name : null;
+}
+
+// 원장 start의 harness 칸에 적고 화면에 보일 이름. 새 기록(describeStartCmd)과 과거 기록 읽기(startDisplay)가 같이 쓴다.
+// 확실히 읽지 못하는 명령은 예전처럼 첫 낱말을 옮기되, 낱말을 통째로 감싼 따옴표만 벗긴다. 자동으로 키를 넣는 판정에는 쓰지 않는다
+// (그 판정은 executableNameOf만 믿는다 — watch-roles.mjs harnessOf).
+export function shownHarnessOf(cmd) {
+  const sure = executableNameOf(cmd);
+  if (sure) return sure;
+  const rest = splitEnvPrefix(`${String(cmd ?? "").trim()} `).rest.trim();
+  // 따옴표로 감싼 첫 낱말은 빈칸까지 한 낱말로 읽는다(`"/opt/my tools/claude" --settings "$HOME/s.json"`).
+  // 이름에 빈칸이 남으면 명령 전체를 감싼 글이라 쓰지 않는다.
+  const quoted = rest.match(/^(?:'([^']*)'|"([^"]*)")(?=\s|$)/);
+  const quotedName = (quoted?.[1] ?? quoted?.[2] ?? "").split("/").pop();
+  if (quotedName && !/\s/.test(quotedName)) return quotedName;
+  const tokens = rest.split(/\s+/);
+  const first = tokens.find(token => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) ?? "";
+  return first.replace(/^(['"])(.*)\1$/, "$2").split("/").pop() || undefined;
+}
+
 function modelOf(args) {
   let model = null;
   for (let i = 0; i < args.length; i++) {

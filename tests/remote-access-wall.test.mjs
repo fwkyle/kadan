@@ -27,9 +27,10 @@ function certsServer() {
 const listen = server => new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const loader = () => ({center: null, entries: [], tree: [], ledgerLines: 0, collectedAt: new Date()});
 
-async function start({remote, certs, cacheSec = 0} = {}) {
+async function start({remote, certs, cacheSec = 0, gui = false} = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-remote-'));
-  const server = createWallServer(loader, {home, cacheSec, remote, remoteOptions: certs ? {certsUrl: certs.url} : undefined});
+  const server = createWallServer(loader, {home, cacheSec, gui, warmAfterMs: 3_600_000, remote,
+    remoteOptions: certs ? {certsUrl: certs.url} : undefined});
   await listen(server);
   const port = server.address().port;
   // fetch는 Host를 못 바꾸므로 http.request로 직접 보낸다.
@@ -204,10 +205,26 @@ test('원격 GET은 https 출처를 같은 출처로 보고, 다른 출처·cros
   } finally { app.close(); certs.server.close(); }
 });
 
-test('F1: 캐시 구분은 URL로 조작할 수 없다 — 로컬→원격, 원격→로컬 양방향 (gui:true, cacheSec>0)', async () => {
+// 서버가 그리는 화면 중 token이 든 것은 화면 빌드를 서빙하지 않는 서버(gui 없음)의 `/`뿐이다. 화면 빌드 서버의 옛 화면(/?legacy=1)에는
+// token이 없어 캐시가 나뉘는지만 x-kadan-cache로 본다.
+test('F1: 화면 빌드 서버의 옛 화면도 로컬과 원격이 캐시를 나눠 쓴다', async () => {
+  const certs = await certsServer();
+  const app = await start({remote: config, certs, cacheSec: 30, gui: true});
+  const hit = async (call, url) => (await call('GET', url)).headers['x-kadan-cache'];
+  try {
+    assert.equal(await hit(app.call, '/?legacy=1'), 'miss');
+    assert.equal(await hit(app.call, '/?legacy=1'), 'hit');
+    assert.equal(await hit(app.remoteCall, '/?legacy=1'), 'miss', '로컬 화면을 원격이 받지 않는다');
+    assert.equal(await hit(app.remoteCall, '/?legacy=1'), 'hit');
+    assert.equal(await hit(app.remoteCall, '/?legacy=1&__remote=1'), 'miss');
+  } finally { app.close(); certs.server.close(); }
+});
+
+test('F1: 캐시 구분은 URL로 조작할 수 없다 — 로컬→원격, 원격→로컬 양방향 (cacheSec>0)', async () => {
   const certs = await certsServer();
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-remote-'));
-  const server = createWallServer(loader, {home, cacheSec: 30, gui: true, warmAfterMs: 3_600_000, remote: config, remoteOptions: {certsUrl: certs.url}});
+  const server = createWallServer(loader, {home, cacheSec: 30, warmAfterMs: 3_600_000, remote: config,
+    remoteOptions: {certsUrl: certs.url}});
   await listen(server);
   const port = server.address().port;
   const call = (url, {host = `127.0.0.1:${port}`, jwt} = {}) => new Promise((resolve, reject) => {
@@ -221,14 +238,14 @@ test('F1: 캐시 구분은 URL로 조작할 수 없다 — 로컬→원격, 원�
   try {
     const secret = JSON.parse(await call('/api/dashboard/session')).token;
     // 로컬 → 원격: 로컬이 `__remote=1`을 붙여 token 든 화면을 캐시에 넣어도 원격 같은 주소는 그걸 받지 않는다.
-    assert.ok((await call('/center?view=a&__remote=1')).includes(secret), '로컬 화면에는 토큰이 있다');
-    assert.ok(!(await remote('/center?view=a')).includes(secret), '로컬→원격 누출 없음');
-    assert.ok(!(await remote('/center?view=a&__remote=1')).includes(secret), '원격이 같은 표시를 붙여도 누출 없음');
+    assert.ok((await call('/?view=a&__remote=1')).includes(secret), '로컬 화면에는 토큰이 있다');
+    assert.ok(!(await remote('/?view=a')).includes(secret), '로컬→원격 누출 없음');
+    assert.ok(!(await remote('/?view=a&__remote=1')).includes(secret), '원격이 같은 표시를 붙여도 누출 없음');
     // 원격 → 로컬: 원격이 먼저 읽은 token 없는 화면을 로컬이 받지 않는다.
-    await remote('/center?view=b');
-    await remote('/center?view=b&__remote=1');
-    assert.ok((await call('/center?view=b&__remote=1')).includes(secret), '원격→로컬 오염 없음');
-    assert.ok((await call('/center?view=b')).includes(secret), '원격→로컬 오염 없음(표시 없음)');
+    await remote('/?view=b');
+    await remote('/?view=b&__remote=1');
+    assert.ok((await call('/?view=b&__remote=1')).includes(secret), '원격→로컬 오염 없음');
+    assert.ok((await call('/?view=b')).includes(secret), '원격→로컬 오염 없음(표시 없음)');
   } finally { server.close(); certs.server.close(); }
 });
 

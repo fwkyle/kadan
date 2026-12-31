@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createDatabase, storageVersion, writeStorageMarker} from '../src/storage.mjs';
-import {WorkStore} from '../src/work-store.mjs';
+import {WorkStore, closableExecution} from '../src/work-store.mjs';
 import {CardStore} from '../src/card-store.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {buildCardCenter} from '../src/card-center.mjs';
@@ -19,6 +19,7 @@ import {createRequire} from 'node:module';
 import {Readable} from 'node:stream';
 import {createCenterHandler} from '../src/center-wall.mjs';
 import {cardCloseReasonCode} from '../src/work-card-close.mjs';
+import {createReadAhead} from '../src/read-ahead.mjs';
 
 const {DatabaseSync} = createRequire(import.meta.url)('node:sqlite');
 
@@ -63,9 +64,45 @@ function fixture() {
   };
   const view = key => buildCardCenter({cards: cards.list(), entries: readLedger(home), tree: [], runtimeKnown: false})
     .cards.find(c => c.key === key);
-  return {home, store, cards, change, patch, makeWork, execution, view};
+  return {home, store, cards, change, patch, makeWork, execution, dispatch, view};
 }
 const complete = f => f.change('complete', {result: '근거'});
+
+// 마감은 감시용 카드 요약(watch-store-cache)을, 화면은 전체 이력을 읽는다. 둘이 같은 답을 내야 한다.
+const thinView = (f, key) => buildCardCenter({cards: createReadAhead(f.home).readCards(), entries: readLedger(f.home),
+  tree: [], runtimeKnown: false}).cards.find(c => c.key === key);
+
+test('담당이 돌아온 카드는 다시 발령해 끝내기 전에는 업무를 닫지 못한다', () => {
+  for (const result of ['ok', 'failed', null]) {
+    const f = fixture(), key = f.execution({runs: [['A', result]]});
+    f.patch(key, {role: 'B'}); tick(); f.patch(key, {role: 'A'}); tick();
+    assert.deepEqual([f.view(key).displayState, thinView(f, key).displayState], ['assigned', 'assigned']);
+    assert.throws(() => complete(f), /끝나지 않은 실행/);
+    // 이 카드에서 이미 완료를 낸 역할에게는 다시 발령할 수 없다(card-store checkSend). 그때는 사람이 카드를 닫는다.
+    if (result) f.patch(key, {status: 'done'}); else f.dispatch(key, [['A', 'ok']]);
+    assert.equal(complete(f).status, 'done');
+  }
+});
+
+test('손으로 완료한 뒤 옛 담당이 늦게 끝내도 화면과 업무 마감의 판정이 같다', () => {
+  for (const result of ['ok', 'failed']) {
+    const f = fixture(), key = f.execution({runs: [['A', null]]});
+    f.patch(key, {role: 'B'}); tick(); f.dispatch(key, [['B', null]]); tick();
+    f.patch(key, {status: 'done'}); tick();
+    appendLedger({kind: 'done', by: 'A', role: 'A', taskId: key.split('/')[1], executionKey: key, result}, f.home);
+    assert.deepEqual([f.view(key).displayState, thinView(f, key).displayState], ['done', 'done']);
+    assert.equal(closableExecution(f.view(key)), true);
+    assert.equal(complete(f).status, 'done');
+  }
+});
+
+test('업무 상태 글의 실패 수는 재배정 전 담당의 실패를 세지 않는다', () => {
+  const f = fixture(), key = f.execution({runs: [['A', 'failed']]});
+  f.patch(key, {role: 'B'}); tick(); f.dispatch(key, [['B', 'ok']]);
+  assert.doesNotMatch(buildWorkStatus(f.home, 'repo/w').content, /실패로 끝난 실행/);
+  complete(f);
+  assert.doesNotMatch(buildWorkStatus(f.home, 'repo/w').content, /실패로 끝난 실행/);
+});
 
 test('complete: 원장 ok인 assigned 실행 카드를 done으로 닫고 닫은 카드를 알린다', () => {
   const f = fixture(), key = f.execution();

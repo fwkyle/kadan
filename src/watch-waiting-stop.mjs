@@ -8,7 +8,7 @@
 // 세션이 사라진 것은 아래 assessWaitingGone이 따로 본다.
 import { WORKER_PHRASES, phraseOfLine, currentStopPhrases } from "./watch-stop-phrases.mjs";
 import { shortDigest, changeDigest } from "./watch-roles.mjs";
-import { workingClockText, withoutWorkingResumeStops } from "./watch-status-line.mjs";
+import { nudgeWakes, workingClockText, withoutWorkingResumeStops } from "./watch-status-line.mjs";
 import { lastLifecycle, startPid } from "./lifecycle-tail.mjs";
 import { watchEntries } from "./watch-ledger-handle.mjs";
 
@@ -53,6 +53,7 @@ export function assessWaitingStops(waitingSessions, observations) {
       id: `waiting-stop:${session}:${entry.executionKey ?? entry.taskId}:${shortDigest(stop.key)}`,
       kind: "대기중정지", level: "AMBER", role, session, taskId: entry.taskId, executionKey: entry.executionKey ?? null,
       dispatcher: entry.by, waitingAt: card.activityAt, waitingNote: waitingNote(card), line: stop.line,
+      ...(phraseOfLine(stop.line)?.resume && !nudgeWakes(seen.screen) ? { nudgeable: false } : {}),
     });
   }
   return alerts;

@@ -53,6 +53,19 @@ const AI_ERROR_REASONS = {
   "report-error": ["결과를 저장하는 중 오류가 남", "점검 기록 폴더 확인"],
 };
 const UNKNOWN_REASON = ["점검 상태를 알 수 없음", "점검 기록 폴더 확인"];
+// 보고 누락은 기기가 바쁠 때도 난다(2026-11-20). 감시기가 그 순회에 이미 잰 기기 메모리(watch-machine-memory.mjs)에서
+// 읽힌 값만 덧붙인다. 15분 뒤 사용자에게 넘기는 글에도 그 값이 그대로 가므로 언제 잰 값인지 함께 적는다.
+// 여기서 새로 재지 않는다. 값이 없으면(복원한 경보·못 읽음) 빈 글이다.
+function machineNote(machine) {
+  const space = [machine?.segmentPct, machine?.pagePct].filter(Number.isFinite);
+  const pressure = { 1: "정상", 2: "경고", 4: "위급" }[machine?.pressure];
+  const parts = [
+    ...(space.length ? [`압축 공간 ${Math.max(...space).toFixed(1)}% 사용`] : []),
+    ...(Number.isFinite(machine?.swapUsedMb) ? [`스왑 ${(machine.swapUsedMb / 1024).toFixed(1)}G`] : []),
+    ...(pressure ? [`압박 단계 ${pressure}`] : []),
+  ];
+  return parts.length ? ` · 처음 경보가 뜬 순회의 맥 메모리: ${parts.join(", ")}` : "";
+}
 const TARGET_UNKNOWN = "대상 상태는 모름(대상이 멈췄다는 뜻이 아님)";
 
 // 문제 판정을 따로 보고했다는 말은 실제 전달 기록이 있을 때만 쓴다.
@@ -66,7 +79,7 @@ function watchAIErrorBody(alert) {
   if (alert.id === "watch-ai:store") return "점검 도구 오류 — 감시 보고 저장소 정리가 연속으로 실패 · 대상들의 상태와는 무관 · 할 일: 원장 잠금·저장소 상태 확인";
   if (alert.reason === "tool-down") {
     const [last] = AI_ERROR_REASONS[alert.lastReason] ?? UNKNOWN_REASON;
-    return `점검 도구 오류 — 감시기의 점검이 여러 대상(${alert.failTargets ?? "?"}개)에서 잇달아 실패(마지막: ${last}${repeated(alert)}) · ${TARGET_UNKNOWN} · 할 일: 점검 기록 폴더와 점검 AI 설정 확인`;
+    return `점검 도구 오류 — 감시기의 점검이 여러 대상(${alert.failTargets ?? "?"}개)에서 잇달아 실패(마지막: ${last}${repeated(alert)}) · ${TARGET_UNKNOWN} · 할 일: 점검 기록 폴더와 점검 AI 설정 확인${machineNote(alert.machine)}`;
   }
   const [happened, todo] = AI_ERROR_REASONS[alert.reason] ?? UNKNOWN_REASON;
   const what = alert.source === "supervisor-health" ? "응답 상태" : alert.source ? "작업 진행" : "상태";
@@ -75,7 +88,7 @@ function watchAIErrorBody(alert) {
   const target = !alert.judgeVerdict ? TARGET_UNKNOWN
     : normalWatchVerdict(alert.judgeVerdict) && !alert.judgeNotify ? `대상은 정상으로 보였음(기록된 판정: ${alert.judgeVerdict})`
       : `기록된 판정: ${alert.judgeVerdict}${alert.judgeNotify && normalWatchVerdict(alert.judgeVerdict) ? " — 알릴 문제로 기록됨" : ""}${abnormalDelivery(alert.judgeDeliveredTo)}`;
-  return `점검 도구 오류 — 감시기가 ${alert.role} ${what} 점검을 끝내지 못함(${happened}${repeated(alert)}) · ${target} · 할 일: ${todo}`;
+  return `점검 도구 오류 — 감시기가 ${alert.role} ${what} 점검을 끝내지 못함(${happened}${repeated(alert)}) · ${target} · 할 일: ${todo}${machineNote(alert.machine)}`;
 }
 
 // 대기 표시 실행의 정지 화면 경보(watch-waiting-stop.mjs) 근거: 대기 표시 시각·사유, 화면의 정지 줄, 왜 지금까지 조용했는지.
@@ -188,9 +201,14 @@ function dialogRoleList(alert) {
   return { roles, text, reasoned: true };
 }
 
-// 멈춤 경보에 붙는 백그라운드 셸 표시 시간. 표시가 상한을 넘겨 이어진 경우에만 값이 있다(끝나지 않는 서버를 띄워 둔 것일 수 있다).
-const backgroundNote = (alert) => Number.isFinite(alert.backgroundMs)
-  ? `, 백그라운드 셸 표시 ${Math.floor(alert.backgroundMs / 60_000)}분째(${alert.backgroundCount ?? "?"}개 — 끝나지 않는 백그라운드일 수 있음)` : "";
+// 멈춤 경보에 붙는 백그라운드 셸·모니터 표시 시간. 표시가 상한을 넘겨 이어진 경우에만 값이 있다
+// (끝나지 않는 서버나 화면 감시를 띄워 둔 것일 수 있다).
+function backgroundNote(alert) {
+  if (!Number.isFinite(alert.backgroundMs)) return "";
+  const [shown, what] = alert.backgroundMonitor ? ["모니터(화면 감시)", "모니터"] : ["백그라운드 셸", "백그라운드"];
+  const minutes = Math.floor(alert.backgroundMs / 60_000), count = alert.backgroundCount ?? "?";
+  return `, ${shown} 표시 ${minutes}분째(${count}개 — 끝나지 않는 ${what}일 수 있음)`;
+}
 
 // 상위가 받는 건 2단이다: 보통은 본인에게 먼저 알렸는데도 그대로인 것이다. 본인 창이 막히는 등으로 1단이 닿지 않았으면
 // (selfUntold, 감시 순회가 적는다) 알렸다고 쓰지 않는다.
@@ -199,6 +217,18 @@ function idleSelfText(alert) {
   if (alert.selfUntold) return "; 본인에게 알린 기록 없음";
   return `; ${Math.floor(alert.idleMinutes / 2)}분 전에 본인에게 알렸으나 그대로`;
 }
+
+// 멈춤 줄에 붙는 이어가기 명령 안내. 실제 `--nudge`가 깨우지 못하는 화면이면(nudgeable: false) 붙이지 않는다.
+const nudgeHint = (alert) => (alert.nudgeable === false ? null : resumeHint(alert.line, alertRole(alert)));
+
+// 창이 막혀 5번 밀려도 넣지 않는 사유와 그 문구. 사람이 그 창에서 고르거나 닫아야 풀린다(강제 차례에도 바닥이 거절한다).
+const HOLD_UNTIL = {
+  KADAN_CHOICE_DIALOG: "그 창이 사람 선택 창에 멈춰 있어 닫힐 때까지 넣지 않음",
+  KADAN_CHOICE_SCREEN_UNREADABLE: "그 창의 화면을 읽지 못해 선택 창인지 확인될 때까지 넣지 않음",
+  KADAN_TRUST_PROMPT: "그 창이 신뢰 확인 창에 멈춰 있어 처리될 때까지 넣지 않음",
+  KADAN_HERDR_TRUST_PROMPT: "그 창이 신뢰 확인 창에 멈춰 있어 처리될 때까지 넣지 않음",
+  KADAN_QUESTION_DIALOG: "그 창이 질문 창에 멈춰 있어 답하거나 닫을 때까지 넣지 않음",
+};
 
 export function formatAlertBody(alert, now = null) {
   if (alert.kind === "감시AI오류") return watchAIErrorBody(alert);
@@ -241,10 +271,10 @@ export function formatAlertBody(alert, now = null) {
     }; 자동 중지 아님)`;
   }
   if (alert.kind === "알림밀림") {
-    // 선택 창 보류는 입력 보호가 아니라서 5번 밀려도 넣지 않는다(사람이 창에서 고르거나 닫아야 풀린다).
-    const after = alert.holdCode === "KADAN_CHOICE_DIALOG" ? "그 창이 사람 선택 창에 멈춰 있어 닫힐 때까지 넣지 않음"
-      : alert.holdCode === "KADAN_CHOICE_SCREEN_UNREADABLE" ? "그 창의 화면을 읽지 못해 선택 창인지 확인될 때까지 넣지 않음"
-        : "5번 밀린 다음 시도에 입력 보호 없이 넣음";
+    // 경보에는 창의 보호 시간이 없어 두 경우를 함께 적는다. 규칙은 notification-guard의 forcedIdleMsFor, 복사 모드 해제는 floor-tmux의 sendTmux다.
+    const after = HOLD_UNTIL[alert.holdCode]
+      ?? "5번 밀린 다음 시도에 입력 보호 없이 넣음. 단 슈퍼감독 창은 마지막 입력 뒤 30초를 기다림. "
+        + "tmux 복사 모드는 해제를 시도해 풀린 것이 확인돼야 넣고, 확인되지 않으면 계속 보류함";
     return `알림이 ${alert.role} 창에 ${alert.holdCount}번 연속 밀림 (사유 ${alert.holdCode}, ${alert.heldSince}부터. ${after})`;
   }
   if (alert.kind === "선택창") {
@@ -300,7 +330,7 @@ export function formatAlertBody(alert, now = null) {
     // 대체 후보가 있을 때만 교대 명령 한 줄(watch-limit-fallback.mjs). 감시기는 세션을 바꾸지 않고 안내만 한다.
     const fallback = alert.kind === "한도" && alert.fallbackLine ? ` · ${alert.fallbackLine}` : "";
     // 입력 한 번이면 이어가는 멈춤 줄(자동 계속 멈춤·로그인 시간 초과)에는 교대 대신 이어가기 명령 안내를 붙인다(보내는 것은 사람).
-    const resume = resumeHint(alert.line, alertRole(alert));
+    const resume = nudgeHint(alert);
     return `${alert.kind} ${alert.session} (${alert.line})${reset ? ` · ${reset}` : ""}${ocx}${fallback}${replace}${resume ? ` · ${resume}` : ""}`;
   }
   if (alert.kind === "보안필터") {
@@ -321,7 +351,7 @@ export function formatAlertBody(alert, now = null) {
   }
   if (alert.kind === "대기중정지") {
     const dispatcher = alert.dispatcher ? `, 발령 ${alert.dispatcher}` : "";
-    const resume = resumeHint(alert.line, alertRole(alert));
+    const resume = nudgeHint(alert);
     const others = alert.otherExecutions ? ` 외 ${alert.otherExecutions}건` : "";
     return `${shownLabel(alert)} ${alert.session} / ${alert.executionKey ?? alert.taskId}${others}`
       + ` (${waitingStopBasis(alert, now)}${dispatcher} — 감독 확인 필요${resume ? `; ${resume}` : ""})`;

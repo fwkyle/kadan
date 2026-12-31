@@ -1,5 +1,6 @@
 import {currentProgressReport} from './human-brief.mjs';
 import {statusLabel,exactStatusLabel} from './status-labels.mjs';
+import {currentRuns} from './card-list-facts.mjs';
 const e=x=>String(x??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
 const state=h=>h.status==='assigned'&&h.noteKind==='progress'&&h.activity?h.activity:h.status;
 export function statusChanges(card){
@@ -27,7 +28,8 @@ export function statusContext(card){
 }
 const validTime=at=>typeof at==='string'&&Number.isFinite(Date.parse(at))?at:null;
 function displayEvidence(card){
- const shown=card.displayState||card.status,runs=card.runs??[];
+ // 표시 상태를 정한 실행만 근거로 든다(card-center.mjs와 같은 기준).
+ const shown=card.displayState||card.status,runs=currentRuns(card);
  const evidence=(text,source,at=null,by=null)=>({text,source,at:validTime(at),by:by||null});
  if(shown==='failed'){
   const failed=runs.filter(r=>r.state==='failed').sort((a,b)=>(Date.parse(a.at)||0)-(Date.parse(b.at)||0)).at(-1);

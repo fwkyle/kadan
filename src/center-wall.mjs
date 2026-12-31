@@ -239,6 +239,15 @@ const activeHierarchy=home=>readHierarchyAt(dashFact(home,v=>v.lastHierarchyPath
 const STATUS_ACTIONS=new Set(['update','execute','complete','cancel','reopen']);
 const lastAutopilotOf=entries=>[...entries].reverse().find(e=>e?.kind==='autopilot')??null;
 
+// 저장·실행을 받는 주소(POST). 서버(wall.mjs)가 없는 주소를 가를 때도 이 목록을 쓴다.
+export const CENTER_POSTS=new Set([
+ '/ask','/secretary/start','/roles/restart','/cards/update','/cards/create','/decisions/answer',
+ '/runners/compare','/runners/set','/runners/preset-save','/runners/machine-save','/runners/preset',
+ '/runners/fallback','/runners/favorite','/runners/preset-add','/runners/preset-rename','/runners/preset-remove',
+ '/runners/preset-import','/runners/preset-export','/runners/runner','/runners/model-add','/runners/model-remove',
+ '/runners/models-list','/runners/idle-hours','/api/autopilot/repos',
+ ...['create','update','link','unlink','execute','mail','complete','cancel','reopen'].map(x=>'/works/'+x),
+]);
 export function createCenterHandler(home, {notify,startSecretary=startSecretaryDefault,ask=askDefault,restart=restartRoleDefault,hierarchy=()=>activeHierarchy(home),sessionAlive=recipientAliveDefault,
  refreshStatus=refreshWorkStatusInBackground,announceAnswer=announceAnswerInBackground,
  readOrigins=createOriginReader()}={}) {
@@ -276,13 +285,7 @@ export function createCenterHandler(home, {notify,startSecretary=startSecretaryD
    }
    return true;
   }
-  if(req.method!=='POST'||![
-    '/ask','/secretary/start','/roles/restart','/cards/update','/cards/create','/decisions/answer',
-    '/runners/compare','/runners/set','/runners/preset-save','/runners/machine-save','/runners/preset','/runners/fallback','/runners/favorite',
-    '/runners/preset-add','/runners/preset-rename','/runners/preset-remove','/runners/preset-import','/runners/preset-export',
-    '/runners/runner','/runners/model-add','/runners/model-remove','/runners/models-list','/runners/idle-hours','/api/autopilot/repos',
-    ...['create','update','link','unlink','execute','mail','complete','cancel','reopen'].map(x=>'/works/'+x),
-  ].includes(url.pathname))return false;
+  if(req.method!=='POST'||!CENTER_POSTS.has(url.pathname))return false;
   const fail=(status,message)=>{res.writeHead(status,{'content-type':'text/plain; charset=utf-8','cache-control':'no-store'});res.end(message)};
   const saved=(location,result)=>{
    if(req.headers.accept?.includes('application/json')){res.writeHead(200,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});res.end(JSON.stringify({location,result}));}

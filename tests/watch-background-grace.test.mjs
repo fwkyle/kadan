@@ -205,3 +205,17 @@ test('KDN-TODO-486: 도구 시간 상한(10분) + 1분까지는 정체 알림도
   const stalls = calls.filter(([source, role]) => source === 'stall' && role === WORKER).map(([, , minute]) => minute);
   assert.equal(stalls[0], 11, JSON.stringify(calls));
 });
+
+// 멈춤 본문은 기다리는 대상을 그대로 말한다: 화면 감시(monitor)를 백그라운드 셸이라고 적지 않는다.
+test('30분 넘긴 대기의 본문은 모니터와 셸을 가려 적고, 원장 줄 모양은 같다', async () => {
+  const text = [MONITOR_LINE, '', ...claudeBox(0)].join('\n');
+  const monitor = await watch({until: 32, screen: () => text});
+  assert.deepEqual(monitor.sent, [[30, BOSS, '멈춤']]);
+  assert.match(monitor.messages[0].message, /모니터\(화면 감시\) 표시 30분째\(1개 — 끝나지 않는 모니터일 수 있음\)/u);
+  assert.doesNotMatch(monitor.messages[0].message, /셸/u);
+  const shell = await watch({until: 32, screen: () => claudeBackground});
+  assert.match(shell.messages[0].message, /백그라운드 셸 표시 30분째\(2개 — 끝나지 않는 백그라운드일 수 있음\)/u);
+  assert.doesNotMatch(shell.messages[0].message, /모니터/u);
+  const keys = out => Object.keys(out.ledger.find(e => e.kind === 'alert' && e.alertKind === '멈춤')).sort();
+  assert.deepEqual(keys(monitor), keys(shell));
+});

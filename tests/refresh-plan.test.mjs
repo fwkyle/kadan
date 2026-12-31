@@ -547,3 +547,25 @@ test('[ea1d8725-6] 이모지 등 인계 본체가 거절할 글자는 선임·--
   refused(() => pickUnusedSuccessorRole({from: 'sample-repo-감독', to: 'sample-🐾', roleProfile: 'conductor'}),
     /--to에는 쓸 수 있는 역할 이름/);
 });
+
+test('TODO-564: codex 아는 옵션의 값이 resume·fork여도 대화 지정으로 보지 않는다', () => {
+  for (const cmd of ['codex --model gpt-6 --profile resume', 'codex --model gpt-6 -p fork', 'codex -p resume --model gpt-6',
+    'codex --profile fork --model gpt-6 --no-alt-screen', 'codex --profile=resume --model gpt-6', "codex -p resume --model gpt-6 '첫 입력'"])
+    assert.equal(freshSessionCommand(cmd), null, cmd);
+  // 모르는 옵션 뒤와 다른 하위 명령 뒤는 추측하지 않고 계속 멈춘다.
+  for (const cmd of ['codex -cfoo=bar resume id', 'codex -p resume -cfoo=bar resume id', 'codex -i a.png -p resume', 'codex exec resume id',
+    'codex -p resume exec resume id'])
+    refused(() => freshSessionCommand(cmd), /codex 대화 지정 위치를 안전하게 확인할 수 없음/);
+  // 진짜 하위 명령은 예전처럼 대화 지정만 뗀다.
+  for (const word of ['resume', 'fork'])
+    assert.deepEqual(freshSessionCommand(`codex -p resume ${word} id --model gpt-6`), {cmd: 'codex -p resume --model gpt-6', dropped: [word, 'id']});
+});
+
+test('e4a4fa6f-1: 작은따옴표가 든 아는 옵션 값 뒤의 --profile resume도 교대를 멈추지 않는다', () => {
+  for (const cmd of [`codex "--cd=/tmp/o'neil" --profile resume`, `codex --config="k='v'" --profile resume`,
+    `codex --cd "/tmp/o'neil" --search -p fork`])
+    assert.equal(freshSessionCommand(cmd), null, cmd);
+  for (const cmd of ['codex -cfoo=bar resume abc', `codex "--cd=/tmp/o'neil" -cfoo=bar resume abc`, 'codex --search=x resume abc',
+    'codex --unknown=x -p resume', 'codex -p=x resume abc'])
+    refused(() => freshSessionCommand(cmd), /codex 대화 지정 위치를 안전하게 확인할 수 없음/);
+});

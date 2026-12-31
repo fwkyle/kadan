@@ -22,7 +22,9 @@ function reader(home, kind, store, metrics) {
   function cardRow(latest, facts) {
     const dir = store.dir(latest.key), row = {...latest, path:path.join(dir, 'card.md')};
     delete row.history;delete row.watchHistorySummary;
-    if (OPEN.has(latest.status)) row.watchHistorySummary = facts;
+    // 닫힌 카드에는 변경 시점만 싣는다: 업무 마감도 이 줄을 읽으므로, 빠지면 전체 이력을 읽는 화면과 판정이 갈린다.
+    row.watchHistorySummary = OPEN.has(latest.status) ? facts
+      : {...facts, transition: null, question: null, answer: null};
     if (latest.artifactLayout === 'card-v1') {
       row.resultPath = path.resolve(dir, 'result.md');row.evidenceDir = path.resolve(dir, 'evidence');
     }

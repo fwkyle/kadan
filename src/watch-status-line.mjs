@@ -6,7 +6,8 @@
 import {waitingLetters} from './mailbox-queries.mjs';
 import {isAnswerWaiting} from './mailbox-state.mjs';
 import { anyStopWordInBottom, phraseOfLine } from "./watch-stop-phrases.mjs";
-import { CLAUDE_WORKING_WORDS, clocklessProgressAbove, joinNoticeRows } from "./claude-limit-line.mjs";
+import { claudeLimitMenu, hasLimitMenuText } from "./claude-limit-menu.mjs";
+import { CLAUDE_WORKING_WORDS, claudeLimitLine, clocklessProgressAbove, joinNoticeRows } from "./claude-limit-line.mjs";
 
 // (b) 멈춤 경보의 코드 기본값. 감시 주기 60초, 정체 기본 5분보다 짧게 둔다. 프로필 키는 더하지 않는다.
 export const IDLE_STOP_AFTER_MS = 4 * 60_000;
@@ -44,7 +45,7 @@ const CODEX_INPUT = /^\s*›\s*(?:Ask Codex to do anything\s*)?$/u;
 //        입력 줄까지 빈 줄뿐), 또는 줄 첫 칸의 상태 머리줄 `• Waiting for background terminal (5m 12s • esc to interrupt) · 1 background terminal running · …`
 //        (경과 시계 괄호 바로 뒤에 표시가 붙고, 그 아래에 다른 `•` 줄이 없다).
 // 실행기 문구가 바뀌어 못 읽으면 표시 없음으로 본다(지금처럼 멈춤이 나는 쪽).
-const CLAUDE_BACKGROUND = /^[✻✶✳✢✽]\s+\S+\s+for\s[^·]+·\s*done\s[^·]*·\s*(\d+)\s+(?:shells?|monitors?)\s+still\s+running\s*$/u;
+const CLAUDE_BACKGROUND = /^[✻✶✳✢✽]\s+\S+\s+for\s[^·]+·\s*done\s[^·]*·\s*(\d+)\s+(shell|monitor)s?\s+still\s+running\s*$/u;
 // 실제 화면의 단독 줄은 모두 빈 줄 아래, 들여쓰기 2칸, 꼬리 전체였다. 그 모양만 읽는다(답 본문에 이어 적은 인용·잘린 인용은 표시가 아니다).
 const CODEX_BACKGROUND_LINE = /^ {2}(\d+)\s+background\s+terminals?\s+running\s+·\s+\/ps to view\s+·\s+\/stop to close\s*$/u;
 const CODEX_BACKGROUND_HEADER = /^•\s+\S.*\((?:\d+h\s+)?(?:\d+m\s+)?\d+s\s*•\s*esc to interrupt\)\s*·\s*(\d+)\s+background\s+terminals?\s+running\b/iu;
@@ -154,6 +155,20 @@ export function withoutWorkingResumeStops(screenText, found) {
   return kept;
 }
 
+// 이 화면을 `kadan claude refresh --nudge`가 깨울 수 있는가. claude-refresh.mjs judgeScreen(limit)과 같은 두 판정이다:
+// 일하는 중이 아니고, 기본 한도·멈춤 줄 판독에 걸린다. 경보 판독은 접힌 우편 아래도 읽어 이보다 넓다(KDN-TODO-1157).
+// 대상이어도 보내기 직전에 거절하는 화면(마지막 입력 줄이 비지 않음·한도 메뉴 일부가 남음)은 뺀다. claude-nudge.mjs
+// inputReady와 같은 검사다. 그 모듈을 불러오면 순환이 생기고 바닥까지 딸려 와서 여기서 본다. 두 판정이 같은지는
+// tests/claude-resume-stop.test.mjs가 고정한다.
+// 온전한 한도 메뉴는 --nudge가 Escape로 닫고 보내므로 빼지 않는다.
+export function nudgeWakes(screenText) {
+  if (typeof screenText !== "string" || readStatusLine(screenText).kind === "working") return false;
+  if (!claudeLimitLine(screenText)) return false;
+  if (claudeLimitMenu(screenText)) return true;
+  const composer = screenText.split("\n").findLast((line) => /^\s*[❯>]/u.test(line));
+  return /^\s*[❯>]\s*$/u.test(composer ?? "") && !hasLimitMenuText(screenText);
+}
+
 // 일하는 줄의 시계 글자 원문(앞뒤 공백 뗌). 일하는 줄이 없거나 그 줄에 시계가 없으면 null.
 // 초 없이 분만 보이는 시계(`2h 06m`)는 clockSec이 null이지만 글자는 순회마다 바뀐다. 그 변화를 보려는 쪽이 쓴다.
 export function workingClockText(screenText) {
@@ -162,6 +177,7 @@ export function workingClockText(screenText) {
 
 // 화면 아래쪽(일하는 표시를 찾는 것과 같은 범위)의 백그라운드 셸 표시. 없으면 null.
 // line: 표시가 있는 줄(앞뒤 공백 뗌, 움직이는 경과 시계 괄호는 뺌). 같은 표시가 이어지는지 비교하는 데 쓴다. count: 표시에 적힌 개수.
+// monitor: 기다리는 것이 셸이 아니라 화면 감시(`monitors still running`)일 때만 true로 붙는다.
 export function backgroundMarker(screenText) {
   const all = screenLines(screenText);
   const bottomStart = Math.max(0, all.length - BOTTOM_LINES);
@@ -175,7 +191,9 @@ export function backgroundMarker(screenText) {
   if (above >= start) {
     const hit = CLAUDE_BACKGROUND.exec(all[above])
       ?? (above === 0 || !all[above - 1].trim() ? CODEX_BACKGROUND_LINE.exec(all[above]) : null);
-    if (hit) return { line: all[above].trim(), count: Number(hit[1]) };
+    if (hit) {
+      return { line: all[above].trim(), count: Number(hit[1]), ...(hit[2] === "monitor" ? { monitor: true } : {}) };
+    }
   }
   // codex 상태 머리줄: 입력 줄 위에서 가장 아래의 `•` 줄만 본다(그 아래의 딸린 줄은 허용). 더 위의 `•` 줄은 지나간 글이다.
   for (let i = anchor - 1; i >= start; i--) {
@@ -320,6 +338,7 @@ export function assessIdleStop(previousStates, observations, {
         idleMs,
         tool: status.tool,
         ...(marker ? { backgroundMs, backgroundCount: marker.count } : {}),
+        ...(marker?.monitor ? { backgroundMonitor: true } : {}),
       };
       alerts.push(state.alert);
     }

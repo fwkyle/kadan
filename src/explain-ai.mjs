@@ -22,7 +22,7 @@ import {bindExec} from './exec-agent.mjs';
 import {runJudgeProcess} from './watch-ai-process.mjs';
 import {EXPLAIN_BY} from './actors.mjs';
 import {answerText, buildExplainPrompt, decisionsByCard, envelopeState, parseBriefOutput} from './explain-input.mjs';
-import {ATTEMPT_RESULTS, buildDiag, errnoOf, pick} from './explain-diag.mjs';
+import {ATTEMPT_RESULTS, buildDiag, errnoOf, pick, templateCauseOf} from './explain-diag.mjs';
 import {watchCardEntries, watchLedgerHandle} from './watch-ledger-handle.mjs';
 
 // 한 주기에 훑는 최근 사건 수. 감시 수집 손잡이의 꼬리 창 길이(watch-collection.mjs WATCH_WINDOW)와 같다.
@@ -303,14 +303,16 @@ export class ExplainAI {
         continue;
       }
       const started = this.now();
-      let seen = null;
+      let seen = null, spawning = false;
       let attempt = {runner: judge.runner, model: judge.model, fallbackIndex: judge.fallbackIndex, result: 'call-failed'};
       try {
         // 도구 없는 에이전트로 묶어야 하는 실행기는 틀 검사와 에이전트 파일 쓰기가 끝난 뒤에만 부른다(실패하면 부르지 않고 다음 후보로).
         bindExec(settings, judge.runner, this.workDir);
         const {command, stdin, env, field} = execCommand(settings, judge.runner, {model: judge.model, effort: judge.effort ?? '', prompt, cwd: this.workDir});
+        spawning = true;
         const res = await this.spawn(command, {input: stdin, timeout: this.timeoutMs, cwd: this.workDir, signal: this.controller.signal,
           reportComplete: () => false, maxBytes: EXPLAIN_MAX_OUTPUT_BYTES, env: {...process.env, ...env}});
+        spawning = false;
         const stderr = String(res.stderr ?? '');
         seen = {stdout: res.stdout, stderr, exitCode: res.status, signal: res.signal};
         if (res.error?.code === 'ETIMEDOUT' || stderr.includes('KADAN_JUDGE_TIMEOUT=1')) attempt.result = 'timeout';
@@ -323,7 +325,12 @@ export class ExplainAI {
           parsed = parseBriefOutput(out);
           attempt.result = parsed.ok ? 'ok' : parsed.reason;
         }
-      } catch { attempt.result = 'template-error'; }
+      } catch (error) {
+        attempt.result = 'template-error';
+        // 부르다 던진 오류는 그 오류의 code를 보지 않는다. 오류 원문은 원장에 넣지 않고 고정 원인 코드만 남긴다.
+        const cause = spawning ? 'spawn-error' : templateCauseOf(error);
+        if (cause) attempt.cause = cause;
+      }
       // 실패한 시도에는 출력 글자를 남기지 않고 구조만 남긴다(explain-diag.mjs). 성공 시도에는 아무것도 남기지 않는다.
       if (attempt.result !== 'ok' && seen) attempt.diag = buildDiag(seen);
       attempt.result = pick(ATTEMPT_RESULTS, attempt.result) ?? 'template-error';
@@ -358,7 +365,11 @@ export class ExplainAI {
       // 오류 메시지에는 읽던 글자가 섞일 수 있어 원장에 넣지 않는다. 고정 코드(와 시스템 오류 코드)만 남긴다.
       // 예외 객체는 칸마다 한 번씩만 읽고(접근 함수·Proxy가 읽을 때 던지거나 값이 바뀔 수 있다), 기록에는 목록 쪽 리터럴만 쓴다.
       let changed = false, errno;
-      try { changed = typeof error?.message === 'string' && error.message.startsWith('카드 변경됨'); errno = changed ? undefined : errnoOf(error); } catch { changed = false; errno = undefined; }
+      try {
+        const message = error?.message;
+        changed = typeof message === 'string' && message.startsWith('카드 변경됨');
+        errno = changed ? undefined : errnoOf(error);
+      } catch { changed = false; errno = undefined; }
       if (!changed) return {outcome: 'failed', reason: errno === undefined ? 'write-failed' : `write-failed:${errno}`};
     }
     try {

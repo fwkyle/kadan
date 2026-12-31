@@ -20,6 +20,9 @@ const CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const SENTINEL = {model: 'KADANMODEL', effort: 'KADANEFFORT', conversation: 'KADANCONVERSATION'};
 const unsupported = (runner, key) => new Error(`이 실행기(${runner})는 ${key} 미지원 — runner-settings.json의 runners.${runner}.${key} 칸이 비어 있다`);
 
+// 한 번 호출(exec) 틀 오류의 고정 구분 코드. 설명 AI가 시도 기록의 cause로 남긴다(explain-diag.mjs TEMPLATE_CAUSES).
+const coded = (code, run) => { try { return run(); } catch (error) { error.code = code; throw error; } };
+
 // 표에서 틀 하나를 꺼낸다. 비었으면 미지원.
 export function runnerTemplate(settings, runner, key) {
   const value = settings?.runners?.[runner]?.[key];
@@ -63,19 +66,25 @@ export const EXEC_PROMPT_ENV = 'KADAN_EXPLAIN_PROMPT';
 export function checkExecTemplate(template) {
   const total = template.split('{prompt}').length - 1;
   const alone = [...template.matchAll(/(?<=^|\s)\{prompt\}(?=\s|$)/g)].length;
-  if (total !== alone) throw new Error('exec 틀의 {prompt}는 앞뒤가 공백인 독립 낱말이어야 한다(따옴표·다른 글자에 붙이지 않는다) — 글은 환경변수로 넘기므로 틀이 따옴표를 칠 필요가 없다');
+  if (total !== alone) {
+    throw Object.assign(new Error('exec 틀의 {prompt}는 앞뒤가 공백인 독립 낱말이어야 한다(따옴표·다른 글자에 붙이지 않는다) — 글은 환경변수로 넘기므로 틀이 따옴표를 칠 필요가 없다'),
+      {code: 'prompt-token-invalid'});
+  }
 }
 
 // 한 번 호출(exec) 틀: {prompt}가 있으면 "$KADAN_EXPLAIN_PROMPT"로 채우고 글은 env로, 없으면 표준 입력으로 보낸다. 글이 명령줄(ps)에 나오지 않는다(환경변수는 같은 사용자의 `ps eww`에는 보일 수 있다).
 // execField 칸이 있으면 표준 출력 JSON에서 그 필드가 답이고, 없으면 표준 출력 전체가 답이다(실행기마다 다른 출력 모양을 코드가 모르게).
 export function execCommand(settings, runner, {model, effort, prompt, cwd}) {
-  const template = runnerTemplate(settings, runner, 'exec');
+  const template = coded('exec-template-missing', () => runnerTemplate(settings, runner, 'exec'));
   checkExecTemplate(template);
   const inArgs = template.includes('{prompt}');
   const text = String(prompt ?? '').replaceAll('\0', '');
-  if (!model && template.includes('{model}')) throw new Error('틀의 {model} 자리에 넣을 값이 없다');
+  if (!model && template.includes('{model}')) {
+    throw Object.assign(new Error('틀의 {model} 자리에 넣을 값이 없다'), {code: 'exec-value-missing'});
+  }
   // 모델·강도를 먼저 채운다: 폴더 값에 든 따옴표가 "이 자리가 따옴표 안인가" 판단에 섞이지 않는다.
-  const command = fillTemplate(fillQuoted(template, {model, effort}), {cwd, prompt: inArgs ? `"$${EXEC_PROMPT_ENV}"` : undefined});
+  const command = coded('exec-value-missing', () => fillTemplate(fillQuoted(template, {model, effort}),
+    {cwd, prompt: inArgs ? `"$${EXEC_PROMPT_ENV}"` : undefined}));
   return {command, stdin: inArgs ? '' : text, env: inArgs ? {[EXEC_PROMPT_ENV]: text} : {}, field: settings.runners[runner].execField || null};
 }
 
@@ -327,7 +336,7 @@ function homePattern(pattern, homeDir) {
 // 비용: `*` 칸마다 폴더 나열 1번 + 그 뒤 칸에서 후보마다 존재 확인 1번(후보 수 = 그 폴더의 항목 수).
 // strict: "없음이 확정"(ENOENT·ENOTDIR)만 없음으로 본다. 하나도 찾지 못했는데 그 밖의 오류(권한 없음 등)로 보지 못한
 // 자리가 있으면 처음 만난 그 오류를 그대로 던진다 — 부르는 쪽이 "없음"과 "확인 못 함"을 가른다. 하나라도 찾으면 던지지 않는다.
-// 기본(strict 아님)은 모든 오류를 없음으로 삼는다(끄기·재시작·인계의 대화 번호 조회가 이 기본을 쓴다).
+// 기본(strict 아님)은 모든 오류를 없음으로 삼는다.
 const ABSENT = new Set(['ENOENT', 'ENOTDIR']);
 export function globPaths(pattern, {strict = false} = {}) {
   let current = ['/'], blocked = null;
@@ -389,20 +398,22 @@ export function findConversation(spec, deps) {
     const found = [];
     for (const pid of deps.pids) {
       const file = expandHome(spec.path.replaceAll('{pid}', pid), homeDir);
-      let json;
+      // 수정 시각을 내용보다 먼저 본다: 읽는 사이 파일이 바뀌면 옛 내용에 새 시각이 붙어 낡은 파일 막기를 지나간다.
+      // 시각을 못 봤는데 내용이 읽히면(그 사이 생긴 파일) mtime이 없어 아래에서 거절한다.
+      let mtime, json;
+      try { mtime = fs.statSync(file).mtimeMs; } catch { /* 없는 파일이면 아래 읽기도 실패해 건너뛴다 */ }
       try { json = deps.readJson(file); } catch { continue; }
-      if (json && typeof json === 'object') found.push({file, json, pid});
+      if (json && typeof json === 'object') found.push({mtime, json, pid});
     }
     if (found.length === 0) throw notYet('이 역할의 프로세스에 묶인 대화 정보 파일이 없다');
     if (found.length > 1) throw withSeen(new Error(`대화 정보 파일이 ${found.length}개라 하나로 확정할 수 없다`), found.map(item => item.json[spec.field]));
-    const {json, file, pid} = found[0];
+    const {json, mtime, pid} = found[0];
     let startedAt;
     try { startedAt = deps.processStartedAt(pid); }
     catch { throw new Error('프로세스 시작 시각을 확인할 수 없다 — 기존 세션을 끄지 않는다'); }
     if (!Number.isFinite(startedAt) || startedAt <= 0) {
       throw new Error('프로세스 시작 시각을 확인할 수 없다 — 기존 세션을 끄지 않는다');
     }
-    const mtime = fs.statSync(file).mtimeMs;
     // ps lstart가 초 아래를 버리므로 같은 초는 허용한다. 이전 초의 파일은 재사용 PID의 낡은 파일이다.
     if (!Number.isFinite(mtime) || Math.floor(mtime / 1000) < Math.floor(startedAt / 1000)) {
       throw new Error('낡은 대화 정보 파일이다 — 현재 프로세스가 시작되기 전에 쓰였다');
@@ -417,7 +428,11 @@ export function findConversation(spec, deps) {
     if (typeof id !== 'string') throw new Error(`대화 정보 파일에 ${spec.field} 값이 없다`);
   }
   if (!CONVERSATION_ID.test(id)) throw new Error('찾은 대화 ID 형식이 안전하지 않다');
-  if (spec.stored && !(deps.exists ?? existsWithGlob)(expandHome(spec.stored.replaceAll('{conversation}', id), homeDir)))
+  // 권한 오류처럼 확인하지 못한 것은 "아직 없음"이 아니다. 거절은 같고 문구만 가른다(conversationAbsent를 달지 않는다).
+  let stored = true;
+  try { if (spec.stored) stored = (deps.exists ?? existsWithGlobStrict)(expandHome(spec.stored.replaceAll('{conversation}', id), homeDir)); }
+  catch { throw withSeen(new Error('대화 폴더를 읽지 못해 확인할 수 없다 — 기존 세션을 끄지 않는다'), [id]); }
+  if (!stored)
     throw withSeen(notYet('다시 열 대화가 아직 저장되지 않았다(첫 입력 전일 수 있다) — 기존 세션을 끄지 않는다'), [id]);
   return id;
 }
