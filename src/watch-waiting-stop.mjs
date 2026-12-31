@@ -83,7 +83,14 @@ export function endedOnPurpose(entries) {
   };
 }
 
-// previous: 세션 → {generation, cycles, open, ended}. 감시기 메모리에만 두고, 열린 경보만 재시작 때 원장에서 이어받는다(세대는 모름).
+// 감시기를 다시 켤 때 원장에 열려 있던 사라짐 경보를 이어받을 상태. last: 그 세션의 마지막 수명 기록, loggedAt: 경보가 적힌 시각.
+// 경보 뒤에 끄기나 새 시작이 적혔으면 앞 세대의 경보라 이어받지 않는다(null). 새 세대의 사라짐을 가리지 않게 한다.
+export function restoredGone(last, loggedAt) {
+  if (last?.kind !== "start" || Date.parse(last.t) > Date.parse(loggedAt)) return null;
+  return { generation: generationOf(last), cycles: WAITING_GONE_CYCLES, open: true, ended: false };
+}
+
+// previous: 세션 → {generation, cycles, open, ended}. 감시기 메모리에만 두고, 열린 경보만 재시작 때 이어받는다(위 restoredGone).
 // 세대가 바뀌면 앞 세대의 셈과 경보를 버리고 처음부터 센다.
 // last(session): 이번 순회가 읽은 원장의 마지막 수명 기록(접힌 상태 조회 한 번). stop이면 셈도 경보도 버린다.
 // confirm(entry, last): 원장을 다시 읽은 결과. 'alert' 알린다 / 'ended' 사라진 것이 아니다(그 세대는 다시 묻지 않는다) /
@@ -99,7 +106,7 @@ export function assessWaitingGone(previous, waitingSessions, observations, { las
   for (const [session, [entry, ...others]] of gone) {
     const seen = last(session), generation = generationOf(seen), kept = previous.get(session);
     if (seen?.kind === "stop") continue;
-    const before = kept && (kept.generation ?? generation) === generation ? kept : null;
+    const before = kept && kept.generation === generation ? kept : null;
     const cycles = (before?.cycles ?? 0) + 1;
     const settled = before?.open === true || before?.ended === true;
     const answer = settled || cycles < WAITING_GONE_CYCLES ? null : confirm(entry, seen);

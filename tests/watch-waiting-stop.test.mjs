@@ -417,6 +417,87 @@ test('481 운영 읽기 경로: 3순회째 목록을 본 직후 복구되거나 
   assert.deepEqual(out, {복구: [], 재시작: []});
 });
 
+// 감시기를 껐다 켜는 사이의 세대(a66a9fb3-1). 같은 격리 홈에서 감시기를 두 번 돌린다: 첫 감시기는 t1의 사라짐을 알리고 꺼진다.
+// between(home 도구): 꺼진 사이의 기록. seen(순회): 두 번째 감시기의 목록에 새 PID 200이 보이는가.
+async function coldRestart({between = () => {}, seen = () => false} = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-waiting-gone-cold-'));
+  createDatabase(home); writeStorageMarker(home, 'sqlite');
+  const store = new CardStore(home);
+  const append = entry => appendLedger({by: BOSS, t: new Date().toISOString(), ...entry}, home);
+  const assign = id => {
+    const {key} = store.create({repo: 'qa', id, repoPath: home, body: '# 지시'});
+    store.update(key, {status: 'assigned', role: WORKER, board: 'qa', scope: '시험 범위',
+      rallyId: id, rallyTitle: '묶음', rallyRound: '1', rallyStep: 'review'}, {revision: 1, note: '배정'});
+    append({kind: 'send', role: WORKER, session: SESSION, taskId: id, executionKey: key});
+    store.update(key, {activity: 'waiting'},
+      {revision: store.get(key).revision, note: WAIT_NOTE, noteKind: 'progress', by: WORKER});
+  };
+  const run = async visible => {
+    const stores = createWatchStoreReaders(home), controller = new AbortController();
+    const records = [], sent = [], reads = Array(7).fill(0);
+    let mailRoles = [], cycle = 0;
+    const reader = createWatchMailReader(home, null,
+      {readCards: stores.cards.read, readWorks: stores.works.read, readRoles: () => mailRoles});
+    await runWatch({signal: controller.signal, intervalMs: 60_000, stallN: 2, stallAfterMs: 300_000,
+      idleMs: 15 * 60_000, parents, routes: new Map(), superRole: TOP, now: () => Date.now() + cycle * 60_000,
+      floor: {list: () => starts.filter(s => s.role !== WORKER || visible(cycle))
+        .map(s => ({session: s.session, pid: s.role === WORKER ? 200 : s.panePid})),
+        read: () => `• 맡긴 결과를 기다립니다. ${'abcdefgh'[cycle]}\n\n${COMPOSER}`, alive: () => true},
+      readEntries: () => { reads[cycle]++; return reader.readEntries(); },
+      readMailLetters: reader.letters, projectEntries: reader.project,
+      rememberObservedRoles: roles => { mailRoles = roles; },
+      readCards: stores.cards.read, readWorks: stores.works.read,
+      sendAlert: (role, message) => {
+        if (message.includes('세션이 사라짐')) sent.push([cycle, role, /qa\/(t\d)/u.exec(message)?.[1]]);
+      },
+      record: entry => {
+        if (entry.kind === 'alert' && entry.id === GONE) records.push([cycle, entry.taskId, entry.resolved === true]);
+        return append(entry);
+      },
+      sendNudge: () => {}, spawn: () => ({status: 0, stdout: ''}), print: () => {},
+      sleep: async () => { await setImmediate(); if (++cycle >= reads.length) controller.abort(); }});
+    return {records, sent, reads};
+  };
+  for (const s of starts) append(s);
+  assign('t1');
+  const {records, sent} = await run(() => false);
+  assert.deepEqual([records, sent], [[[2, 't1', false]], [[2, BOSS, 't1']]], '첫 감시기');
+  between({append, assign});
+  return run(seen);
+}
+// 꺼진 사이에 t1이 끝나 꺼졌고, 같은 이름의 새 세대(PID 200)가 t2를 받아 대기를 표시했다.
+const nextGeneration = ({append, assign}) => {
+  append({kind: 'done', role: WORKER, taskId: 't1', executionKey: 'qa/t1', result: 'ok'});
+  append({kind: 'stop', role: WORKER, session: SESSION});
+  append({...starts[0], panePid: 200, t: new Date().toISOString()});
+  assign('t2');
+};
+
+test('481 감시기 재시작(cold-same): 같은 세대가 계속 없으면 닫지도 다시 알리지도 않고, 원장도 더 읽지 않는다', async () => {
+  assert.deepEqual(await coldRestart(), {records: [], sent: [], reads: [2, 1, 1, 1, 1, 1, 1]});
+});
+
+test('481 감시기 재시작(cold-new): 꺼진 사이 시작한 새 세대가 이미 없으면 옛 알림을 닫고 3순회째에 새로 알린다', async () => {
+  const {records, sent, reads} = await coldRestart({between: nextGeneration});
+  assert.deepEqual([records, sent], [[[0, 't1', true], [2, 't2', false]], [[2, BOSS, 't2']]]);
+  assert.deepEqual(reads, [2, 1, 2, 1, 1, 1, 1], '3순회째 확인 말고는 더 읽지 않는다');
+});
+
+test('481 감시기 재시작(cold-new-seen): 새 세대가 첫 순회에만 보였으면 그 뒤 3순회째에 알린다', async () => {
+  const {records, sent} = await coldRestart({between: nextGeneration, seen: cycle => cycle === 0});
+  assert.deepEqual([records, sent], [[[0, 't1', true], [3, 't2', false]], [[3, BOSS, 't2']]]);
+});
+
+test('481 감시기 재시작(cold-new-resolved): 옛 알림이 이미 닫혔으면 새 세대만 3순회째에 알린다', async () => {
+  const closed = tools => {
+    nextGeneration(tools);
+    tools.append({kind: 'alert', id: GONE, alertKind: '대기중정지', level: 'AMBER', role: WORKER, session: SESSION,
+      taskId: 't1', resolved: true});
+  };
+  const {records, sent} = await coldRestart({between: closed});
+  assert.deepEqual([records, sent], [[[2, 't2', false]], [[2, BOSS, 't2']]]);
+});
+
 test('481: 없던 횟수는 세대마다 따로 센다. 새로 시작한 세대가 또 사라지면 그때부터 3순회다', async () => {
   // 새 세대는 다시 발령받고 다시 대기를 표시했다(from분부터).
   const renewed = from => [{...starts[0], t: stamp(from - 0.5)}, {...dispatch(), t: stamp(from - 0.4)}];

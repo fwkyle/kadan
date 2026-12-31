@@ -446,7 +446,8 @@ export function seedAlertState(entries) {
     }
   }
   // held: 보류 중인 경보의 마지막 기록에 적힌 받는 사람과 보류 사유. 부르는 쪽이 같은 줄을 원장에서 다시 찾지 않게 함께 준다.
-  const active = [], recipients = new Map(), held = new Map();
+  // loggedAt: 열린 경보가 원장에 적힌 시각(문자열). 경보에 칸으로 붙이지 않는다(원장 줄 모양을 바꾸지 않는다).
+  const active = [], recipients = new Map(), held = new Map(), loggedAt = new Map();
   for (const e of latest.values()) {
     if (e.resolved) continue;
     active.push({
@@ -464,9 +465,10 @@ export function seedAlertState(entries) {
     });
     if (e.delivered && e.recipient) recipients.set(e.id, e.recipient);
     if (e.held) held.set(e.id, {recipient: e.recipient, code: e.heldCode});
+    loggedAt.set(e.id, e.t);
   }
   const openSuperFirst = new Map([...superFirst].filter(([id]) => latest.has(id) && !latest.get(id).resolved));
-  return { active, recipients, held, superFirst: openSuperFirst, toldUser };
+  return { active, recipients, held, loggedAt, superFirst: openSuperFirst, toldUser };
 }
 
 export function deliverResolution({

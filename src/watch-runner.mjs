@@ -66,7 +66,7 @@ import { eligibleStallAlerts } from "./watch-judge.mjs";
 import { assessIdleStop, IDLE_STOP_AFTER_MS, hasOpenQuestion } from "./watch-status-line.mjs";
 import { assessHoldWorking, resumeBlockedRoles } from "./watch-hold-working.mjs";
 import {
-  assessWaitingCap, assessWaitingGone, assessWaitingStops, endedOnPurpose, waitingGoneId, WAITING_GONE_CYCLES,
+  assessWaitingCap, assessWaitingGone, assessWaitingStops, endedOnPurpose, restoredGone, waitingGoneId,
 } from './watch-waiting-stop.mjs';
 import { assessSupervisorIdle, buildIdleNudge, waitingExcluder } from "./watch-supervisor.mjs";
 import { superProfiles } from "./super-role.mjs";
@@ -565,9 +565,10 @@ export async function runWatch({
           supervisorHealth.seedUnknown(a.session);
         }
         if (a.id.startsWith('hold-working:')) holdWorkingAlerted.add(a.id.slice('hold-working:'.length));
-        // 열려 있던 대기 세션 사라짐도 이어받는다. 세션이 돌아와 있으면 첫 순회에 닫힌다.
+        // 열려 있던 대기 세션 사라짐도 같은 세대면 이어받는다(이미 읽은 원장만 본다). 세션이 돌아왔거나 세대가 바뀌었으면 첫 순회에 닫힌다.
         if (a.session && a.id === waitingGoneId(a.session)) {
-          waitingGoneStates.set(a.session, {cycles: WAITING_GONE_CYCLES, open: true});
+          const gone = restoredGone(lastLifecycle(entries, a.session), seeded.loggedAt.get(a.id));
+          if (gone) waitingGoneStates.set(a.session, gone);
         }
         // 열려 있던 대기 시간 상한 경보는 재시작 뒤 처음 본 화면을 기준으로 이어 둔다(첫 순회에 닫혔다가 1시간 뒤 다시 울리지 않게).
         if (a.id.startsWith('waiting-cap:')) waitingCapStates.set(a.id, {digest:null, stillMs:0, clockText:null, alert:a});
