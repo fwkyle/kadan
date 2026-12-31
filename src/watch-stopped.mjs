@@ -118,15 +118,16 @@ export function createStoppedWatch({home, intervalMs = 60_000, notify = () => nu
   timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone, store = fileStore(home)}) {
   let state = null, firstTick = true, lastAwakeAt = null;
 
-  // awakeAt: 이 순회를 시작할 때의 깨어 있던 시계. 지난 순회 도중 잠든 시간은 slept로 알 수 없어 두 시계의 차이로 뺀다.
+  // awakeAt: 이 순회를 시작할 때의 깨어 있던 시계. 앞뒤로 읽혔으면 그 차이가 깨어 있던 시간이라, 잠과 일이 섞인 간격(slept)도
+  // 통째로 버리지 않고 깨어 있던 만큼만 센다.
   function passedMs(now, slept, awakeAt) {
     const gap = state.lastAt === null ? 0 : now - state.lastAt;
-    // 꺼져 있던 동안은 멈춘 시간으로 세지 않는다. 켜져 있는 동안의 긴 순회는 센다(잠들었는지는 slept가 알려 준다).
-    const asleep = slept === true || (firstTick && gap > intervalMs * 3);
-    // 한쪽이라도 못 읽었으면 예전처럼 다 센다(진짜 멈춤을 놓치지 않는 쪽).
-    const awake = awakeAt === null || lastAwakeAt === null ? gap : Math.max(0, awakeAt - lastAwakeAt);
+    const awake = Number.isFinite(awakeAt) && Number.isFinite(lastAwakeAt) ? Math.max(0, awakeAt - lastAwakeAt) : null;
     lastAwakeAt = awakeAt;
-    return asleep || gap < 0 ? 0 : Math.min(gap, awake);
+    if (gap < 0) return 0;
+    if (awake !== null) return Math.min(gap, awake);
+    // 시계를 못 읽었으면 잠이 섞인 간격과 꺼져 있던 간격은 버리고, 켜진 채 길어진 순회는 다 센다(진짜 멈춤을 놓치지 않는 쪽).
+    return slept === true || (firstTick && gap > intervalMs * 3) ? 0 : gap;
   }
 
   // 전역 실패: 항목은 그대로 두고 알리지 않는다. 다음에 읽힌 순회에서 이어 판정한다.

@@ -51,15 +51,16 @@ export function runServerRestoreCycle({listSessions, runBase, warn = console.err
 const saveFailedFile = home => path.join(home, 'server-sessions-save-failed');
 const SAVE_KEY = 'server-sessions-save', SAVE_SUBJECT = '서버 세션 목록 저장 상태';
 
-// 이어지는 저장 실패를 어디까지 남겼는가. 읽을 수 없는 표시(옛 판은 시각만 적었다)는 다 남긴 것으로 본다: 다시 울리지 않는다.
+// 이어지는 저장 실패를 어디까지 남겼는가. 옛 판의 표시는 성공 여부 없이 시각뿐이라, 다시 울리지 않게 다 남긴 것으로 본다.
+// 비었거나 깨졌거나 읽지 못한 표시는 이미 알렸는지 모르므로 남기지 않은 것으로 본다.
+const OLD_SAVE_MARK = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
 function saveFailureTold(home) {
   try {
-    const told = {...JSON.parse(fs.readFileSync(saveFailedFile(home), 'utf8'))};
+    const text = fs.readFileSync(saveFailedFile(home), 'utf8').trim();
+    if (OLD_SAVE_MARK.test(text)) return {recorded: true, notified: true};
+    const told = {...JSON.parse(text)};
     return {recorded: told.recorded === true, notified: told.notified === true};
-  } catch (error) {
-    const exists = error.code !== 'ENOENT';
-    return {recorded: exists, notified: exists};
-  }
+  } catch { return {recorded: false, notified: false}; }
 }
 
 function reportSaveFailure({home, now}, ops, warn) {
@@ -74,8 +75,16 @@ function reportSaveFailure({home, now}, ops, warn) {
   if (after.recorded === before.recorded && after.notified === before.notified) return;
   // 표시는 남긴 뒤에 쓴다. 먼저 쓰면 그 사이 프로세스가 죽었을 때 아무 기록 없이 뒤의 실패까지 묻힌다.
   // 주기는 revive.lock2 안에서 하나씩만 돌아 확인과 쓰기 사이에 다른 주기가 끼어들지 않는다.
-  try { fs.writeFileSync(saveFailedFile(home), JSON.stringify(after) + '\n', {mode: 0o600}); }
-  catch { warn('서버 세션 목록 저장 실패 표시 저장 실패'); }
+  // 디스크가 가득 차면 쓰다 만 빈 파일이 남을 수 있어, 임시 파일에 다 쓴 뒤 바꾼다.
+  const file = saveFailedFile(home), tmp = `${file}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(after) + '\n', {mode: 0o600});
+    fs.chmodSync(tmp, 0o600);
+    fs.renameSync(tmp, file);
+  } catch {
+    warn('서버 세션 목록 저장 실패 표시 저장 실패');
+    try { fs.unlinkSync(tmp); } catch { /* 만들지 못했거나 지우지 못함: 다음 쓰기가 같은 이름을 덮는다 */ }
+  }
 }
 
 function reportSaveRecovery({home, now}, ops, warn) {
@@ -100,8 +109,9 @@ function tell(ops, warn, now, fields, message, key, subject, {recorded = false, 
     } catch { warn(`${subject} 원장 기록 실패`); }
   }
   if (!notified) {
-    try { ops.notify(message, {ring: true, key}); notified = true; }
-    catch { warn(`${subject} 알림 전달 실패`); }
+    // 실제 알림 함수는 실패해도 던지지 않고 {error}를 돌려준다.
+    try { notified = !ops.notify(message, {ring: true, key})?.error; } catch { /* 아래에서 함께 알린다 */ }
+    if (!notified) warn(`${subject} 알림 전달 실패`);
   }
   return {recorded, notified};
 }

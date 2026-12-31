@@ -1471,7 +1471,25 @@ test('순회 도중 맥이 잠든 시간은 멈춘 시간에 더하지 않고, �
   // 깨어 있던 시계를 못 읽으면 예전처럼 다 센다. 진짜 멈춤을 놓치지 않는 쪽이다.
   assert.equal(await firstNotice({asleep: 21, awakeNow: () => null}), 31, '시계를 못 읽음');
   let reads = 0;
-  assert.equal(await firstNotice({awakeNow: clock => ++reads % 2 ? clock.awake : null}), 30, '읽다 말다 해도 늦지 않는다');
+  assert.equal(await firstNotice({awakeNow: clock => ++reads % 3 ? clock.awake : null}), 30, '읽다 말다 해도 늦지 않는다');
+});
+
+// slept는 "이 간격에 잠이 섞였다"만 알려 준다. 깨어 있던 시계가 있으면 간격을 통째로 버리지 않고 깨어 있던 만큼만 센다.
+test('잠든 간격도 깨어 있던 시계가 있으면 깨어 있던 시간은 센다. 시계가 없으면 예전처럼 버린다(KDN-TODO-1031)', () => {
+  // 20분 쉰 뒤 480분 간격이 하나 끼고, 그 뒤 몇 순회(분) 만에 알리는지 본다.
+  const after = awakeInGap => {
+    const r = rig({...running('demo/exec-a', MAKER), screens: {[MAKER]: IDLE, [BOSS]: IDLE}});
+    let awake = 0, more = 0;
+    const clock = minutes => awakeInGap === null ? {} : {awakeAt: awake += minutes * MIN};
+    for (let i = 0; i < 20; i++) r.tick(1, clock(1));
+    r.tick(480, {slept: true, ...clock(awakeInGap)});
+    while (!r.sent.length && more < 40) { r.tick(1, clock(1)); more++; }
+    return more;
+  };
+  const without = after(null);
+  assert.equal(after(0), without, '내내 잠든 간격은 버린다');
+  assert.equal(after(1), without - 1, '순회 사이 잠자기: 깨어 있던 1분만 센다');
+  assert.equal(after(6), without - 6, '잠과 6분 일이 섞인 간격: 6분을 잃지 않는다');
 });
 
 test('감시기 연결: 실제 판독기로 순회하면 기록 파일과 맥 알림 한 통이 나오고 원장을 더 읽지 않는다', async t => {

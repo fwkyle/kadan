@@ -243,7 +243,7 @@ export async function runWatch({
   sleepingNotify = null,
   // 30분 넘게 멈춘 곳만 고르는 판정(watch-stopped.mjs). 순회 끝에 이미 읽은 값만 넘긴다. 없으면 하지 않는다.
   stoppedWatch = null,
-  // 맥이 깨어 있던 시간만 가는 시계(awake-clock.mjs). 멈춤 알림만 쓴다. 없거나 못 읽으면 null이다.
+  // 맥이 깨어 있던 시간만 가는 시계(awake-clock.mjs). 순회 시작과 끝에 한 번씩 읽는다. 없거나 못 읽으면 null이다.
   awakeNow = () => null,
   mailHold = null,
   // 보류된 경보를 다시 보내기 전에 지금도 막혔는지 본다: role => {code} 또는 null(commands/watch.mjs watchAlertHold). 없으면 바로 보내 본다.
@@ -453,8 +453,13 @@ export async function runWatch({
   const supervisorHealth = new SupervisorHealth();
   const supervisorLimitCarry = new Map();
   let lastCycleAt = now();
-  // lastCycleAt 뒤로 순회가 일한 시간(ms). 순회 시작 사이의 시간에서 빼야 순회 사이에 멈춰 있던 시간이 남는다.
+  // lastCycleAt 뒤로 순회가 일한 시간(ms). 순회 시작 사이의 시간에서 빼야 멈춰 있던 시간이 남는다.
   let workedMs = 0;
+  // 순회 도중 맥이 잠든 시간은 일한 시간이 아니다(KDN-TODO-1031). 깨어 있던 시계를 한쪽이라도 못 읽었으면 재는 시계(measured)로 센다.
+  const awakeWork = (awakeAt, measured) => {
+    const awakeEnd = awakeNow();
+    return Number.isFinite(awakeAt) && Number.isFinite(awakeEnd) ? Math.max(0, awakeEnd - awakeAt) : measured;
+  };
   let lastCycleRecordedAt = null;
   // 감독 본인에게 보낼 놀고 있음 1단 알림 중 사람이 그 창에서 입력 중이라 미룬 것. 경보가 열려 있는 동안 다음 주기에 다시 시도한다.
   const pendingNudges = new Map();
@@ -503,16 +508,16 @@ export async function runWatch({
   // 이번 주기에 차례 칸 때문에 사용자 대기로 뺀 업무(주기 기록에 남는다).
   let userTurnWaits = [];
   try { while (!signal?.aborted) {
-    let began = null;
+    let began = null, awakeAt = null;
     // 원장 잠금(SQLITE_BUSY)은 원인이 식별된 실패다. 이번 주기만 건너뛰고 다음 주기에 다시 본다. 같은 오류가
     // 3주기 연속이면 멈추고 보고한다(잠긴 규칙 3). 2026-09-24 22:55: 잠금 오류 한 번에 감시가 종료됐다.
     try {
     const cycleAt = now();
     began = measure();
-    const awakeAt = stoppedWatch ? awakeNow() : null;
+    awakeAt = awakeNow();
     const cpuAtStart = cpuUsage();
     // 순회 사이가 크게 벌어졌으면 맥북이 잠들었던 것이다. 잠들기 전후의 인터넷 없음은 이어진 실패로 세지 않는다.
-    // 앞 순회가 일하느라 늦어진 것은 잠이 아니다(순회가 일하는 도중에 잠든 시간은 여기서 가르지 않아 함께 빠진다. 멈춤 알림만 awakeAt으로 가른다).
+    // 앞 순회가 일하느라 늦어진 것은 잠이 아니다. 순회가 일하는 도중에 잠든 시간은 workedMs에 없으므로 여기서 잠든 시간으로 남는다.
     const pausedMs = cycleAt - lastCycleAt - workedMs, slept = pausedMs > intervalMs * 3;
     if (pausedMs > Math.max(60_000, intervalMs * 3)) offlineFailures.clear();
     reads?.begin();
@@ -2089,7 +2094,7 @@ export async function runWatch({
       } catch (error) { console.error(`감시 주기 기록 실패: ${error.message}`); }
     }
     lastCycleAt = cycleAt;
-    workedMs = finished - began;
+    workedMs = awakeWork(awakeAt, finished - began);
     lockFailures = 0;
     } catch (error) {
       watchMetric(metrics, 'sample');
@@ -2097,7 +2102,7 @@ export async function runWatch({
       const changed = isWatchViewChanged(error);
       if (!changed && !isDatabaseBusy(error)) throw error;
       // 건너뛴 순회는 lastCycleAt을 옮기지 않으므로 그 순회가 일한 시간도 더해 둔다.
-      if (began !== null) workedMs += measure() - began;
+      if (began !== null) workedMs += awakeWork(awakeAt, measure() - began);
       lockFailures++;
       const why = changed ? "감시 조회가 다시 만들어져" : "원장 잠금으로";
       print(`[watch] ${why} 이번 주기를 건너뜀 (${lockFailures}/3): ${error.message}`);

@@ -300,7 +300,8 @@ test('닫기 실패는 오류 코드와 가린 문구를 함께 남겨 원인을
   // 비밀값: 자르기 전에 가리므로 잘린 자리에 걸친 값도 남지 않는다.
   const secret = 'A1b2C3d4'.repeat(6);
   for (const text of [`Bearer ${secret}`, `ghp_${secret}`, `sk-${secret}`,
-    `https://discord.com/api/webhooks/123/${secret}`,
+    `https://discord.com/api/webhooks/123/${secret}`, `https://discord.com/api/v10/webhooks/123/${secret}`,
+    `xoxb-123456789012-123456789012-${secret}`, `xoxp-${secret}`,
     `${'y'.repeat(255)} Bearer ${secret}`]) {
     for (const verb of ['close', 'remove']) {
       const {reason} = fail(unknown(`stderr: ${text}`), verb);
