@@ -214,14 +214,17 @@ test('routeHashes는 상한 안에서 전환 지문과 최신 지문을 남기�
  for(let i=0;i<120;i++){f.edit(t=>{t['x-감독']='@user';t[`n-${i}`]='x-감독';});f.h.finish(s.id,{timeout:0});}
  const state=f.h.status(s.id);assert.equal(state.phase,'routes-pending');
  assert.equal(state.routeHashes.length,64);assert.equal(new Set(state.routeHashes).size,64);
- assert.equal(state.routeHashes[0],state.routesHash);assert.equal(state.routeHashes.at(-1),sha(fs.readFileSync(f.hierarchy)));
+ assert.equal(state.routeHashes[0],state.routesHash);
+ assert.equal(state.routeHashes.at(-1),sha(fs.readFileSync(f.hierarchy)));
  f.loaded(s);assert.equal(f.h.finish(s.id,{timeout:0}).phase,'complete');
 });
 test('상한 없이 쌓인 옛 상태 파일도 이어가며, 다음 저장 때 상한으로 줄인다',()=>{
  const f=fixture();const s=f.accepted();f.h.finish(s.id,{timeout:0});
- const old=f.h.status(s.id);old.routeHashes=[old.routesHash,...Array.from({length:200},(_,i)=>sha(`옛 ${i}`))];f.h.save(old);
+ const old=f.h.status(s.id);
+ old.routeHashes=[old.routesHash,...Array.from({length:200},(_,i)=>sha(`옛 ${i}`))];f.h.save(old);
  f.edit(t=>{t['x-감독']='@user';});f.h.finish(s.id,{timeout:0});
- const state=f.h.status(s.id);assert.equal(state.routeHashes.length,64);assert.equal(state.routeHashes[0],state.routesHash);
+ const state=f.h.status(s.id);
+ assert.equal(state.routeHashes.length,64);assert.equal(state.routeHashes[0],state.routesHash);
  assert.equal(state.routeHashes.at(-1),sha(fs.readFileSync(f.hierarchy)));
 });
 test('감시기가 읽은 중간 관계표를 인계가 못 봤어도, 감시기 사본이 전환된 표로 확인되면 다음 주기를 기다리지 않는다',()=>{
@@ -244,7 +247,8 @@ const UNPROVEN={
 };
 for(const [name,options] of Object.entries(UNPROVEN)) test(`감시기 사본으로 확인하지 못하면 기다린다: ${name}`,()=>{
  const f=fixture();const s=f.accepted();movedOn(f,s,options);
- const waiting=f.h.finish(s.id,{timeout:0});assert.equal(waiting.phase,'routes-pending');assert.match(waiting.waiting,/선임 유지/);
+ const waiting=f.h.finish(s.id,{timeout:0});
+ assert.equal(waiting.phase,'routes-pending');assert.match(waiting.waiting,/선임 유지/);
  assert.equal(f.stops.length,0);assert.ok(f.live.has('kadan-p-감독'));
  assert.ok(!f.rows.some(e=>e.kind==='handover'&&e.phase==='transferred'));
  // 감시기가 지금 표를 읽으면 전처럼 끝까지 간다.
@@ -273,6 +277,69 @@ test('이 인계의 인수 확인보다 앞선 감시기 사건은 사본이 전
  const s=f.accepted();
  assert.equal(f.h.finish(s.id,{timeout:0}).phase,'routes-pending');assert.equal(f.stops.length,0);
  f.loaded(s);assert.equal(f.h.finish(s.id,{timeout:0}).phase,'complete');
+});
+// 후임 줄만 있고 선임·하위 줄이 없는 표. 사라진 하위는 정리로 보므로 줄 대조만으로는 전환된 표와 구분되지 않는다.
+const ONLY_SUCCESSOR=JSON.stringify({'비서':'@user','p-감독-2':'@user','else-감독':'@user'});
+const readBy=(f,text)=>{
+ f.rows.push({kind:'hierarchy-loaded',path:f.hierarchy,hash:sha(text),pid:100});snapshot(f,text);
+};
+const drop=role=>t=>{delete t[role];};
+test('인수 확인 뒤라도 전환을 쓰기 전에 감시기가 읽은 표는 사본으로 인정하지 않는다',()=>{
+ for(const pruned of [false,true]){
+  const f=fixture();const s=f.accepted();readBy(f,ONLY_SUCCESSOR);
+  assert.equal(f.h.finish(s.id,{timeout:0}).phase,'routes-pending');
+  // 하위가 전환 뒤 정리돼 하위 줄 대조로는 가릴 수 없어도, 전환 전 사건이라 기다린다.
+  if(pruned)f.edit(drop('p-작업자'));
+  assert.equal(f.h.finish(s.id,{timeout:0}).phase,'routes-pending');assert.equal(f.stops.length,0);
+  f.loaded(s);assert.equal(f.h.finish(s.id,{timeout:0}).phase,'complete');
+ }
+});
+test('옮긴 하위가 지금 표에 있는데 감시기 사본에 없으면 기다리고, 지금 표에서도 정리됐으면 넘어간다',()=>{
+ const f=fixture();const s=f.accepted();f.h.finish(s.id,{timeout:0});
+ readBy(f,ONLY_SUCCESSOR); // 전환 전에 읽은 표가 전환 뒤에야 기록된 경우도 이 모양이다
+ assert.equal(f.h.finish(s.id,{timeout:0}).phase,'routes-pending');assert.equal(f.stops.length,0);
+ f.edit(drop('p-작업자'));assert.equal(f.h.finish(s.id,{timeout:0}).phase,'complete');
+});
+test('전환 때의 감시기 사건 수가 없는 옛 상태 파일은 사본을 쓰지 않고, 직접 확인한 지문으로만 이어간다',()=>{
+ const f=fixture();const s=f.accepted();movedOn(f,s);
+ const old=f.h.status(s.id);delete old.routesPendingLoaded;f.h.save(old);
+ assert.equal(f.h.finish(s.id,{timeout:0}).phase,'routes-pending');assert.equal(f.stops.length,0);
+ f.loaded(s);assert.equal(f.h.finish(s.id,{timeout:0}).phase,'complete');
+});
+test('감시기가 마지막으로 읽은 표가 되돌려진 표면, 앞서 확인한 표를 읽은 기록이 있어도 기다린다',()=>{
+ for(const known of [false,true]){
+  const f=fixture();const s=f.accepted();const original=fs.readFileSync(f.hierarchy,'utf8');
+  f.h.finish(s.id,{timeout:0});f.edit(t=>{t['x-감독']='@user';});const h2=fs.readFileSync(f.hierarchy,'utf8');
+  if(known)f.h.finish(s.id,{timeout:0}); // 인계가 H2를 직접 확인했다
+  readBy(f,h2);readBy(f,original);f.edit(t=>{t['y-감독']='@user';});
+  assert.equal(f.h.finish(s.id,{timeout:0}).phase,'routes-pending',`known=${known}`);assert.equal(f.stops.length,0);
+  assert.ok(!f.rows.some(e=>e.kind==='handover'&&e.phase==='transferred'));
+  f.loaded(s);assert.equal(f.h.finish(s.id,{timeout:0}).phase,'complete');
+ }
+});
+test('상한을 넘긴 옛 상태는 지금 표가 이미 확인한 표여도, 되돌려져 멈춰도 상한으로 줄어든다',()=>{
+ for(const when of ['완료','되돌려짐']){
+  const f=fixture();const s=f.accepted();f.h.finish(s.id,{timeout:0});f.edit(t=>{t['x-감독']='@user';});
+  const now=sha(fs.readFileSync(f.hierarchy)),old=f.h.status(s.id);
+  old.routeHashes=[old.routesHash,now,...Array.from({length:100},(_,i)=>sha(`옛 ${i}`))];f.h.save(old);
+  if(when==='완료'){f.loaded(s);assert.equal(f.h.finish(s.id,{timeout:0}).phase,'complete');}
+  else{f.edit(AFTER_WRITE['선임 줄을 되돌림']);assert.throws(()=>f.h.finish(s.id,{timeout:0}),/선임 보존/);}
+  const {routeHashes,routesHash}=f.h.status(s.id);
+  assert.equal(routeHashes.length,64);assert.equal(routeHashes[0],routesHash);
+  if(when==='완료')assert.equal(routeHashes.at(-1),now);
+ }
+});
+test('다시 확인한 지문은 최신 자리로 옮기고, 달라진 것이 없으면 상태 파일을 다시 쓰지 않는다',()=>{
+ const f=fixture();const s=f.accepted();f.h.finish(s.id,{timeout:0});
+ const base=fs.readFileSync(f.hierarchy,'utf8'),seen=[];
+ const show=i=>{fs.writeFileSync(f.hierarchy,base);f.edit(t=>{t[`n-${i}`]='@user';});
+  seen[i]=sha(fs.readFileSync(f.hierarchy));f.h.finish(s.id,{timeout:0});};
+ for(let i=1;i<=63;i++)show(i);
+ show(1);show(64);
+ const kept=f.h.status(s.id).routeHashes;
+ assert.deepEqual(kept,[f.h.status(s.id).routesHash,...seen.slice(3,64),seen[1],seen[64]]);
+ let saves=0;const save=f.h.save.bind(f.h);f.h.save=state=>{saves++;save(state);};
+ f.h.finish(s.id,{timeout:0});f.h.finish(s.id,{timeout:0});assert.equal(saves,0);
 });
 test('감시기 사본으로 확인된 순간 지금 파일이 되돌려지면 선임을 끄지 않는다',()=>{
  for(const change of Object.values(AFTER_WRITE)) for(const when of ['finish 전','확인된 순간']){

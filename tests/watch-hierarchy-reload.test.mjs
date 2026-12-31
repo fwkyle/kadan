@@ -384,11 +384,11 @@ test('hierarchy-loaded 기록이 잠금 아닌 오류면 감시기는 죽지 않
 const SNAPSHOT = 'watch-hierarchy-snapshot.json';
 
 // reload: 'signal'은 파일 바뀜 신호로 바로 읽는 길, 'cycle'은 주기마다 읽는 길만 쓴다.
-async function snapshotRun(t, {reload, withText = true, blocked = false, failRecord = false}) {
+async function snapshotRun(t, {reload, withText = true, blocked = false, freshHome = false}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-hier-snap-'));
   t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
   const home = path.join(dir, 'home'), file = path.join(dir, 'hierarchy.json'), kept = path.join(home, SNAPSHOT);
-  fs.mkdirSync(home);
+  if (!freshHome) fs.mkdirSync(home);
   if (blocked) fs.mkdirSync(path.join(kept, 'x'), {recursive: true}); // 폴더 위로는 바꿔 끼울 수 없다
   const first = replace(file, {boss: '@user'});
   const rows = [], printed = [], controller = new AbortController();
@@ -403,10 +403,7 @@ async function snapshotRun(t, {reload, withText = true, blocked = false, failRec
     },
     watchHierarchy: reload === 'signal'
       ? () => ({onChange: fn => { fire = fn; }, take: () => changedFlag, close: () => {}}) : null,
-    record: e => {
-      if (failRecord && e.kind === 'hierarchy-loaded') throw new Error('disk I/O error');
-      rows.push({...e, t: new Date().toISOString()});
-    },
+    record: e => rows.push({...e, t: new Date().toISOString()}),
     sendAlert: () => ({ok: true}), print: line => printed.push(line),
     spawn: () => ({status: 0, stdout: ''}), signal: controller.signal,
     sleep: async () => {
@@ -437,6 +434,15 @@ for (const reload of ['signal', 'cycle']) {
     assert.deepEqual(w.loaded, [sha(w.first), sha(w.changed)]);
     assert.equal(w.rows.filter(e => e.id === 'hierarchy:unreadable').length, 0);
     assert.equal(w.printed.filter(line => /관계표 사본 저장 실패/.test(line)).length, 2);
+    assert.deepEqual(fs.readdirSync(w.home).filter(n => n.startsWith(SNAPSHOT)), [SNAPSHOT], '실패해도 임시 파일이 남지 않는다');
+  });
+
+  test(`홈 폴더가 아직 없어도 첫 읽기부터 사본을 남긴다(${reload})`, async t => {
+    const w = await snapshotRun(t, {reload, freshHome: true});
+    assert.equal(w.firstKept, w.first);
+    assert.equal(fs.readFileSync(w.kept, 'utf8'), w.changed);
+    assert.equal(fs.statSync(w.home).mode & 0o777, 0o700);
+    assert.equal(w.printed.filter(line => /사본/.test(line)).length, 0);
   });
 
   test(`원문을 주지 않는 loadHierarchy면 사본을 쓰지 않는다(${reload})`, async t => {
