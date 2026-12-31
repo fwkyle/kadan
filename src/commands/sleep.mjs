@@ -25,6 +25,8 @@ import { legacySuperName, sessionOf } from "../session-ownership.mjs";
 import { createSelfStop, runSelfStopTail } from "../self-stop.mjs";
 import { stopConversationFields, lookupDeps, launchStart } from "../role-conversation.mjs";
 import { launchIdentityOf } from "../ai-identity.mjs";
+import { asCarryCells, isAsStart } from "../start-as.mjs";
+import { shellQuote } from "../mail-instructions.mjs";
 import { confirmIdleScreen, paneInfo } from "./restart.mjs";
 import { handoverInProgress } from "../idle-roles.mjs";
 import {
@@ -91,8 +93,14 @@ function recoverCommand({ role, start, settings, conversation }) {
     const identity = launchIdentityOf(start.cmd);
     if (identity.ok) command = rebuildResumeCommand(settings, identity.harness, start.cmd, conversation);
   } catch { command = null; }
-  const shown = command ? command.replaceAll("'", "'\\''") : `<같은 실행 명령 + 대화 번호 ${conversation}>`;
   const profile = start?.roleProfile ? ` --profile ${start.roleProfile}` : "";
+  // `--as`로 고른 모델로 뜬 역할은 같은 --as 값으로 되돌린다. --cmd로 열면 직접 고른 표시가 사라져 다음 카드 발령이 막힌다(KDN-TODO-040).
+  if (command && isAsStart(start) && Object.keys(asCarryCells(start, command)).length) {
+    const { runner, model, effort } = start.runnerChoice;
+    const spec = shellQuote([runner, model, ...(effort ? [effort] : [])].join(":"));
+    return `kadan start ${role} --as ${spec}${profile} --resume ${conversation} --reason "${RECOVER_REASON}" --no-prompt`;
+  }
+  const shown = command ? command.replaceAll("'", "'\\''") : `<같은 실행 명령 + 대화 번호 ${conversation}>`;
   // resume 꼬리가 붙은 명령은 실행 모델 설정의 새 시작 명령과 달라, 프리셋이 있는 역할이면 start가 --reason을
   // 요구한다(2026-12-03 재검수 43a1617b-1). 이유를 같이 실어 그대로 치면 열리게 한다.
   return `kadan start ${role} --cmd '${shown}'${profile} --reason "${RECOVER_REASON}" --no-prompt`;
@@ -108,7 +116,7 @@ export function sleepDeps(home, floor = defaultFloor, { force = false } = {}) {
     stored: defaultStored,
     cardSummaries: () => new CardStore(home).listSummaries(),
     ownedWorks: (role, entries) => ownedOpenWorksOf({ home, role, entries }),
-    decisions: () => new DecisionStore(home).list(),
+    decisions: () => new DecisionStore(home).readList({ gaps: true }),
     hierarchy: entries => readActiveHierarchyStrict(entries),
     liveSessions: () => floor.list({ strict: true }).filter(item => item.alive !== false).map(item => item.session),
     confirmIdle: (session, screen) => confirmIdleScreen(screen, session, floor),

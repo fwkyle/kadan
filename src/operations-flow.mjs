@@ -1,6 +1,7 @@
 import {workFollowup,elapsed} from './work-followup.mjs';
 import {sameOrigin} from './remote-access.mjs';
 import {DecisionStore,decisionSkipWarning} from './decisions.mjs';
+import {workGapWarning} from './decision-reader.mjs';
 import {readLedgerState} from './ledger-domains.mjs';
 import {corruptLedger,readLinkedLedgerRows} from './operations-flow-ledger.mjs';
 import {classifyLedgerEntry} from './ledger.mjs';
@@ -115,7 +116,7 @@ function workAt(home,key){
 // narrowLedger: 단발 CLI(work list·show)만 켠다. 이 업무들에 연결된 줄만 원본에서 읽는다. 아무것도 없으면 전체 읽기다.
 // readLinked: 그 줄을 읽는 방법. work show만 넘긴다(최근 통과 검수와 원장을 한 번에 읽는다).
 function readFollowupSources(home,works,snapshot,given=null){
- const sources={cards:[],ledgerState:null,ledgerRows:null,decisions:[],error:null};
+ const sources={cards:[],ledgerState:null,ledgerRows:null,decisions:[],decisionGaps:[],error:null};
  try{
   sources.cards=snapshot.cards??heads(home,'cards');
   if(given)sources.ledgerRows=given.rows;
@@ -123,7 +124,9 @@ function readFollowupSources(home,works,snapshot,given=null){
   else if(snapshot.narrowLedger)sources.ledgerRows=readLinkedLedgerRows(home,works,sources.cards,snapshot.readLinked);
   else sources.ledgerState=snapshot.ledgerState??readLedgerState(home);
   if(snapshot.decisionError)throw new Error(snapshot.decisionError);
-  sources.decisions=snapshot.decisions??new DecisionStore(home).readList({dashboard:true}).decisions;
+  // 결정 목록을 받았어도 못 읽은 줄은 여기서 본다. 결정 기록이 바뀌지 않았으면 머리 줄만 확인한다(dashboard-decisions.mjs).
+  const read=new DecisionStore(home).readList({dashboard:true,gaps:true});
+  sources.decisions=snapshot.decisions??read.decisions;sources.decisionGaps=read.gaps;
  }catch{sources.error='후속 근거 조회 실패: 실행·결정 기록을 확인하세요.';}
  return sources;
 }
@@ -226,7 +229,7 @@ function followupContext(home,{sources}){
   context.transfersByKey=index(context.transfers,e=>Array.isArray(e.taskIds)
    ?e.taskIds.filter(id=>typeof id==='string').map(id=>context.identity.resolve(id).key):[null]);
   context.linkedDecisions=decisionLinks(sources.decisions);
-  context.decisions=sources.decisions;context.error=sources.error;}
+  context.decisions=sources.decisions;context.decisionGaps=sources.decisionGaps;context.error=sources.error;}
  catch{context.error='후속 근거 조회 실패: 실행·결정 기록을 확인하세요.';}
  return context;
 }
@@ -264,7 +267,7 @@ function followupFor(home,work,executions,context,now=stamp()){
   ??context.decisions.filter(d=>d.work===work.key||work.executions.some(c=>c.key===d.card));
  const transfers=context.transfers??[];
  const followup=workFollowup(work,executions.map(c=>({...c,resolutionOwnerAt:resolutionOwnerAt(home,c,transfers)})),
-  {automatic,decisions,error,transfers});
+  {automatic,decisions,error,transfers,decisionGap:workGapWarning(context.decisionGaps??[],work)});
  const identity=context.identity||taskIdentity(context.cards||[]),keys=new Set(work.executions.map(x=>x.key));
  // 목록(operationsFlowSummaries)은 문맥에서 한 번 센 표를 더한다. 표가 없는 문맥(상세·시험)은 예전처럼 직접 거른다.
  const linkedWatchCalls=context.watchCallsByKey?[...keys].reduce((n,key)=>n+(context.watchCallsByKey.get(key)??0),0)
@@ -502,8 +505,8 @@ function detailBody(home,key,page,readerFor){
   const selectedPage=Math.min(pages||1,Math.max(1,Number.parseInt(page,10)||1));
   const context={cards,transfers,watchCalls:records?.watchCalls,decisions:[],error:records?null:'연결 기록 조회 실패'};
   try{
-   const read=new DecisionStore(home).readList({dashboard:true}),warning=decisionSkipWarning(read.skipped);
-   context.decisions=read.decisions;
+   const read=new DecisionStore(home).readList({dashboard:true,gaps:true}),warning=decisionSkipWarning(read.skipped);
+   context.decisions=read.decisions;context.decisionGaps=read.gaps;
    if(warning)errors.push(warning);
   }catch{context.error='결정 기록 조회 실패';}
   const followup=followupFor(home,work,executions,context);

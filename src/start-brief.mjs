@@ -136,7 +136,7 @@ export function briefStartedRole({ role, session, roleProfile, noPrompt, cmd, re
 export const BRIEF_RETRY_POLL_MS = 2_000;
 export const BRIEF_MAX_SEND_RETRIES = 2;
 // 첫 안내를 붙이기 전 원장이 잠겼거나 붙인 뒤 저장이 잠금으로 실패하면 이만큼 다시 한다(cli-guarded-send.mjs recordRetries).
-// 기록이 없으면 안내가 시킨 읽음 확인(inbox ack)이 '우편 없음'으로 실패한다.
+// 기록이 없으면 안내가 시킨 읽음 확인(inbox ack)이 '우편 없음'으로 실패한다. 발령도 같은 횟수를 쓴다(기록이 없으면 못 보낸 줄 알고 또 보낸다).
 export const BRIEF_RECORD_RETRIES = 2;
 const BRIEF_RETRY_MARGIN_MS = 5_000;
 export const BRIEF_GENERATION_CHANGED = "KADAN_BRIEF_GENERATION_CHANGED";

@@ -430,6 +430,7 @@ U+FFFF를 넘는 글자(이모지 등)가 전각 글자(`Ａ` U+FF21)보다 앞�
 | `waiting-questions` | 재 | **true** | `count`(답을 요청한 발령도 센다) | 이 역할이 답할 질문이 열려 있음 |
 | `live-children` | 재 | **true** | `children`·`liveChildren`·`allIdle`·`roles`·`command` | 관계표 아래에 살아 있는 세션 |
 | `hierarchy-unreadable` | 재 | **true** | `error` | 등록된 관계표를 읽지 못함(`live-children` 자리). 깨우기는 이때 거절하지 않고 적은 순서로 깨운다 |
+| `decision-unreadable` | 재 | **true** | `lines`(결정 기록에서 읽지 못한 줄 번호, 1부터) | 읽지 못한 결정이 이 역할이 물어 둔 것이거나, 누구 것인지 알 수 없음. 다른 역할의 것으로 읽히면 걸리지 않는다. 든 일 거절 뒤에 온다 |
 
 ### 실패 코드 (`code`, `result: "failed"`, 종료 코드 1)
 
@@ -437,7 +438,7 @@ U+FFFF를 넘는 글자(이모지 등)가 전각 글자(`Ａ` U+FF21)보다 앞�
 | --- | --- | --- | --- |
 | `handoff-failed` | 재 | — | 자기 세션 끄기를 분리된 프로세스로 넘기지 못함. 바뀐 것 없음 |
 | `stop-failed` | 재 | `error` | 세션을 끄지 못함. 바뀐 것 없음 |
-| `record-failed` | 재 | 세션을 끈 뒤: `sessionStopped: true`·`heldWorks`(보류로 남은 업무, 모양은 같다)·`error`·`conversation`·`cwd`·`recover`(같은 대화로 다시 여는 명령). 이미 꺼져 있던 역할: `sessionStopped: false`·`heldWorks: []` 둘뿐 | 잠재움 기록을 못 씀 — 잠든 것으로 보이지 않는다(목록에 없다). `sessionStopped: true`면 세션은 꺼졌고, `false`면 이번 명령이 끈 것도 바꾼 것도 없다 |
+| `record-failed` | 재 | 세션을 끈 뒤: `sessionStopped: true`·`heldWorks`(보류로 남은 업무, 모양은 같다)·`error`·`conversation`·`cwd`·`recover`(같은 대화로 다시 여는 명령. `--as`로 띄운 역할이면 `--cmd` 대신 같은 `--as` 값과 `--resume`을 싣는다). 이미 꺼져 있던 역할: `sessionStopped: false`·`heldWorks: []` 둘뿐 | 잠재움 기록을 못 씀 — 잠든 것으로 보이지 않는다(목록에 없다). `sessionStopped: true`면 세션은 꺼졌고, `false`면 이번 명령이 끈 것도 바꾼 것도 없다 |
 | `record-failed` | 깨 | `sessionClosed`(닫음 `true` · 닫지 않음 `false` · 확인 못 함 `null`), `error` | 세션은 만들었는데 시작 기록을 못 씀 |
 | `start-failed` | 깨 | `error` | 새 세션을 만들지 못함 |
 | `usage` | 재·깨 | — | 인자 오류. `results` 없이 객체 하나(`kadan sleep --list`에 이름·`--force`를 같이 준 경우 포함) |

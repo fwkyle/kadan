@@ -23,6 +23,7 @@ import path from 'node:path';
 import {CardStore} from './card-store.mjs';
 import {WorkStore} from './work-store.mjs';
 import {DecisionStore} from './decisions.mjs';
+import {decisionGapFor, decisionGapText} from './decision-reader.mjs';
 import {readLedger, readMailBody} from './ledger.mjs';
 import {taskIdentity} from './task-identity.mjs';
 import {sessionOwner, assertSessionOwner} from './session-ownership.mjs';
@@ -90,10 +91,14 @@ function gather({home, deps, live}) {
   const cards = deps.cardSummaries();
   const identity = taskIdentity(cards);
   const hierarchy = deps.hierarchy(entries);
+  // 못 읽은 결정이 있으면 그 역할만 건너뛴다. 누구 것인지 모르면 아무도 후보로 고르지 않는다(KDN-TODO-726).
+  const read = deps.decisions(), {decisions, gaps} = Array.isArray(read) ? {decisions: read, gaps: []} : read;
+  const nameless = gaps.filter(gap => !gap.roles).flatMap(gap => gap.lines);
+  if (nameless.length) throw new Error(decisionGapText({lines: nameless, unknown: true}));
   return {
-    home, entries, projected: identity.project(entries),
+    home, entries, gaps, projected: identity.project(entries),
     works: deps.works().filter(OPEN_WORK).map(work => withEffectiveOwner(work, entries)),
-    decisions: deps.decisions().filter(d => d?.status === 'open'),
+    decisions: decisions.filter(d => d?.status === 'open'),
     parents: hierarchy ? new Map(Object.entries(hierarchy)) : null,
     liveSessions: live.map(item => item.session),
     // 답을 기다리는 질문(감시기와 같은 범위: 기록용 알림·자동 생성 우편은 뺀다).
@@ -116,6 +121,8 @@ function evaluate(ctx, {role, session}, deps) {
   if (turn) return {skip: `업무 ${turn.key}의 차례`};
   const decision = ctx.decisions.find(d => d.requestedBy === role);
   if (decision) return {skip: `열린 사용자 결정 ${decision.id}`};
+  const gap = decisionGapFor(ctx.gaps, role);
+  if (gap) return {skip: `확인 불가: ${decisionGapText(gap)}`};
   const asked = ctx.waiting.find(letter => letter.currentSender === role);
   if (asked) return {skip: `보낸 질문의 답 대기(${asked.currentRecipient})`};
   const owes = ctx.waiting.find(letter => letter.currentRecipient === role);
@@ -210,7 +217,7 @@ export function defaultDeps(home, floor) {
     readEntries: () => readLedger(home),
     cardSummaries: () => new CardStore(home).listSummaries(),
     works: () => new WorkStore(home).list(),
-    decisions: () => new DecisionStore(home).list(),
+    decisions: () => new DecisionStore(home).readList({gaps: true}),
     hierarchy: entries => readActiveHierarchy(entries),
     settings: () => readSettings(home),
     hours: () => readIdleHours(home).hours,

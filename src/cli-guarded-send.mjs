@@ -72,7 +72,8 @@ export function guardedSend({
   startReportAt = null,
   // 원장이 잠겼을 때(SQLITE_BUSY) 다시 해 보는 횟수. 주면 화면에 붙이기 전에 쓸 수 있는지 먼저 확인하고, 붙인 뒤에는 저장만 다시 한다.
   // 앞뒤가 횟수를 나눠 써 대기는 한 통에 최대 (횟수+2)번 × 15초다. 화면에는 다시 붙이지 않는다.
-  // 첫 안내만 준다(start-brief.mjs BRIEF_RECORD_RETRIES). 저장 한 번이 잠금을 최대 15초 기다리므로 감시기 전송에는 켜지 않는다.
+  // 첫 안내와 사람·감독이 친 발령(send·dispatch --task, work execute --dispatch)만 준다(start-brief.mjs BRIEF_RECORD_RETRIES, KDN-TODO-429).
+  // 저장 한 번이 잠금을 최대 15초 기다리므로 감시기 전송과 자동 왕복에는 켜지 않는다.
   recordRetries = 0,
   // 부르는 쪽이 일을 시작한 시각(now와 같은 시계). kadan send·mail·dispatch만 주고, 그때만 send 줄에 단계별 소요 시간(sendMs)을 적는다(KDN-TODO-396).
   startedAt = null,

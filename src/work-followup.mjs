@@ -33,7 +33,7 @@ function executionFollowup(work,c,decisions,transfers){
  return item('unspecified','다음 행동 미지정',owner,c.nextAction||'발령·현재 진행·다음 담당을 확인하세요.',c.sentAt);
 }
 
-export function workFollowup(work,executions,{automatic=null,decisions=[],error=null,transfers=[]}={}){
+export function workFollowup(work,executions,{automatic=null,decisions=[],error=null,transfers=[],decisionGap=null}={}){
  const steps=executions.map(c=>({...executionFollowup(work,c,decisions,transfers),key:c.key}));
  const turnOwner=effectiveTurnOwnership(work,transfers).owner;
  const result=({state,label,owner,next,at})=>({state,label,owner,next,at,executions:steps});
@@ -69,5 +69,7 @@ export function workFollowup(work,executions,{automatic=null,decisions=[],error=
  const changed=workFactsOf(work).nextActionChange;
  const newest=Math.max(0,...executions.map(c=>Math.max(time(c.sentAt),time(c.completedAt),time(c.resultAt),time(c.activityAt))),time(auto?automatic.at:null),...decisions.map(d=>time(d.answer?.at||d.at)));
  if(changed&&work.nextAction?.trim()&&time(changed.at)>=newest&&!['decision','answer','unknown'].includes(next.state))next=item('assigned','기록된 다음 행동',turnOwner||work.owner,work.nextAction,changed.at);
+ // 이 업무에 걸렸을 수 있는 결정을 못 읽었으면 할 일이 없다고(미지정) 단정하지 않는다(KDN-TODO-726).
+ if(decisionGap&&next.state==='unspecified')next=item('unknown','후속 근거 확인 필요',next.owner,decisionGap,next.at);
  return result(next);
 }
