@@ -9,6 +9,7 @@ import { isPeerSuperMail } from "../src/peer-mail.mjs";
 import { askRecipient } from "../src/center-wall.mjs";
 import { dashboardFixture } from "./helpers/dashboard-fixture.mjs";
 import { appendLedger } from "../src/ledger.mjs";
+import { dashboardData } from "../src/dashboard-api.mjs";
 
 const start = (role, roleProfile, extra = {}) => ({ kind: "start", role, session: `kadan-${role}`, ...(roleProfile ? { roleProfile } : {}), ...extra });
 
@@ -62,6 +63,29 @@ test("대시보드 질문 수신자는 가장 가까운 슈퍼감독, 없으면 
   const profiles = superProfiles([start("총괄", "super"), start("레포슈퍼", "super"), start("떠돌이", "worker")]);
   assert.equal(askRecipient("작업자", table, profiles), "레포슈퍼");
   assert.equal(askRecipient("떠돌이", table, profiles), "비서");
+});
+
+test("KDN-TODO-492: 현황 한 번에 관계표를 역할 수만큼 다시 바꾸지 않는다", (t) => {
+  const f = dashboardFixture({ mode: "jsonl", count: 2 });
+  const conversions = (extra) => {
+    const table = { "총괄": "@user" };
+    for (let i = 0; i < extra; i++) table["작업자" + i] = "총괄";
+    const file = path.join(f.home, "hierarchy.json");
+    fs.writeFileSync(file, JSON.stringify(table));
+    const snapshot = f.snapshot();
+    const loaded = { kind: "hierarchy-loaded", path: file, by: "watch", t: new Date().toISOString() };
+    snapshot.entries = [...snapshot.entries, loaded];
+    const original = Object.entries;
+    let count = 0;
+    Object.entries = (value) => { if (value && Object.hasOwn(value, "총괄")) count++; return original(value); };
+    try {
+      const body = dashboardData(snapshot, new URL("http://local/api/dashboard/status"));
+      assert.equal(body.askTo["작업자" + (extra - 1)], "총괄");
+    } finally { Object.entries = original; }
+    return count;
+  };
+  t.after(() => f.server.close());
+  assert.equal(conversions(50), conversions(5), "역할이 늘어도 바꾸는 횟수는 같다");
 });
 
 test("status?super=: 상위가 비서인 super → 200, 프로필 없는 역할 → 400(새 문구), 총괄은 전부·레포슈퍼는 그 아래만", async (t) => {
