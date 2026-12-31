@@ -16,7 +16,7 @@ import {
 } from "../status-band";
 import { buildMap } from "../strategy-map";
 import { roundLine } from "../round-line";
-import { screenText } from "../screen-text";
+import { isParallel, screenReason, screenText } from "../screen-text";
 
 // 일을 들고 있는데 stop 기록 없이 세션이 사라진 담당(레이더의 세션 사라짐 점). 일부러 끈 역할은 뺀다. 세션 상태를 모르면 비워 둔다.
 function deadRoles(data: { live: { role: string }[] | null; rows: Row[]; stopped?: string[] | null }) {
@@ -153,10 +153,10 @@ export default function Status({url}: {url: URL}) {
   const supers = data?.supervisors ? shownSupervisors(data.supervisors.items, onMap) : [];
   const execution = (row: Row) => <article className={row.healthKind === "attention" ? "st-attn-card" : "st-work"} key={row.key}>
     <div className="st-attn-head"><Health row={row}/><strong><CardLink row={row}/></strong></div>
-    <p>{screenText(row.healthReason)}</p>
+    <p>{screenReason(row.healthReason)}</p>
     {row.failureReason && <p className="st-attn-reason"><strong>이유</strong> {row.failureReason}</p>}
     <p className="st-attn-meta">담당 {row.owner || "미배정"} · {row.board || "판 미지정"} · {row.signalLabel} {row.signalAt && time(row.signalAt)}</p>
-    {row.next && <p>다음 행동: {screenText(row.next)}</p>}
+    {row.next && <p>다음 행동: {screenReason(row.next, isParallel(row))}</p>}
     {row.healthKind === "attention" && <p><button className="copy-question" onClick={() => void copy(`[대시보드 확인 요청] ${row.key}: ${row.healthLabel}. ${row.failureReason || row.healthReason} 후속 처리 방향과 근거를 확인해주세요.`)}>감독에게 물어볼 문장 복사</button></p>}
   </article>;
   const stopRow = (row: Row, showReason: boolean) => <li className="st-stop-row" key={row.key} data-fresh={`stop:${row.key}:${row.healthKind ?? ""}`}>
@@ -164,7 +164,7 @@ export default function Status({url}: {url: URL}) {
     <small><Pulse at={row.signalAt}/>담당 {row.owner || "미배정"} · {row.board || "판 미지정"} · 마지막 신호 {row.signalAt ? time(row.signalAt) : "없음"}</small>
     {showReason && row.failureReason
       ? <details className="st-reason-fold"><summary>{firstLine(row.failureReason)}</summary><p>{row.failureReason}</p></details>
-      : showReason && row.healthReason ? <p className="st-stop-reason">{screenText(row.healthReason)}</p> : null}
+      : showReason && row.healthReason ? <p className="st-stop-reason">{screenReason(row.healthReason)}</p> : null}
   </li>;
   const alertRow = (a: OpenAlerts["items"][number]) => <li key={a.id} data-fresh={`alert:${a.id}`} className="st-alert-row"><strong>{a.kind === "알림밀림" ? "알림이 계속 밀림" : a.kind === "훅신뢰" ? (a.trustState === "unknown" ? "Stop 훅 신뢰 확인 불가" : "Stop 훅 신뢰 필요") : a.kind || "경보"}</strong><span>{a.role || a.session || "대상 모름"}</span><small>{a.kind === "훅신뢰" ? `${a.trustText || a.trustState || "상태 모름"} · ` : ""}{a.kind === "알림밀림" ? `${a.holdCount ?? "?"}번 · ${a.holdReason || a.holdCode || "사유 모름"}${a.holdReason && a.holdCode ? ` (${a.holdCode})` : ""}${a.heldSince ? " · " + time(a.heldSince) + "부터" : ""} · ` : ""}{a.level}{a.recipient ? " · 수신 " + a.recipient : ""} · {time(a.at)}</small></li>;
   const stopGroup = (group: StopGroup) => {
@@ -194,8 +194,8 @@ export default function Status({url}: {url: URL}) {
     <h3 className="st-work-title"><CardLink row={row}/></h3>
     {row.roundNow && <p className="st-work-round">{roundLine(row.roundNow)}</p>}
     {row.purpose && <p className="st-work-purpose">{row.purpose}</p>}
-    <p>{screenText(row.healthReason)}</p>
-    <dl className="st-work-grid"><dt>지금 차례</dt><dd className="st-turn" title={shortenTurn(row.turnLabel).rest ? row.turnLabel : undefined}>{shortenTurn(row.turnLabel).text}</dd><dt>다음 행동</dt><dd>{screenText(row.next)}</dd></dl>
+    <p>{screenReason(row.healthReason)}</p>
+    <dl className="st-work-grid"><dt>지금 차례</dt><dd className="st-turn" title={shortenTurn(row.turnLabel).rest ? row.turnLabel : undefined}>{shortenTurn(row.turnLabel).text}</dd><dt>다음 행동</dt><dd>{screenReason(row.next, isParallel(row))}</dd></dl>
     <div className="st-work-foot"><span>최근 실행 신호 {row.signalLabel || "없음"} {row.signalAt && time(row.signalAt)}</span><span className="st-when">워크 기록 {row.reportLabel}</span>{row.summary && <span className="st-sum">{row.summary}</span>}</div>
   </article>;
   // 저장소 하나를 고른 화면: 나한테 온 결정 → 머지 요청 → 막힌 것 → (접힘) 진행 중 일 · 오늘 머지.

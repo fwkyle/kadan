@@ -18,7 +18,7 @@ import { durationLabel, workTitle } from "../worktime";
 import { usePaneScroll } from "../scroll";
 import { shortenTurn } from "../stopped";
 import { roundLine } from "../round-line";
-import { screenText } from "../screen-text";
+import { isParallel, screenReason, screenText } from "../screen-text";
 import { collectionHint, collectionSwitchPatch, columnLabel, filterResetPatch, showDoneButOpen } from "../workspace-labels";
 const Detail = lazy(() => import("./Detail"));
 // 상태 필터 이름. 서버 status-labels.mjs의 exactStatusLabel과 같게 둔다(2026-10-05 [kyle]).
@@ -84,8 +84,8 @@ const baseColumns: Column[] = [
         <span
           title={
             short.rest
-              ? [row.turnLabel, screenText(row.turnReason)].filter(Boolean).join("\n")
-              : screenText(row.turnReason)
+              ? [row.turnLabel, screenReason(row.turnReason, isParallel(row))].filter(Boolean).join("\n")
+              : screenReason(row.turnReason, isParallel(row))
           }
         >
           {short.text}

@@ -2,6 +2,7 @@ import { patchLocation } from "../navigation";
 import { useResource } from "../resource";
 import type { Stamp } from "../types";
 import { CardLink, ErrorMessage, Freshness, Loading, Pulse, time } from "../ui";
+import { screenText } from "../screen-text";
 
 type Mark = { kind: string; label: string };
 type KanbanCard = {
@@ -21,18 +22,18 @@ function Card({ card, line, project }: { card: KanbanCard; line: string; project
     <li className={"kb-card kb-line-" + line} data-fresh={`kb:${card.key}:${line}:${card.marks.map((m) => m.label).join("+")}`}>
       <strong className="kb-title"><CardLink row={card} /></strong>
       <small className="kb-meta">
-        <Pulse at={card.since} />담당 {card.role || "미배정"} · {card.stateLabel} · {card.since ? time(card.since) : "시각 모름"}
+        <Pulse at={card.since} />담당 {card.role || "미배정"} · {screenText(card.stateLabel)} · {card.since ? time(card.since) : "시각 모름"}
       </small>
       {card.workTitle && <small className="kb-meta">업무 {card.workTitle}</small>}
       {project && (
         <span className="kb-marks">
           <span className="kb-mark kb-mark-super">감독 {card.supervisor}</span>
           {card.phaseLabel && <span className="kb-mark kb-mark-phase">{card.phaseLabel}</span>}
-          <span className="kb-mark kb-mark-state">{card.stateLabel}</span>
+          <span className="kb-mark kb-mark-state">{screenText(card.stateLabel)}</span>
         </span>
       )}
       {card.marks.length > 0 && (
-        <span className="kb-marks">{card.marks.map((m) => <span key={m.label} className={"kb-mark kb-mark-" + m.kind}>{m.label}</span>)}</span>
+        <span className="kb-marks">{card.marks.map((m) => <span key={m.label} className={"kb-mark kb-mark-" + m.kind}>{screenText(m.label)}</span>)}</span>
       )}
     </li>
   );

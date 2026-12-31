@@ -10,7 +10,7 @@ const defaultFile = fileURLToPath(new URL("../docs/how-to.md", import.meta.url))
 const MAX_BYTES = 256 * 1024;
 // 공개 사이트(site/site.config.json의 repoUrl)와 같은 주소다. 설치본에는 site/가 없어 여기에 적고, 시험이 두 값을 대조한다.
 const REPO_URL = "https://github.com/fwkyle/kadan";
-const ROOT = fileURLToPath(new URL("../", import.meta.url));
+const ROOT = fs.realpathSync.native(fileURLToPath(new URL("../", import.meta.url)));
 // 이 컴퓨터에는 있어도 공개 저장소에는 없는 문서(.gitignore): 비공개 기록, 로컬 지침, 점으로 시작하는 폴더, 설치된 꾸러미.
 const PRIVATE = /^docs\/daily\/|(^|\/)(AGENTS|CLAUDE)\.md$|(^|\/)(\.|node_modules\/)/i;
 const MISSING =
@@ -19,7 +19,13 @@ const MISSING =
 // 링크마다 파일 하나를 확인한다(문서 크기 상한 안의 링크 수만큼, 길잡이를 열 때만). 원장·카드가 늘어도 비용은 같다.
 function isPublicDocument(file) {
   if (!file.endsWith(".md") || file.startsWith("../") || PRIVATE.test(file)) return false;
-  return fs.statSync(path.join(ROOT, file), { throwIfNoEntry: false })?.isFile() ?? false;
+  const full = path.join(ROOT, file);
+  // 맥은 이름의 대소문자가 달라도 파일을 열어 준다. GitHub는 구별하므로 디스크에 적힌 이름과 같을 때만 연다.
+  try {
+    return fs.statSync(full).isFile() && fs.realpathSync.native(full) === full;
+  } catch {
+    return false;
+  }
 }
 
 // 문서 사이 링크(adopt.md 등)는 대시보드 주소가 아니다. 공개 저장소에 있는 문서는 GitHub 주소로 열고(scripts/build-site.mjs와 같은 꼴),

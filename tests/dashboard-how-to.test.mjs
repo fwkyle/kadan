@@ -98,7 +98,7 @@ test("길잡이 재료: 문서의 HTML은 글자로만 보이고, 공개 저장�
       "",
       '- **주의**: <img src=x onerror="bad()"> 그리고 `kadan restart <역할>`',
       "- **자세한 문서**: [안내](adopt.md#정상-흐름), [위](../README.md), [밖](https://example.com/a)",
-      "- **글자로 둘 문서**: [없음](no-such-file.md), [기록](daily/TODO.md), [기록2](x/../daily/a.md), [지침](../AGENTS.md), [코드](../src/cli.mjs), [폴더 밖](../../README.md), [꾸러미](../gui/node_modules/react/README.md)",
+      "- **글자로 둘 문서**: [없음](no-such-file.md), [대소문자](COMMANDS.md), [기록](daily/TODO.md), [기록2](x/../daily/a.md), [지침](../AGENTS.md), [코드](../src/cli.mjs), [폴더 밖](../../README.md), [꾸러미](../gui/node_modules/react/README.md)",
       "- **나쁜 링크**: [x](javascript:alert(1))",
     ].join("\n"),
   );
@@ -118,7 +118,7 @@ test("길잡이 재료: 문서의 HTML은 글자로만 보이고, 공개 저장�
   // 없는 파일과 공개 저장소에 없는 경로는 대시보드에서 죽은 링크가 되지 않게 경로 글자로 보인다.
   const plain = [...data.html.matchAll(/<span class="dw-document-reference"[^>]*>(.*?) <code>(.*?)<\/code>/g)]
     .map((m) => [m[1], m[2].replace(/<[^>]+>/g, "")]);
-  assert.deepEqual(plain, [["없음", "docs/no-such-file.md"], ["기록", "docs/daily/TODO.md"], ["기록2", "docs/daily/a.md"], ["지침", "AGENTS.md"],
+  assert.deepEqual(plain, [["없음", "docs/no-such-file.md"], ["대소문자", "docs/COMMANDS.md"], ["기록", "docs/daily/TODO.md"], ["기록2", "docs/daily/a.md"], ["지침", "AGENTS.md"],
     ["코드", "src/cli.mjs"], ["폴더 밖", "../README.md"], ["꾸러미", "gui/node_modules/react/README.md"]]);
   assert.match(data.html, /<a href="https:\/\/example\.com\/a" target="_blank" rel="noopener noreferrer">밖<\/a>/);
   assert.doesNotMatch(data.html, new RegExp(dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), "설치 경로 노출");

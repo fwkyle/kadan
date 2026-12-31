@@ -16,7 +16,7 @@ import {
 } from "../ui";
 import { navigate, patchLocation, workFlowUrl } from "../navigation";
 import { ReviewFlow } from "../ReviewFlow";
-import { screenText } from "../screen-text";
+import { isParallel, screenReason, screenText } from "../screen-text";
 
 export function MailBody({ mail }: { mail: Mail }) {
   const resource = useResource<{ body: string | null; error?: string }>(
@@ -43,6 +43,14 @@ function historyKeys(history: HistoryEntry[]) {
     seen.set(id, nth);
     return id + "|" + nth;
   }).reverse();
+}
+// 서버가 만든 칸만 화면 이름으로 바꾼다. 나머지(목표·완료 조건·진척·원본 제목 등)는 사람이 적은 원문이다.
+function screenFacts({ facts, row }: DetailData): DetailData["facts"] {
+  return facts.map(([label, value]) => {
+    if (!value) return [screenText(label), value];
+    if (label === "실행 종료" || label === "실행 상태") return [screenText(label), screenText(value)];
+    return [label, label === "다음 행동" ? screenReason(value, isParallel(row)) : value];
+  });
 }
 export default function Detail({ card, url, onDraft }: {
   card: string;
@@ -143,7 +151,7 @@ export default function Detail({ card, url, onDraft }: {
           </div>
           <h2>{data.title}</h2>
           <Health row={data.row} />{data.row.difficulty === "hard" && <> <span className="kb-mark">어려움</span></>}
-          <p>{screenText(data.row.healthReason)}</p>
+          <p>{screenReason(data.row.healthReason)}</p>
           <Freshness collectedAt={data.collectedAt} {...resource} footer={false} />
           {data.reviewFlow && <ReviewFlow key={data.reviewFlow.id} flow={data.reviewFlow} selected={data.key} />}
           {data.kind === "execution" && data.row.workType !== "coordination" && !data.reviewFlow && <p className="muted">티키타카 연결 전 · 다른 구현·검수 카드와의 연결이 없어 전체 왕복 횟수는 알 수 없습니다.</p>}
@@ -173,7 +181,7 @@ export default function Detail({ card, url, onDraft }: {
           <Facts
             items={[
               ["현재 차례", data.row.turnLabel],
-              ["다음 행동", data.row.next],
+              ["다음 행동", screenReason(data.row.next, isParallel(data.row))],
               [
                 "최근 실행 신호",
                 `${data.row.signalLabel || "없음"} · ${time(data.row.signalAt)}`,
@@ -212,7 +220,7 @@ export default function Detail({ card, url, onDraft }: {
                 </details>
               </>
             ) : (
-              <Facts items={data.facts} />
+              <Facts items={screenFacts(data)} />
             )}
           </details>
           {!readOnly && <details>
@@ -305,7 +313,7 @@ export default function Detail({ card, url, onDraft }: {
           </details>
           <details data-section="history">
             <summary>기술 정보·변경 이력</summary>
-            <Facts items={data.facts} />
+            <Facts items={screenFacts(data)} />
             {data.related && !data.reviewFlow && (
               <details>
                 <summary>티키타카 연결 기록</summary>

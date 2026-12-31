@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useResource } from "../resource";
 import { cardUrl, patchLocation } from "../navigation";
 import type { Stamp } from "../types";
-import { screenText } from "../screen-text";
+import { screenReason, screenText } from "../screen-text";
 import {
   CardLink,
   ErrorMessage,
@@ -144,9 +144,9 @@ function FlowDetail({ workKey, page }: { workKey: string; page: string }) {
               범위: data.work.scope,
               "완료 조건": data.work.acceptance,
               진척: data.work.progress,
-              "다음 행동": data.followup?.next || data.work.nextAction,
+              "다음 행동": screenReason(data.followup?.next || data.work.nextAction, data.followup?.state === "parallel"),
               담당: data.followup?.owner || data.work.owner,
-              상태: data.followup?.label || data.work.status,
+              상태: screenText(data.followup?.label) || data.work.status,
             })}
           />
           <h3>구현·검수 카드</h3>
