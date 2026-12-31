@@ -61,7 +61,8 @@ const dispatch = (by = BOSS) => ({kind: 'send', role: WORKER, session: SESSION, 
 // screen·card·alive는 분(minute)을 받아 그 순회의 값을 준다. keys: 대기 세션에 닿을 수 있는 모든 입력 길(재개·큐 Enter·알림·넛지).
 // gone: 창이 없는 역할 이름들. sendFail(role, minute): 그 전송에서 던질 오류(없으면 성공). attempts: 전송 시도(실패 포함).
 async function simulate({screen = () => INCIDENT, card = () => waiting, alive = () => true, until = 14, seed = null, by = BOSS,
-  extra = () => [], gone = [], sendFail = () => null, onRead = (at, rows) => rows, more = () => []} = {}) {
+  extra = () => [], gone = [], sendFail = () => null, onRead = (at, rows) => rows, more = () => [],
+  spawn = () => ({status: 0, stdout: ''})} = {}) {
   let minute = 0;
   const entries = seed ?? [...starts, dispatch(by)];
   const before = entries.length, sent = [], attempts = [], keys = [], aiCalls = [];
@@ -82,7 +83,7 @@ async function simulate({screen = () => INCIDENT, card = () => waiting, alive = 
     sendNudge: (role, message) => { sent.push({minute, role, message, nudge: true}); if (role === WORKER) keys.push(['nudge', role]); },
     judgeCmd: 'fake', judgeCooldownMs: 60_000,
     ai: {reports: {retire: () => {}}, run: args => { aiCalls.push([minute, args.source, args.role]); return {ok: true}; }},
-    record: e => entries.push({...e, t: stamp(minute)}), spawn: () => ({status: 0, stdout: ''}), print: () => {},
+    record: e => entries.push({...e, t: stamp(minute)}), spawn, userNotify: true, print: () => {},
     sleep: async () => { await setImmediate(); if (++minute >= until) controller.abort(); }});
   const records = entries.slice(before);
   const alerts = records.filter(e => e.kind === 'alert' && e.session === SESSION);
@@ -357,6 +358,47 @@ test('481: 대기 세션이 3순회 이어서 없고 끈 기록이 없으면 직
     assert.ok(message.includes(text), `${text}: ${message}`);
   assert.doesNotMatch(message, /오류 화면/u);
   assert.deepEqual([r.keys, r.workerAI, r.retries], [[], [], []]);
+});
+
+test('481: 강한 알림·사용자 알림으로 가지 않는다(받는 사람은 직속 감독뿐, 맥 알림 0건)', async () => {
+  const popups = [];
+  const r = await idleGone({spawn: (bin, args = []) => { if (/osascript/.test(bin)) popups.push(args); return {status: 0, stdout: ''}; }});
+  assert.deepEqual([goneRows(r), r.sent.map(m => m.role), popups], [['4분 사라짐'], [BOSS], []]);
+  assert.deepEqual(r.records.filter(e => e.recipient === '@user' || e.alertKind === '죽음'), []);
+});
+
+// 운영과 같은 읽기(SQLite 원장 + 감시 판독기 손잡이 + 카드 저장소). late(순회, append): 그 순회의 확인 직전에 다른 프로세스가 적은 기록.
+async function liveGone(late = () => {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-waiting-gone-live-'));
+  createDatabase(home); writeStorageMarker(home, 'sqlite');
+  const store = new CardStore(home), made = store.create({repo: 'qa', id: 'gone-task', repoPath: home, body: '# 지시'});
+  store.update(made.key, {status: 'assigned', role: WORKER, board: 'qa', scope: '시험 범위',
+    rallyId: 'rally', rallyTitle: '묶음', rallyRound: '1', rallyStep: 'review'}, {revision: 1, note: '배정'});
+  const began = Date.now() - 120_000, append = entry => appendLedger({by: BOSS, t: new Date().toISOString(), ...entry}, home);
+  for (const s of starts) append({...s, t: new Date(began).toISOString()});
+  append({kind: 'send', role: WORKER, session: SESSION, taskId: made.id, executionKey: made.key, t: new Date(began + 1000).toISOString()});
+  store.update(made.key, {activity: 'waiting'}, {revision: store.get(made.key).revision, note: WAIT_NOTE, noteKind: 'progress', by: WORKER});
+  const stores = createWatchStoreReaders(home), sent = [], controller = new AbortController();
+  let mailRoles = [], cycle = 0;
+  const reader = createWatchMailReader(home, null, {readCards: stores.cards.read, readWorks: stores.works.read, readRoles: () => mailRoles});
+  await runWatch({signal: controller.signal, intervalMs: 60_000, stallN: 2, stallAfterMs: 300_000, idleMs: 15 * 60_000,
+    parents, routes: new Map(), superRole: TOP, now: () => Date.now() + cycle * 60_000,
+    floor: {list: () => { late(cycle, append); return starts.filter(s => s.role !== WORKER).map(s => ({session: s.session, pid: s.panePid})); },
+      read: () => `• 맡긴 결과를 기다립니다. ${'abcdefgh'[cycle]}\n\n${COMPOSER}`, alive: () => true},
+    readEntries: reader.readEntries, readMailLetters: reader.letters, projectEntries: reader.project,
+    rememberObservedRoles: roles => { mailRoles = roles; }, readCards: stores.cards.read, readWorks: stores.works.read,
+    sendAlert: (role, message) => sent.push([cycle, role, message.includes('세션이 사라짐')]), sendNudge: () => {},
+    record: append, spawn: () => ({status: 0, stdout: ''}), print: () => {},
+    sleep: async () => { await setImmediate(); if (++cycle >= 6) controller.abort(); }});
+  return sent.filter(([, , gone]) => gone).map(([at, role]) => [at, role]);
+}
+
+test('481 운영 읽기 경로: 감시 명령의 원장 판독기로도 3순회째에 한 번 알리고, 그 순회에 늦게 적힌 끄기·인계는 알리지 않는다', async () => {
+  assert.deepEqual(await liveGone(), [[2, BOSS]]);
+  const stop = {kind: 'stop', role: WORKER, session: SESSION};
+  const handed = {kind: 'handover', phase: 'transferred', handoverId: 'h1', from: WORKER, to: 'qa-next', taskIds: []};
+  for (const entry of [stop, handed])
+    assert.deepEqual(await liveGone((cycle, append) => { if (cycle === 2) append(entry); }), [], entry.kind);
 });
 
 test('481: 1~2순회만 없었거나 띄엄띄엄 없으면 알리지 않는다', async () => {

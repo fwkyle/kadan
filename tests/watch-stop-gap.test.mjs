@@ -562,3 +562,12 @@ test('244: 1분 안이라도 감독 프로세스가 없으면 바로 죽음이�
   opensAt(await watch(BOSS, upTo(BOSS, {...at.end, first: alive.entries, pid: null})), AT, '죽음', '프로세스 없음');
   opensAt(await watch(BOSS, upTo(BOSS, at['세션은 떴고 시작 기록은 아직'])), AT + 1, '모름', '기록이 끝내 없음');
 });
+
+test('513: 이어받기는 원장을 더 읽지 않는다(열린 모름이 있든 없든 순회마다 읽기 횟수가 같다)', async () => {
+  const readsWith = async seeded => {
+    const reads = {};
+    await watch(BOSS, () => ({...live(BOSS), screen: ''}), {seeded, onRead: minute => { reads[minute] = (reads[minute] ?? 0) + 1; }});
+    return reads;
+  };
+  assert.deepEqual(await readsWith([openUnknown]), await readsWith([]));
+});

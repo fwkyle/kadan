@@ -108,11 +108,13 @@ test('486: 스피너 시계가 멈춰도 적힌 상한 + 1분까지는 정체가
   assert.equal(stallsAt(() => TOOL.replace('timeout 10m', 'timeout 5h'), 90)[0], 61, '상한은 최대 60분만 믿는다');
 });
 
-test('486: 도구 시간은 처음 본 때부터 센다(시계가 돌던 시간 포함). 글이 새로 나오면 다시 센다', () => {
+test('486: 도구 시간은 처음 본 때부터 센다(시계가 돌거나 글이 새로 나온 시간 포함). 도구 줄이 사라지면 다시 센다', () => {
   const clock = minute => TOOL.replace('31m 36s', `${31 + Math.min(minute, 8)}m 36s`);
   assert.equal(stallsAt(clock, 30)[0], 13, '8분에 시계가 멈추고 정체 5회를 채운 때');
   const output = minute => minute < 8 ? TOOL : TOOL.replace('Bash(cd <REPO>;', 'Bash(cd <OTHER>;');
-  assert.equal(stallsAt(output, 30)[0], 19);
+  assert.equal(stallsAt(output, 30)[0], 13, '8분에 글이 바뀌고 정체 5회를 채운 때(상한 11분은 이미 지남)');
+  const again = minute => minute === 8 ? TOOL.replace(/^.*⎿.*Running….*$/mu, '  ⎿  끝남') : TOOL;
+  assert.equal(stallsAt(again, 40)[0], 20);
 });
 
 test('486: 시간 상한이 없거나 못 읽는 도구 줄, 인용한 도구 줄은 지금처럼 5회에 정체다', () => {
