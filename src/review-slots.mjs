@@ -12,6 +12,7 @@ import {createExclusive, readResourceConfig, reclaim, runLimitedResult, sleep} f
 import {MEMORY_WAIT_EXIT} from './memory-check.mjs';
 import {readRecoveryLedger} from './ledger.mjs';
 import {advanceStart, recoveryLockFile, startDigest} from './lifecycle-tail.mjs';
+import {repoToplevel} from './repo-toplevel.mjs';
 
 export const SLOT_USAGE = 'kadan slot acquire <저장소 경로|저장소 이름> --for <카드|역할> [--ref <SHA|브랜치>] [--no-wait] [--wait-timeout 1800] [--temporary --reason <이유>] | deps <자리경로> [--cmd "<설치 명령>"] | release <자리경로> | release --for <카드|역할> | status [<저장소 경로|저장소 이름>]. `/`가 없고 `.`·`~`로 시작하지 않는 인자는 항상 카드 원장의 저장소 이름이다(경로는 ./이름). 저장소·worktree 꼭대기만 받는다. 위치 인자를 옵션보다 앞에 둔다. 상세: docs/review-slots.md';
 const BUSY_EXIT = 3;
@@ -38,10 +39,8 @@ export function mainRepo(input) {
   const common = git(dir, ['rev-parse', '--path-format=absolute', '--git-common-dir'], {allowFail: true});
   if (common === null) throw new Error(`저장소 경로가 아닙니다: ${dir}. 저장소 절대경로나 카드의 저장소 이름을 주세요`);
   // git은 상위 폴더의 .git까지 찾아 올라간다. 저장소(또는 worktree) 꼭대기가 아니면 받지 않는다.
-  const top = git(dir, ['rev-parse', '--show-toplevel'], {allowFail: true});
-  if (top === null || real(top) !== real(dir)) {
-    throw new Error(`저장소 꼭대기가 아닙니다: ${dir} (꼭대기: ${top === null ? '없음' : real(top)}). 저장소 절대경로나 카드의 저장소 이름을 주세요`);
-  }
+  const {top, isTop} = repoToplevel(dir);
+  if (!isTop) throw new Error(`저장소 꼭대기가 아닙니다: ${dir} (꼭대기: ${top ?? '없음'}). 저장소 절대경로나 카드의 저장소 이름을 주세요`);
   if (path.basename(common) !== '.git') throw new Error(`일반 저장소만 지원(bare 저장소 아님): ${dir}. 일반 저장소 경로를 주세요`);
   return real(path.dirname(common));
 }
