@@ -78,6 +78,11 @@ function setup() {
     marker: ask => path.join(folder, `${ask}--1-codex-m.json`),
     markers: () => fs.readdirSync(folder).sort(),
     sessions: () => fs.readFileSync(table, 'utf8').split('\n').filter(Boolean).map(line => line.split('\t')[0]),
+    // 세션 조회(display-message)를 받은 세션 이름을 부른 순서대로.
+    queried: () => fs.readFileSync(log, 'utf8').split('\n').filter(line => line.includes(' display-message'))
+      .map(line => line.match(/-t =([^: ]+)/)[1]),
+    clearLog: () => fs.writeFileSync(log, ''),
+    cursor: path.join(home, 'senior-open-tabs-cursor.json'),
     tmuxCount: verb => fs.readFileSync(log, 'utf8').split('\n').filter(line => line.includes(` ${verb}`)).length,
     run: seniorTmux({socket, home, env})};
 }
@@ -187,7 +192,7 @@ test('표지 상한: 오래된 것부터 20개만 보고 남은 수를 한 줄�
   assert.ok(!s.markers().some(name => !name.endsWith('--1-codex-m.json')), '표지 폴더에 다른 파일을 만들지 않는다');
 });
 
-test('표지 상한: 닫기에 계속 실패하는 표지(실패할 때마다 다시 쓰인다)가 많아도, 시각이 미래인 표지가 있어도 모든 표지에 차례가 온다', async () => {
+test('표지 상한: 닫기에 계속 실패하는 표지가 많아도, 시각이 미래인 표지가 있어도 모든 표지에 차례가 온다', async () => {
   const s = setup();
   const asks = Array.from({length: 45}, (_, n) => `ask${pad(n)}`);
   for (const [n, ask] of asks.entries()) { rememberOpenTab(s.home, s.call(ask), `t-${ask}`); age(s.marker(ask), n); }
@@ -196,6 +201,111 @@ test('표지 상한: 닫기에 계속 실패하는 표지(실패할 때마다 �
   for (let turn = 0; turn < 3; turn++) await s.cleanup({fail: true});
   assert.equal(s.closes.length, 60, '한 번에 20개씩');
   assert.deepEqual([...new Set(s.closes)].sort(), asks.map(ask => `t-${ask}`), '세 번이면 45개를 모두 한 번 이상 봤다');
+});
+
+test('표지 상한: 차례를 넘기느라 표지를 고치지 않는다 — 시각을 바꿀 수 없어도 뒤의 표지까지 차례가 오고, 표지의 내용·시각은 그대로다', async t => {
+  const s = setup();
+  fs.mkdirSync(s.folder);
+  const file = n => s.marker(`ask${pad(n)}`);
+  // 깨진 글·읽기 전용·링크 20개가 가장 오래됐고, 그 뒤 5개는 닫기에 실패하는 탭이다.
+  for (let n = 0; n < 25; n++) {
+    if (n >= 20) rememberOpenTab(s.home, s.call(`ask${pad(n)}`), `t-ask${pad(n)}`);
+    else if (n % 3 === 0) fs.symlinkSync('/nonexistent/marker', file(n));
+    else fs.writeFileSync(file(n), '{깨짐', {mode: n % 3 === 1 ? 0o400 : 0o600});
+    age(file(n), n);
+  }
+  const before = snapshot(s.folder);
+  const deny = () => { throw Object.assign(new Error('시각 변경 거절(주입)'), {code: 'EPERM'}); };
+  const mocks = ['lutimesSync', 'utimesSync'].map(name => t.mock.method(fs, name, deny));
+  await s.cleanup({fail: true});
+  assert.deepEqual(s.closes, []);
+  await s.cleanup({fail: true});
+  assert.deepEqual(s.closes, [20, 21, 22, 23, 24].map(n => `t-ask${pad(n)}`), '둘째 정리에서 뒤의 다섯 탭에 차례가 왔다');
+  assert.deepEqual(mocks.map(mock => mock.mock.callCount()), [0, 0], '시각을 바꾸려 하지 않는다');
+  for (const mock of mocks) mock.mock.restore();
+  assert.deepEqual(snapshot(s.folder), before, '닫기에 실패한 표지도 다시 쓰지 않는다');
+});
+
+test('표지 상한: 세션 조회와 탭 닫기의 순서도 오래된 것부터다(이름 순이 아니다). 상한을 넘으면 본 자리 뒤부터 이어 보고 처음으로 돌아온다', async () => {
+  for (const total of [6, 25]) {
+    const s = setup();
+    // 이름 순서와 나이 순서가 거꾸로다. 가장 오래된 둘은 시각이 같다(그때는 이름 순).
+    const asks = Array.from({length: total}, (_, n) => `ask${pad(99 - n)}`);
+    for (const [n, ask] of asks.entries()) { rememberOpenTab(s.home, s.call(ask), `t-${ask}`); age(s.marker(ask), Math.max(n, 1)); }
+    const byAge = [asks[1], asks[0], ...asks.slice(2)];
+    const expected = total === 6 ? [byAge, byAge] : [byAge.slice(0, 20), [...byAge.slice(20), ...byAge.slice(0, 15)]];
+    for (const turn of expected) {
+      s.closes.length = 0; s.clearLog();
+      await s.cleanup({fail: true});
+      assert.deepEqual(s.queried(), turn.map(ask => `senior-${ask}`)); assert.deepEqual(s.closes, turn.map(ask => `t-${ask}`));
+    }
+  }
+});
+
+test('표지 상한: 어디까지 봤는지는 20개를 넘을 때만 적고, 20개 이하가 되면 치운다. 미리보기는 읽기만 한다', async () => {
+  const s = setup();
+  for (let n = 0; n < 30; n++) { const ask = `ask${pad(n)}`; rememberOpenTab(s.home, s.call(ask), `t-${ask}`); age(s.marker(ask), n); }
+  await s.cleanup({dryRun: true});
+  assert.equal(fs.existsSync(s.cursor), false, '미리보기는 만들지 않는다');
+  await s.cleanup({fail: true});
+  assert.equal(JSON.parse(fs.readFileSync(s.cursor, 'utf8')).name, path.basename(s.marker('ask019')));
+  // 적힌 자리가 있어도 미리보기는 고치지 않고, 이어지는 본 실행과 같은 묶음·같은 순서를 보인다.
+  const before = snapshot(s.home), dry = await s.cleanup({dryRun: true});
+  assert.deepEqual(snapshot(s.home), before);
+  const ids = out => tabLines(out).map(line => line.match(/ 탭 (t-\S+)/u)[1]);
+  assert.deepEqual(ids(await s.cleanup()), ids(dry));
+  // 20개를 닫아 10개만 남았다: 미리보기는 커서를 두고, 본 실행은 치운다.
+  assert.equal(s.markers().length, 10); assert.equal(fs.existsSync(s.cursor), true);
+  await s.cleanup({dryRun: true}); assert.equal(fs.existsSync(s.cursor), true);
+  await s.cleanup({fail: true}); assert.equal(fs.existsSync(s.cursor), false);
+});
+
+test('표지 상한: 커서 자리가 깨졌거나 모양이 다르면 처음부터 보고 새로 적는다. 링크·폴더면 읽지도 쓰지도 지우지도 않는다', async () => {
+  const far = {at: Date.UTC(2026, 10, 19, 0, 0, 9), name: 'ask009--1-codex-m.json'};
+  const cases = {
+    '깨진 글': [file => fs.writeFileSync(file, '{깨짐'), true], '다른 모양': [file => fs.writeFileSync(file, '{"at":"어제","name":3}'), true],
+    링크: [(file, decoy) => fs.symlinkSync(decoy, file), false], 폴더: [file => fs.mkdirSync(file), false]};
+  for (const [label, [make, rewritten]] of Object.entries(cases)) {
+    const s = setup(), decoy = path.join(s.home, 'decoy.json');
+    fs.writeFileSync(decoy, JSON.stringify(far));
+    for (let n = 0; n < 22; n++) { const ask = `ask${pad(n)}`; rememberOpenTab(s.home, s.call(ask), `t-${ask}`); age(s.marker(ask), n); }
+    make(s.cursor, decoy);
+    const kind = fs.lstatSync(s.cursor).mode;
+    await s.cleanup({fail: true});
+    assert.deepEqual(s.closes, Array.from({length: 20}, (_, n) => `t-ask${pad(n)}`), label);
+    if (rewritten) assert.equal(JSON.parse(fs.readFileSync(s.cursor, 'utf8')).name, 'ask019--1-codex-m.json', label);
+    else {
+      // 닫혀서 20개 이하가 돼도 링크·폴더는 치우지 않는다.
+      await s.cleanup(); await s.cleanup();
+      assert.deepEqual(s.markers(), [], label); assert.equal(fs.lstatSync(s.cursor).mode, kind, label);
+    }
+    assert.equal(fs.readFileSync(decoy, 'utf8'), JSON.stringify(far), `${label}: 링크 너머를 고치지 않는다`);
+  }
+});
+
+test('표지 상한: 세션 줄에서 다룬 표지인지는 실제 경로로 본다 — 홈의 링크 경로로 적힌 세션이 섞여도, 다른 홈의 같은 이름 세션이 있어도 조회는 20번까지다', async () => {
+  for (const kind of ['같은 경로', '홈의 링크 경로', '다른 홈의 같은 이름']) {
+    for (const dryRun of [true, false]) {
+      const s = setup();
+      const away = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ksg-away-')));
+      fs.symlinkSync(s.home, path.join(away, 'alias'));
+      const slot = ['advice', 'zero', '1-codex-m'];
+      const root = {'같은 경로': s.home, '홈의 링크 경로': path.join(away, 'alias'), '다른 홈의 같은 이름': path.join(away, 'other')}[kind];
+      const other = kind === '다른 홈의 같은 이름';
+      if (other) s.call('zero', {record: {session: 'senior-gone'}});
+      s.call('zero', {live: true, dir: path.join(root, ...slot)});
+      rememberOpenTab(s.home, s.dirOf('zero'), 't-zero'); age(s.marker('zero'), 0);
+      for (let n = 1; n <= 21; n++) { const ask = `ask${pad(n)}`; rememberOpenTab(s.home, s.call(ask), `t-${ask}`); age(s.marker(ask), n); }
+      const out = await s.cleanup({dryRun});
+      const label = `${kind} dryRun=${dryRun}`;
+      // 세션 줄이 스스로 하는 소유 확인(senior-zero)은 표지 훑기의 조회가 아니다.
+      const sweep = s.queried().filter(name => name !== 'senior-zero');
+      assert.equal(sweep.length, 20, label);
+      assert.equal(s.queried().length - sweep.length, other ? 0 : dryRun ? 1 : 2, `${label}: 세션 줄에서 다룬 세션을 다시 조회하지 않는다`);
+      // 다른 홈의 세션이 이 홈의 표지를 '이미 다룬 것'으로 만들지 않는다: 그 표지도 센다.
+      assert.equal(out.match(REST)?.[1], other ? '2' : '1', label); assert.equal(sweep.includes('senior-gone'), other, label);
+    }
+  }
 });
 
 test('표지 상한: 표지가 200개여도 정리 한 번의 세션 조회·탭 닫기는 20번이다', async () => {
@@ -232,7 +342,7 @@ test('표지가 20개 이하이면 남은 수 줄이 없고, 풀리지 않는 �
   const before = snapshot(s.folder);
   const out = await s.cleanup();
   assert.equal(tabLines(out).length, 20); assert.doesNotMatch(out, /보지 않은 탭 표지/u);
-  assert.deepEqual(snapshot(s.folder), before);
+  assert.deepEqual(snapshot(s.folder), before); assert.equal(fs.existsSync(s.cursor), false);
 });
 
 // ---- KDN-TODO-475: 세션 목록에서 온 길도 실제 경로·정규 파일로 확인한다 ----
@@ -262,6 +372,18 @@ test('세션 분류: 링크를 거쳐 advice/ 밖을 가리키는 호출 폴더�
   assert.match(out, /senior-escape .*끄지 않음: 이 홈의 기록이 아님/u); assert.match(out, /senior-lost .*끄지 않음: 호출 폴더를 찾지 못함/u);
   assert.deepEqual([path.join(escaped, 'session.json'), path.join(escaped, 'tab.json'), moved].map(file => fs.readFileSync(file, 'utf8')), texts,
     '링크 너머의 기록을 고치지 않는다');
+});
+
+test('세션 분류: advice/가 아직 없는 새 홈에서도 다른 홈의 세션은 이 홈의 기록이 아니다. 호출 폴더가 상대경로여도 같다', () => {
+  const s = setup();
+  const other = path.join(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ksg-other-'))), 'advice', 'theirs', '1-codex-m');
+  s.call('theirs', {live: true, dir: other});
+  fs.appendFileSync(s.table, 'senior-relative\t4242\trelative\tadvice/relative/1-codex-m\n');
+  assert.equal(fs.existsSync(path.join(s.home, 'advice')), false);
+  assert.deepEqual(states(s), {'senior-theirs': 'outside-home', 'senior-relative': 'outside-home'});
+  // 이 홈에 advice/가 생긴 뒤에도 같다.
+  fs.mkdirSync(path.join(s.home, 'advice'));
+  assert.deepEqual(states(s), {'senior-theirs': 'outside-home', 'senior-relative': 'outside-home'});
 });
 
 test('내보내기: 가장 오래된 세션이 링크를 거쳐 홈 밖을 가리키면 끄지 않고, 그 다음으로 오래된 정상 세션을 내보낸다', () => {

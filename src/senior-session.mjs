@@ -272,7 +272,7 @@ export function seniorSessionStates({home, run, now = Date.now}) {
   return listSeniorSessions(run).map(row => {
     const base = {name: row.name, dir: row.dir};
     if (!row.dir) return {...base, state: 'active', why: 'no-record'};
-    const inside = insideAdvice(home, row.dir);
+    const inside = path.isAbsolute(row.dir) && insideAdvice(home, row.dir);
     if (!inside) return {...base, state: 'active', why: inside === null ? 'call-dir-missing' : 'outside-home'};
     const record = readRecord(row.dir);
     if (!record || record.session !== row.name || record.dir !== row.dir) return {...base, state: 'active', why: 'no-record'};

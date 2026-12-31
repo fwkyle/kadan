@@ -219,9 +219,11 @@ export function forgetOpenTab(home, dir) {
 }
 
 // 그 경로가 이 홈의 advice/ 아래인가 — 실제 경로(링크를 푼 경로)로 본다. 반환: true | false | null(실제 경로를 얻지 못함).
+// 그 경로는 있는데 이 홈에 advice/가 아직 없으면 이 홈의 것이 아니다(false).
 export function insideAdvice(home, dir) {
   let real, root;
-  try { root = fs.realpathSync(path.join(home, 'advice')); real = fs.realpathSync(dir); } catch { return null; }
+  try { real = fs.realpathSync(dir); } catch { return null; }
+  try { root = fs.realpathSync(path.join(home, 'advice')); } catch (error) { return error.code === 'ENOENT' ? false : null; }
   const rel = path.relative(root, real);
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
@@ -317,9 +319,9 @@ export function closeKeptTab({home, env, dir, rottie}) {
     result = {tab: 'close-skipped', tabReason: reasonOf(error)};
   }
   // 닫은 것은 tab.json의 그 탭(id)이다. 표지가 그 탭의 것일 때만 지우고, 다른 탭 id의 표지는 건드리지 않는다(덮어쓰지도 않는다).
-  const marker = markerId(home, dir);
+  // 닫지 못했을 때 그 탭의 표지가 이미 있으면 다시 쓰지 않는다: 쓸 때마다 가장 새 표지가 되어 정리의 차례(nextMarkers)가 처음으로 돌아오지 못한다.
   if (result.tab === 'closed') forgetClosedTab(home, dir, id);
-  else if (marker.kind === 'absent' || (marker.kind === 'id' && marker.id === id)) rememberOpenTab(home, dir, id);
+  else if (markerId(home, dir).kind === 'absent') rememberOpenTab(home, dir, id);
   const why = result.tab === 'closed' ? null : whyNotRetried(home, dir);
   return why ? {...result, manualClose: {why, rottieTerminalId: id, dir}} : result;
 }
@@ -331,14 +333,14 @@ export function closeKeptTab({home, env, dir, rottie}) {
 //  present — 그 이름의 세션이 있다(호출 폴더 칸이 비었거나 기록과 달라도). 탭을 두고 진행 중으로 본다
 //  unknown — 모른다(조회 실패·다른 소켓의 호출·세션 기록 없음). 탭을 두고 이유를 보인다
 // 세션 목록에 그 호출 폴더가 보이지 않는다는 것만으로는 세션이 없다고 보지 않는다(2026-11-19 재검수 발견 1: 목록의 경로 칸이 빈 살아 있는 세션).
-// 한 번에 limit개까지만 본다(oldestMarkers). 못 본 표지가 있으면 끝에 {action: 'tab-rest', count, limit} 한 줄을 붙인다.
-// dryRun이면 무엇을 닫을지만 돌려주고 표지·탭 기록을 바꾸지 않는다. 반환: 줄마다 {dir, id, action: tab-closed|tab-would-close|tab-left, why?, tab?}.
+// 오래된 표지부터, 한 번에 limit개까지만 본다(nextMarkers). 못 본 표지가 있으면 끝에 {action: 'tab-rest', count, limit} 한 줄을 붙인다.
+// dryRun이면 무엇을 닫을지만 돌려주고 표지·탭 기록·차례 기록을 바꾸지 않는다. 반환: 줄마다 {dir, id, action: tab-closed|tab-would-close|tab-left, why?, tab?}.
 export function sweepOpenTabs({home, env, rottie, seen, presence, dryRun = false, limit = OPEN_TABS_PER_SWEEP}) {
   const sweepOne = entry => {
     const {dir, id} = entry;
     if (entry.status === 'stale') { if (!dryRun) forgetOpenTab(home, dir); return null; }
     if (entry.status === 'invalid') return {dir, id, action: 'tab-left', why: entry.why};
-    if (seen.has(dir)) return null;
+    if (handled.has(entry.file)) return null;
     let session;
     try { session = presence(dir); } catch { session = {state: 'unknown', why: 'query-failed'}; }
     if (session?.state !== 'gone') {
@@ -350,32 +352,47 @@ export function sweepOpenTabs({home, env, rottie, seen, presence, dryRun = false
       : {dir, id, action: 'tab-left', why: tab ? `${tab.tab}: ${tab.tabReason}` : 'no-open-tab', ...(tab ? {tab} : {})};
   };
   // 세션 줄에서 이미 다룬 표지는 조회가 들지 않으므로 상한에 세지 않는다. 세면 본 실행(세션을 끄며 표지를 먼저 지운다)과 미리보기의 묶음이 어긋난다.
-  const handled = new Set([...seen].map(dir => markerFile(home, dir)));
-  const files = markerFiles(home), others = files.filter(file => !handled.has(file));
-  const {chosen, rest, stamp} = oldestMarkers(others, limit);
-  const rows = [];
-  for (const entry of listOpenTabs(home, files.filter(file => handled.has(file) || chosen.has(file)))) {
-    const row = sweepOne(entry);
-    if (row) rows.push(row);
-    // 본 표지를 줄의 맨 뒤로 보낸다: 풀리지 않는 옛 표지가 많아도 다음 정리는 그 뒤부터 본다. 링크는 따라가지 않고 링크 자신의 시각만 바꾼다.
-    if (rest && !dryRun && chosen.has(entry.file)) {
-      try { fs.lutimesSync(entry.file, stamp, stamp); } catch { /* 이미 지운 표지이거나 시각을 바꿀 수 없다 */ }
-    }
-  }
+  // 상한에서 빼는 것과 조회를 건너뛰는 것은 같은 판정(handled)을 쓴다: 이름이 맞는 표지만 읽어 호출 폴더의 실제 경로를 견준다
+  // (홈을 링크 경로로 부른 세션이 섞여 있을 수 있고, 다른 홈의 세션이 같은 표지 이름을 낼 수 있다).
+  const names = new Set([...seen].map(dir => path.basename(markerFile(home, dir)))), reals = new Set([...seen].map(realOf));
+  const markers = markersByAge(home);
+  const handled = new Set(markers.filter(({name}) => names.has(name)).map(({file}) => judgeMarker(home, file))
+    .filter(({dir}) => dir && reals.has(realOf(dir))).map(({file}) => file));
+  const others = markers.filter(({file}) => !handled.has(file));
+  const chosen = nextMarkers(others, limit, readCursor(home)), rest = others.length - chosen.length;
+  const rows = listOpenTabs(home, [...handled, ...chosen.map(({file}) => file)]).map(sweepOne).filter(Boolean);
+  if (!dryRun) writeCursor(home, rest ? chosen.at(-1) : null);
   return rest ? [...rows, {dir: null, id: null, action: 'tab-rest', count: rest, limit}] : rows;
 }
-// 이번에 볼 표지: 표지 파일의 수정 시각이 오래된 것부터 limit개다(같으면 이름 순). 표지를 읽지 않으므로 깨진 표지·링크도 같은 줄에 선다.
-// 순서는 표지 자신의 수정 시각에만 둔다 — 따로 적는 상태 파일은 없다. 상한 이하이면 시각도 보지 않는다.
-// stamp: 본 표지에 적을 시각. 지금 있는 어느 표지보다 늦다(시각이 미래로 적힌 표지가 있어도 차례가 돈다).
-function oldestMarkers(files, limit) {
-  if (files.length <= limit) return {chosen: new Set(files), rest: 0};
+const realOf = dir => { try { return fs.realpathSync(dir); } catch { return dir; } };
+const olderFirst = (a, b) => a.at - b.at || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+// 표지를 오래된 순(수정 시각, 같으면 이름)으로. 표지를 읽지 않으므로 깨진 표지·링크(링크 자신의 시각)도 같은 줄에 선다.
+function markersByAge(home) {
   // 시각을 읽지 못한 표지는 가장 오래된 것으로 본다(그 이유는 표지를 읽을 때 줄로 보인다).
   const timeOf = file => { try { return fs.lstatSync(file).mtimeMs; } catch { return 0; } };
-  const aged = files.map(file => ({file, at: timeOf(file)}));
-  const newest = aged.reduce((max, row) => Math.max(max, row.at), 0);
-  // files는 이름 순이고 정렬은 순서를 지키므로 시각이 같으면 이름 순이다.
-  const chosen = new Set(aged.sort((a, b) => a.at - b.at).slice(0, limit).map(row => row.file));
-  return {chosen, rest: files.length - limit, stamp: new Date(Math.max(Date.now(), newest + 1))};
+  return markerFiles(home).map(file => ({file, name: path.basename(file), at: timeOf(file)})).sort(olderFirst);
+}
+// 이번에 볼 표지: 지난번에 마지막으로 본 자리(cursor) 뒤부터 limit개이고, 끝에 닿으면 처음으로 돌아간다. 상한 이하이면 전부다.
+// 풀리지 않는 옛 표지가 많아도 뒤의 표지까지 차례가 온다.
+function nextMarkers(markers, limit, cursor) {
+  if (markers.length <= limit) return markers;
+  const start = cursor ? Math.max(0, markers.findIndex(marker => olderFirst(marker, cursor) > 0)) : 0;
+  return [...markers.slice(start), ...markers.slice(0, start)].slice(0, limit);
+}
+// 차례 기록: 마지막으로 본 표지의 (수정 시각, 이름). 표지는 고치지 않고 이 파일 하나에만 적는다. 부르는 쪽(정리 명령)이 자리 잠금을 쥐고 있다.
+// 못 본 표지가 없으면 치운다(null). 읽지 못하거나 모양이 다르면 처음부터 본다. 링크·폴더면 읽지도 쓰지도 지우지도 않는다.
+const cursorFile = home => path.join(home, 'senior-open-tabs-cursor.json');
+function readCursor(home) {
+  const {value} = readRegularJson(cursorFile(home));
+  return Number.isFinite(value?.at) && typeof value.name === 'string' ? value : null;
+}
+function writeCursor(home, last) {
+  const file = cursorFile(home);
+  try {
+    if (!writableSpot(file)) return;
+    if (last) writeAtomic(file, JSON.stringify({at: last.at, name: last.name}) + '\n');
+    else fs.unlinkSync(file);
+  } catch { /* 치울 것이 없거나 쓰지 못했다: 다음 정리는 적힌 자리(없으면 처음)부터 본다 */ }
 }
 
 // 호출 도중(탭 생성 중 포함) TERM/INT를 받으면 탭을 닫고 신호 관례 코드로 나간다. 해제 함수를 돌려준다.
