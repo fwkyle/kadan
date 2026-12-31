@@ -16,7 +16,7 @@ import {assessWaitingStops, waitingStopScreen} from '../src/watch-waiting-stop.m
 import {screenDisconnects, disconnectKind, assessRoles} from '../src/watch.mjs';
 import {changeDigest} from '../src/watch-roles.mjs';
 import {anyStopWordInBottom} from '../src/watch-stop-phrases.mjs';
-import {formatAlertBody, itemizedAlert, seedAlertState} from '../src/watch-alert-body.mjs';
+import {formatAlertBody, itemizedAlert, resolvedBody, seedAlertState} from '../src/watch-alert-body.mjs';
 
 // 대기 표시(card progress --activity waiting)를 남긴 실행이 이미 아는 오류 화면에 멈췄을 때의 감시.
 // 가짜 시계·가짜 바닥·가짜 전송기·가짜 AI만 쓴다. 역할 이름은 운영 이름이 아닌 가짜다.
@@ -61,7 +61,7 @@ const dispatch = (by = BOSS) => ({kind: 'send', role: WORKER, session: SESSION, 
 // screen·card·alive는 분(minute)을 받아 그 순회의 값을 준다. keys: 대기 세션에 닿을 수 있는 모든 입력 길(재개·큐 Enter·알림·넛지).
 // gone: 창이 없는 역할 이름들. sendFail(role, minute): 그 전송에서 던질 오류(없으면 성공). attempts: 전송 시도(실패 포함).
 async function simulate({screen = () => INCIDENT, card = () => waiting, alive = () => true, until = 14, seed = null, by = BOSS,
-  extra = () => [], gone = [], sendFail = () => null} = {}) {
+  extra = () => [], gone = [], sendFail = () => null, onRead = (at, rows) => rows, more = () => []} = {}) {
   let minute = 0;
   const entries = seed ?? [...starts, dispatch(by)];
   const before = entries.length, sent = [], attempts = [], keys = [], aiCalls = [];
@@ -70,7 +70,7 @@ async function simulate({screen = () => INCIDENT, card = () => waiting, alive = 
     parents, routes: new Map(), superRole: TOP, now: () => epoch + minute * 60_000,
     floor: {list: () => starts.filter(s => s.role === WORKER ? alive(minute) : !gone.includes(s.role)).map(s => ({session: s.session, pid: s.panePid})),
       read: session => session === SESSION ? screen(minute) : `• 맡긴 재판정 결과를 기다립니다. ${minute}분\n\n${COMPOSER}`, alive: () => true},
-    readEntries: () => [...entries, ...extra(minute)], readCards: () => [card(minute)], readWorks: () => [],
+    readEntries: () => onRead(minute, [...entries, ...extra(minute)]), readCards: () => [card(minute), ...more(minute)], readWorks: () => [],
     resume429: (role, text) => keys.push(['resume429', role, text]),
     sendQueueEnter: session => keys.push(['queue-enter', session]),
     sendAlert: (role, message) => {
@@ -331,19 +331,125 @@ test('기대 결과 표 9: #434 한도 화면 3종은 대기 경보 1개 또는 
   }
 });
 
-test('범위 밖(알려진 한계, 요구가 아니라 지금 동작의 기록): 응답 한 줄 바로 아래의 오류, 대기 세션의 죽음', async () => {
+test('범위 밖(알려진 한계, 요구가 아니라 지금 동작의 기록): 응답 한 줄 바로 아래의 오류', async () => {
   // 오류 줄 바로 위가 응답 한 줄이면 현재 오류 덩어리 규칙이 인용·설명으로 보아 읽지 않는다. 고정 문장인 용량 초과만 예외로 읽는다(KDN-TODO-479).
   // 감시 범위 안이면 이 모양의 429는 자동 재개가 받지만 대기 세션에는 자동 재개가 없다.
   for (const [line, found] of [[CAPACITY, CAPACITY], [TERMINAL_429, undefined]]) {
     assert.equal(waitingStopScreen(`• 전체 시험을 돌리겠습니다.\n\n${line}\n\n${COMPOSER}`)?.line, found, line);
     assert.equal(waitingStopScreen(`• 직전 답변입니다.\n${line}\n\n${COMPOSER}`)?.line, found, line);
   }
-  // 대기 중 세션이 사라져도 알리지 않는다(이 검사는 살아 있는 세션의 화면만 본다).
-  const died = await simulate({screen: () => IDLE, alive: minute => minute < 2, until: 6});
-  assert.deepEqual([died.alerts, died.keys], [[], []]);
-  // 정지 경보가 열린 채 세션이 사라지면 경보는 닫힌다(화면이 없으면 정지 화면도 없다).
-  const stopped = await simulate({alive: minute => minute < 2, until: 6});
-  assert.deepEqual([stopped.waitingStops.length, stopped.resolved.map(e => e.alertKind)], [1, ['대기중정지']]);
+});
+
+// ======== KDN-TODO-481: 대기 표시 실행의 세션이 사라짐 ========
+const GONE = `waiting-stop:${SESSION}:gone`;
+const goneRows = r => r.alerts.map(e => `${(Date.parse(e.t) - epoch) / 60_000}분 `
+  + `${e.id === GONE ? '사라짐' : e.id.split(':')[0]}${e.resolved ? ' 해소' : ''}`);
+const goneMails = r => r.sent.filter(m => m.message.includes('세션이 사라짐')).map(m => [m.minute, m.role]);
+const row = (minute, entry) => ({role: WORKER, session: SESSION, by: BOSS, t: stamp(minute), ...entry});
+const idleGone = options => simulate({screen: () => IDLE, alive: minute => minute < 2, until: 9, ...options});
+
+test('481: 대기 세션이 3순회 이어서 없고 끈 기록이 없으면 직속 감독에게 한 번 알린다', async () => {
+  const r = await idleGone();
+  assert.deepEqual([goneRows(r), goneMails(r)], [['4분 사라짐'], [[4, BOSS]]]);
+  assert.deepEqual([r.opened[0].alertKind, r.opened[0].level, r.opened[0].recipient], ['대기중정지', 'AMBER', BOSS]);
+  const message = r.sent.find(m => m.message.includes('세션이 사라짐')).message;
+  for (const text of [SESSION, KEY, WAIT_NOTE, '3순회', '끄기·재시작·인계 기록 없음', `발령 ${BOSS}`])
+    assert.ok(message.includes(text), `${text}: ${message}`);
+  assert.doesNotMatch(message, /오류 화면/u);
+  assert.deepEqual([r.keys, r.workerAI, r.retries], [[], [], []]);
+});
+
+test('481: 1~2순회만 없었거나 띄엄띄엄 없으면 알리지 않는다', async () => {
+  for (const [name, alive] of [['1순회', m => m !== 2], ['2순회', m => m !== 2 && m !== 3], ['띄엄띄엄', m => m % 3 === 0]])
+    assert.deepEqual(goneRows(await idleGone({alive})), [], name);
+});
+
+test('481: 끄기·재우기·재시작·인계 기록이 있으면 사라짐을 알리지 않는다(늦게 적혀도 3순회째 안이면)', async () => {
+  const records = {
+    끄기: {kind: 'stop'}, 재우기: {kind: 'stop', sleep: true}, 재시작: {kind: 'stop', restart: true},
+    '교대한 선임 종료': {kind: 'stop', handoverId: 'h1'},
+    인계: {kind: 'handover', phase: 'transferred', handoverId: 'h1', from: WORKER, to: 'qa-next', taskIds: []},
+  };
+  for (const [name, entry] of Object.entries(records)) for (const at of [2, 3, 4]) {
+    const r = await idleGone({extra: minute => (minute >= at ? [row(at, entry)] : [])});
+    assert.deepEqual([goneRows(r), goneMails(r)], [[], []], `${name} ${at}분`);
+  }
+});
+
+test('481: 3순회째에 원장을 다시 읽어 그 사이 적힌 끄기 기록을 본다. 다시 읽기는 그 순회 한 번뿐이다', async () => {
+  const reads = new Map();
+  const count = (minute, entries) => {
+    reads.set(minute, (reads.get(minute) ?? 0) + 1);
+    const early = minute < 4 || (minute === 4 && reads.get(minute) === 1);
+    return early ? entries : [...entries, row(4, {kind: 'stop'})];
+  };
+  assert.deepEqual(goneRows(await idleGone({onRead: count})), []);
+  const quiet = new Map(), gone = new Map();
+  const tally = map => (minute, entries) => { map.set(minute, (map.get(minute) ?? 0) + 1); return entries; };
+  await idleGone({alive: () => true, onRead: tally(quiet)});
+  await idleGone({onRead: tally(gone)});
+  const more = [...gone].map(([minute, n]) => [minute, n - quiet.get(minute)]).filter(([, n]) => n !== 0);
+  assert.deepEqual(more, [[4, 1]]);
+});
+
+test('481: 다시 읽지 못하면 그 순회에는 알리지 않고 다음 순회에 다시 확인한다', async () => {
+  let failed = 0;
+  const reads = new Map();
+  const r = await idleGone({onRead: (minute, entries) => {
+    reads.set(minute, (reads.get(minute) ?? 0) + 1);
+    if (minute === 4 && reads.get(minute) === 2) { failed++; throw new Error('원장 읽기 실패(시험)'); }
+    return entries;
+  }});
+  assert.deepEqual([failed, goneRows(r)], [1, ['5분 사라짐']]);
+});
+
+test('481: 앞서 껐다가 다시 시작한 세대, 끝난 인계 뒤의 새 세대가 사라지면 알린다', async () => {
+  const again = {...starts[0], t: stamp(0.5)};
+  const handed = {kind: 'handover', phase: 'transferred', handoverId: 'h1', from: WORKER, to: 'qa-old', taskIds: []};
+  for (const [name, entry] of [['끄기', {kind: 'stop'}], ['인계', handed]]) {
+    const seed = [...starts, row(0.2, entry), again, {...dispatch(), t: stamp(0.6)}];
+    assert.deepEqual(goneRows(await idleGone({seed})), ['4분 사라짐'], name);
+  }
+  const aborted = [row(1, {kind: 'handover', phase: 'aborted', handoverId: 'h1', from: WORKER, to: 'qa-next'})];
+  assert.deepEqual(goneRows(await idleGone({extra: () => aborted})), ['4분 사라짐'], '중단된 인계');
+});
+
+test('481: 세션이 돌아오거나, 대기 표시가 풀리거나, 끈 기록이 붙으면 닫는다', async () => {
+  const back = await idleGone({alive: minute => minute < 2 || minute >= 6});
+  assert.deepEqual([goneRows(back), goneMails(back).length], [['4분 사라짐', '6분 사라짐 해소'], 1]);
+  const lifted = await idleGone({card: minute => (minute < 6 ? waiting : {...waiting, status: 'done'})});
+  assert.deepEqual(goneRows(lifted), ['4분 사라짐', '6분 사라짐 해소']);
+  const stopped = await idleGone({extra: minute => (minute >= 6 ? [row(6, {kind: 'stop'})] : [])});
+  assert.deepEqual(goneRows(stopped), ['4분 사라짐', '6분 사라짐 해소']);
+  const resolved = back.resolved.find(e => e.id === GONE);
+  assert.match(resolvedBody({...resolved, kind: resolved.alertKind}), /^대기 표시 중 세션이 사라짐 - 해소됨/u);
+});
+
+test('481: 감시기를 다시 켜도 열린 알림을 닫거나 다시 보내지 않고, 돌아온 세션은 첫 순회에 닫는다', async () => {
+  const first = await idleGone();
+  const gone = await idleGone({seed: [...first.entries], alive: () => false});
+  assert.deepEqual([goneRows(gone), goneMails(gone)], [[], []]);
+  assert.deepEqual(goneRows(await idleGone({seed: [...first.entries], alive: () => true})), ['0분 사라짐 해소']);
+});
+
+test('481: 세션 목록이나 원장을 못 읽은 순회는 없음으로 세지 않는다', async () => {
+  const alive = minute => { if (minute === 3) throw new Error('목록 조회 실패(시험)'); return minute < 2; };
+  const r = await idleGone({alive});
+  assert.deepEqual(goneRows(r), ['5분 사라짐']);
+});
+
+test('481: 한 세션에 대기 실행이 여럿이어도 한 번만 알리고, 직속 감독이 없으면 지금 경로대로 상위에게 간다', async () => {
+  const other = {...waiting, id: 'qa-task-2', key: 'qa/qa-task-2'};
+  const second = {...dispatch(), taskId: 'qa-task-2', executionKey: 'qa/qa-task-2'};
+  const two = await idleGone({more: () => [other], seed: [...starts, dispatch(), second]});
+  assert.deepEqual([goneRows(two), goneMails(two)], [['4분 사라짐'], [[4, BOSS]]]);
+  assert.match(two.sent.find(m => m.message.includes('세션이 사라짐')).message, /외 1건/u);
+  assert.deepEqual(goneMails(await idleGone({gone: [BOSS]})), [[4, TOP]]);
+});
+
+test('481: 정지 화면 경보가 열린 채 사라지면 그 경보는 닫히고, 3순회 뒤 사라짐을 알린다', async () => {
+  const r = await simulate({alive: minute => minute < 2, until: 6});
+  assert.deepEqual(goneRows(r), ['0분 waiting-stop', '2분 waiting-stop 해소', '4분 사라짐']);
 });
 
 test('대기 경로가 정지로 보는 화면은 정상 감시의 즉시 경보 기준이 정지로 보는 화면과 같다(더 넓지도 좁지도 않다)', () => {

@@ -171,7 +171,7 @@ test('기대 결과 표 6: 대기 표시가 풀리거나 실행이 끝나면 경
   assert.deepEqual([done.cap.length, done.capResolved.length], [1, 1]);
   const closed = await simulate({card: minute => minute < CAP + 3 ? waiting : {...waiting, status: 'done'}, until: CAP + 6});
   assert.deepEqual([closed.cap.length, closed.capResolved.length], [1, 1]);
-  // 대기 세션이 사라지면 닫힌다(죽음 자체는 알리지 않는다: 이 검사의 범위 밖).
+  // 대기 세션이 사라지면 닫힌다(사라진 것 자체는 따로 알린다: watch-waiting-stop.test.mjs의 481).
   const gone = await simulate({alive: minute => minute < CAP + 3, until: CAP + 6});
   assert.deepEqual([gone.cap.length, gone.capResolved.length, gone.capMails.length], [1, 1, 1]);
 });

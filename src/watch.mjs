@@ -337,7 +337,8 @@ export function assessRoles(
         taskId: doneMarker.taskId,
         result: doneMarker.result,
       });
-    } else if (alive && stallCount >= stallN && !inToolTimeout && !(unread && openAlertIds && !openAlertIds.has(`stall:${session}`))) {
+    } else if (alive && stallCount >= stallN && !inToolTimeout
+      && !(unread && openAlertIds && !openAlertIds.has(`stall:${session}`))) {
       alerts.push({
         id: `stall:${session}`,
         kind: "정체",

@@ -65,7 +65,9 @@ import {
 import { eligibleStallAlerts } from "./watch-judge.mjs";
 import { assessIdleStop, IDLE_STOP_AFTER_MS, hasOpenQuestion } from "./watch-status-line.mjs";
 import { assessHoldWorking, resumeBlockedRoles } from "./watch-hold-working.mjs";
-import { assessWaitingStops, assessWaitingCap } from "./watch-waiting-stop.mjs";
+import {
+  assessWaitingCap, assessWaitingGone, assessWaitingStops, endedOnPurpose, waitingGoneId, WAITING_GONE_CYCLES,
+} from './watch-waiting-stop.mjs';
 import { assessSupervisorIdle, buildIdleNudge, waitingExcluder } from "./watch-supervisor.mjs";
 import { superProfiles } from "./super-role.mjs";
 import {
@@ -381,6 +383,7 @@ export async function runWatch({
   const holdWorkingAlerted = new Set();
   // 대기 시간 상한: 대기 실행마다 화면이 그대로인 시간(경보 id → 상태). 메모리에만 둔다(재시작하면 첫 판정에서 대기 표시 시각부터 이어 센다).
   let waitingCapStates = new Map();
+  let waitingGoneStates = new Map();   // 사라진 대기 세션 → {cycles, open}(assessWaitingGone)
   let waitingCapJudged = false; // 켜진 뒤 대기 시간 상한을 한 번이라도 판정했는가(첫 판정만 대기 표시 시각부터 이어 센다)
   const pendingCompletions = new Map();
   // 재시작 첫 순회에 같은 경보를 다시 본내지 않게, 원장의 미해소 경보를 직전 상태로 복원한다.
@@ -559,6 +562,10 @@ export async function runWatch({
           supervisorHealth.seedUnknown(a.session);
         }
         if (a.id.startsWith('hold-working:')) holdWorkingAlerted.add(a.id.slice('hold-working:'.length));
+        // 열려 있던 대기 세션 사라짐도 이어받는다. 세션이 돌아와 있으면 첫 순회에 닫힌다.
+        if (a.session && a.id === waitingGoneId(a.session)) {
+          waitingGoneStates.set(a.session, {cycles: WAITING_GONE_CYCLES, open: true});
+        }
         // 열려 있던 대기 시간 상한 경보는 재시작 뒤 처음 본 화면을 기준으로 이어 둔다(첫 순회에 닫혔다가 1시간 뒤 다시 울리지 않게).
         if (a.id.startsWith('waiting-cap:')) waitingCapStates.set(a.id, {digest:null, stillMs:0, clockText:null, alert:a});
         // 감시 AI를 켠 경우에만 미해소 점검 오류도 복원한다. 성공한 다음 점검이 닫는다.
@@ -1160,6 +1167,18 @@ export async function runWatch({
     // 원장도 읽지 않고 상태도 두지 않는다. 받는 쪽은 다른 경보와 같은 경로(아래 explainAlertRoute)가 고른다.
     // 관찰 실패 주기에는 판정하지 않는다(열린 경보는 아래 observationError 이월이 그대로 둔다).
     const waitingStops=observationError||!scope ? [] : assessWaitingStops(scope.waitingSessions,withoutDrafts(roles.observations));
+    // 대기 세션이 사라졌는가. 매 순회에는 이미 읽은 세션 목록과 접힌 수명 상태만 본다. 셈이 찬 세션이 있는 순회에만 원장을 한 번 다시
+    // 읽어(그 순회의 모든 세션이 같이 쓴다) 그 사이 적힌 끄기·인계를 확인한다. 원장이 10배면 그 한 번이 읽는 인계 건수만 10배다.
+    let ended = null;
+    const waitingGone = observationError || !scope
+      ? {states: waitingGoneStates, alerts: []}
+      : assessWaitingGone(waitingGoneStates, scope.waitingSessions, roles.observations, {
+          stopped: session => lastLifecycle(entries, session)?.kind === 'stop',
+          confirm: entry => {
+            try { return !(ended ??= endedOnPurpose(readEntries()))(entry); } catch { return false; }
+          },
+        });
+    waitingGoneStates = waitingGone.states;
     // 백그라운드 셸 표시로 멈춤을 늦추는 중인 세션(held)도 화면이 그대로라서 나는 정체 후보(경보·정체 판정 AI)에서 뺀다.
     // 멈춤이 4분에 먼저 나가 5분의 정체를 대신하던 자리라, 멈춤만 늦추면 정체가 그 자리를 채운다. 상한이 지나면 멈춤이 나가고
     // 정체는 지금처럼 멈춤 세션에서 빠진다. 죽음·끊김·한도·완료후보는 이 집합과 무관하다.
@@ -1552,6 +1571,7 @@ export async function runWatch({
       ...idleStopAssessment.alerts.filter(a=>!confirmationDeferred(a)),
       ...holdWorking.alerts,
       ...waitingStops.filter(a=>!(isAutoContinueStopLine(a.line)&&resumedQuiet(a))),
+      ...waitingGone.alerts,
       ...waitingCap.alerts,
       ...(!observationError ? rateLimitRetry.alerts ?? [] : []),
       ...(!observationError ? (queueResume.alerts ?? []).filter(a=>!choice.handled.has(a.session)) : []),

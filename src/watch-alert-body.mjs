@@ -99,10 +99,17 @@ export function resetAtNote(line, observedAt) {
   return `풀리는 시각(대략) ${when} (화면을 읽은 시각 기준 계산·부정확할 수 있음)`;
 }
 
+// 대기 세션이 사라진 경보(watch-waiting-stop.mjs assessWaitingGone). 종류는 `대기중정지` 그대로이고 id로 가른다.
+const isWaitingGone = alert => alert.kind === "대기중정지" && alert.id === `waiting-stop:${alert.session}:gone`;
+const shownLabel = alert => isWaitingGone(alert) ? "대기 표시 중 세션이 사라짐" : alertLabel(alert.kind);
+
 function waitingStopBasis(alert, now = null) {
   const at = new Date(alert.waitingAt);
   const when = Number.isFinite(at.getTime()) ? ` ${at.getMonth() + 1}/${at.getDate()} ${clockTime(at)}` : "";
   const note = alert.waitingNote ? ` "${alert.waitingNote}"` : "";
+  if (isWaitingGone(alert)) {
+    return `3순회 이어서 세션 없음, 끄기·재시작·인계 기록 없음; 대기 표시${when}${note}`;
+  }
   const screen = alert.line ? `; 화면: ${alert.line}` : "";
   const reset = resetAtNote(alert.line, alert.observedAt ?? now);
   return `대기 표시${when}${note}${screen}${reset ? `; ${reset}` : ""}; 대기 표시 때문에 정체 감시 밖이었음`;
@@ -315,7 +322,8 @@ export function formatAlertBody(alert, now = null) {
   if (alert.kind === "대기중정지") {
     const dispatcher = alert.dispatcher ? `, 발령 ${alert.dispatcher}` : "";
     const resume = resumeHint(alert.line, alertRole(alert));
-    return `대기 표시 중 오류 화면으로 멈춤 ${alert.session} / ${alert.executionKey ?? alert.taskId}`
+    const others = alert.otherExecutions ? ` 외 ${alert.otherExecutions}건` : "";
+    return `${shownLabel(alert)} ${alert.session} / ${alert.executionKey ?? alert.taskId}${others}`
       + ` (${waitingStopBasis(alert, now)}${dispatcher} — 감독 확인 필요${resume ? `; ${resume}` : ""})`;
   }
   if (alert.kind === "대기중장기정지") {
@@ -349,7 +357,7 @@ export function resolvedBody(alert) {
   if (alert.kind === "죽음") {
     return `세션 종료 의심 - 해소됨${alert.session ? ` ${alert.session}` : ''}`;
   }
-  return `${alertLabel(alert.kind)} - 해소됨${alert.session ? ` ${alert.session}` : ''}`;
+  return `${shownLabel(alert)} - 해소됨${alert.session ? ` ${alert.session}` : ''}`;
 }
 
 // 풀리지 않고 닫힌 경보의 사용자 디코 글. 해결된 것이 아니므로 ✅·'해소됨'을 쓰지 않는다.
@@ -357,7 +365,7 @@ export function resolvedBody(alert) {
 export function closedPostText(alert, closedBy) {
   const word = closedBy === "감시제외" ? alertLabel(closedBy)
     : closedBy.startsWith("death:") ? "세션 종료 경보로 넘어감" : "상위 경보로 넘어감";
-  const label = alert.kind === "모름" ? "상태 확인 필요" : alertLabel(alert.kind);
+  const label = alert.kind === "모름" ? "상태 확인 필요" : shownLabel(alert);
   const target = alert.kind === "시작보고누락" ? `${alert.role} / ${alert.taskId}` : alert.session;
   return `${word} — ${label}${target ? ` ${target}` : ""}`;
 }
@@ -507,6 +515,6 @@ export function itemizedAlert(alert, clock, ctx = null) {
   else if (alert.kind === "선택창") basis = choiceDialogBasis(alert);
   const summary = idle && alert.stage !== 2 ? buildIdleNudge(alert) : formatAlertBody(alert, ctx?.now ?? null);
   const target = alert.session ?? alert.role ?? alert.dialogRoles?.join(", ");
-  return [`[감시sh ${clock}] ${summary}`, ...(target ? [`대상: ${target}`] : []), `상태: ${alertLabel(alert.kind)}`,
+  return [`[감시sh ${clock}] ${summary}`, ...(target ? [`대상: ${target}`] : []), `상태: ${shownLabel(alert)}`,
     ...(basis ? [`근거: ${basis}`] : []), ...(own ? [own] : []), ...(register ? [register] : []), ...turnHint, ...proceedHints, `할 일: ${todo}`].join("\n");
 }
