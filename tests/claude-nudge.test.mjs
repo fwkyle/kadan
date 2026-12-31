@@ -9,6 +9,9 @@ import { fileURLToPath } from 'node:url';
 import { runNudge, formatNudgeResult } from '../src/claude-nudge.mjs';
 import { claudeLimitMenu } from '../src/claude-limit-menu.mjs';
 import { buildPreview, formatPreview } from '../src/claude-refresh.mjs';
+import { secretaryGuard } from '../src/secretary-nudge.mjs';
+import { currentStopPhrases, phraseOfLine } from '../src/watch-stop-phrases.mjs';
+import { foldedFenceAbove } from './fixtures/choice-dialog-screens.mjs';
 import { sendTmuxKey } from '../src/floor-tmux.mjs';
 import { guardedSend } from '../src/cli-guarded-send.mjs';
 import { appendLedger, readLedger } from '../src/ledger.mjs';
@@ -224,6 +227,40 @@ test('격리 CLI: 역할 안 nudge 허용, 충돌 옵션과 yes 사람 전용 �
   assert.deepEqual(JSON.parse(result.stdout), { results: [] });
 });
 
+test('KDN-TODO-402·11240458-5: claude refresh --nudge는 보낼 대상이 0·1·2명이어도 원장을 처음부터 한 번만 읽는다', () => {
+  const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url));
+  const counter = new URL('./helpers/count-full-ledger-reads.mjs', import.meta.url).href;
+  // 가짜 tmux: 대상 수만큼 한도로 멈춘 세션을 보여 주고, Enter가 오면 그 세션의 한도 줄이 사라진다.
+  const tmux = `#!${process.execPath}
+const fs = require('node:fs'), args = process.argv.slice(2);
+const id = args.some(value => value.includes('nudge-2')) ? 2 : 1, sent = process.env.KADAN_HOME + '/sent' + id;
+const out = text => process.stdout.write(text);
+if (args.includes('list-sessions')) {
+  for (let i = 1; i <= Number(process.env.TARGETS); i++) out('kadan-nudge-' + i + '\\t0\\t1\\t10' + i + '\\n');
+} else if (args.includes('display-message')) {
+  const field = args.at(-1);
+  out(field === '#{pane_pid}' ? '10' + id : field === '#{pane_pid}|#{pane_dead}' ? '10' + id + '|0' : '0');
+} else if (args.includes('capture-pane')) out(fs.existsSync(sent) ? ${JSON.stringify(IDLE)} : ${JSON.stringify(INPUT)});
+else if (args.includes('send-keys') && args.at(-1) === 'Enter') fs.writeFileSync(sent, 'ok');
+`;
+  for (const targets of [0, 1, 2]) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nudge-reads-')), bin = path.join(home, 'bin'), reads = path.join(home, 'reads');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'tmux'), tmux, { mode: 0o755 });
+    for (const id of [1, 2]) appendLedger({ kind: 'start', session: `kadan-nudge-${id}`, role: `nudge-${id}`, panePid: `10${id}`,
+      cmd: 'claude --model claude-haiku-5-5', roleProfile: 'worker' }, home);
+    const result = spawnSync(process.execPath, ['--import', counter, cli, 'claude', 'refresh', '--nudge', '--json', '--interval', '0'], {
+      encoding: 'utf8', timeout: 15000,
+      env: { ...process.env, KADAN_HOME: home, KADAN_ROLE: 'nudge-test-sender', KADAN_SOCKET: `nudge-reads-${process.pid}`,
+        KADAN_TEST_READS: reads, TARGETS: String(targets), PATH: `${bin}${path.delimiter}${process.env.PATH}` },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout).results.map(row => row.outcome), Array(targets).fill('nudged'));
+    assert.equal(readLedger(home).filter(entry => entry.kind === 'send' && entry.nudge).length, targets);
+    assert.equal(fs.readFileSync(reads, 'utf8'), '1', `대상 ${targets}명`);
+  }
+});
+
 test('가짜 tmux의 실제 CLI 왕복: Escape·Enter·send 표시·결과 JSON, 재시작 없음', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nudge-roundtrip-'));
   const bin = path.join(home, 'bin');
@@ -265,4 +302,30 @@ if (command === 'send-keys') fs.writeFileSync(path.join(home, 'screen'),
   assert.equal(events[1].escaped, true);
   const calls = fs.readFileSync(path.join(home, 'calls'), 'utf8').trim().split('\n').map(JSON.parse);
   assert.deepEqual(calls.filter(call => call.includes('send-keys')).map(call => call.at(-1)), ['Escape', 'Enter']);
+});
+
+test('검수 cf06955c-1: 접힌 우편 아래의 진짜 한도·멈춤 줄은 경보만 내고 일반·비서 --nudge는 보내지 않는다', () => {
+  const box = ['', '─'.repeat(80), '❯ ', '─'.repeat(80)];
+  const sends = (screen, secretary) => {
+    const w = world(screen);
+    w.entries[0].t = '2026-12-01T12:00:00Z';
+    const guard = secretary ? secretaryGuard({ by: 'test-sender', readRows: () => w.entries, record: row => w.entries.push(row) }) : null;
+    runNudge({ ...w.args, guard });
+    assert.deepEqual(w.keys, []);
+    return w.sends.length;
+  };
+  const lines = {
+    'usage-limit': "⏺ You've hit your 5-hour limit · resets 3:10pm (Asia/Seoul)",
+    'claude-auto-continue-stopped': '⏺ Automatic continue stopped · your login changed or ended · send a prompt to continue',
+  };
+  for (const [id, line] of Object.entries(lines)) {
+    const tail = [line, ...box].join('\n');
+    const heads = { plain: `❯ 계속\n\n${tail}`, folded: foldedFenceAbove(tail, { response: false }),
+      closed: ['❯ qa mail', '', '  ```text', '  … +12 lines (ctrl+o to expand)', '  ```', '', tail].join('\n') };
+    for (const [name, screen] of Object.entries(heads)) {
+      const count = name === 'folded' ? 0 : 1;
+      assert.deepEqual([sends(screen, false), sends(screen, true)], [count, count], `${id} ${name}`);
+      assert.deepEqual([...currentStopPhrases(screen).values()].map(row => phraseOfLine(row)?.id), [id], `경보 ${id} ${name}`);
+    }
+  }
 });

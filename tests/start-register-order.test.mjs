@@ -44,7 +44,8 @@ if(args[0]==='terminal'&&args[1]==='create'){
   const command=args[args.indexOf('--command')+1];
   // 진짜 로티 탭처럼 터미널 종류를 정해 붙인다. TERM이 없거나 dumb이면 tmux attach가 곧바로 끝난다(CI 비대화형 셸).
   const env={...process.env,TERM:'xterm-256color'};
-  spawn('/usr/bin/script',['-q','/dev/null','/bin/sh','-c',command],{detached:true,stdio:'ignore',env}).unref();
+  const shell=spawn('/usr/bin/script',['-q','/dev/null','/bin/sh','-c',command],{detached:true,stdio:'ignore',env});
+  shell.unref();
   // 풀스크린 전환 시험: 탭을 만든 뒤에야 pane에 신호(표시 파일)를 주고, 실제로 풀스크린이 될 때까지(최대 3초) 기다린 뒤 답한다.
   // 그래서 창 열기 전 확인은 늘 0을 보고, 창을 연 직후 다시 읽으면 늘 1을 본다(시간 경쟁 없음).
   const marker=process.env.KADAN_TEST_ALT_MARKER;
@@ -56,7 +57,9 @@ if(args[0]==='terminal'&&args[1]==='create'){
     for(let i=0;i<150&&read()!=='1';i++)Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,20);
   }
   fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify({args,at:Date.now()})+'\\n');
-  const terminal={id:'tab-1',state:'running'};
+  // 이 가짜는 중계(제어 모드) 없이 일반 화면을 붙인다. 카단은 그런 화면을 탭 셸의 자손일 때만 이 탭의 것으로 세므로
+  // (floor-tmux.mjs rottieTabClient) 탭 셸 PID를 함께 준다.
+  const terminal={id:'tab-1',state:'running',pid:shell.pid};
   console.log(JSON.stringify({ok:true,runtime:{bundleId:'example.rottie'},result:{terminal}}));
 } else console.log(JSON.stringify({ok:true,runtime:{bundleId:'example.rottie'},result:{}}));
 `, {mode: 0o700});

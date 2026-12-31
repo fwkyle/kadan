@@ -91,9 +91,11 @@ test('조회가 시간 상한을 넘으면 "timeout"으로 적고 끈다 — 실
 test('tmux 조회가 늦어도 예산 안에서 포기하고 끈다 — tmux 호출에 남은 예산이 timeout으로 넘어간다', () => {
   const original = cp.spawnSync;
   const calls = [];
-  let delayMs = 0;
+  let delayMs = 0, inLookup = false;
+  // 조회 중의 호출만 가로챈다. 조회 뒤 복원 잠금이 주인을 적으며 부르는 sysctl·ps(macOS)는 이 시험의 대상이 아니다.
   // 실제 spawnSync처럼 timeout이 있으면 그 시간까지만 기다리고 ETIMEDOUT으로 끝낸다. 없으면 지연을 다 기다린다.
   cp.spawnSync = (executable, args, options = {}) => {
+    if (!inLookup) return original(executable, args, options);
     calls.push({executable, timeout: options.timeout ?? null});
     if (executable === 'tmux' && args.includes('list-panes')) {
       const limit = options.timeout ?? Infinity;
@@ -111,8 +113,13 @@ test('tmux 조회가 늦어도 예산 안에서 포기하고 끈다 — tmux 호
       delayMs = injected; calls.length = 0;
       const f = fixture({cmd: CLAUDE});
       const began = performance.now();
-      const result = f.run({lookup: input => stopConversationFields({...input, readSettings: () => settingsWith(),
-        deps: lookupDeps({paneInfo, budgetMs: BUDGET})})});
+      const result = f.run({lookup: input => {
+        inLookup = true;
+        try {
+          return stopConversationFields({...input, readSettings: () => settingsWith(),
+            deps: lookupDeps({paneInfo, budgetMs: BUDGET})});
+        } finally { inLookup = false; }
+      }});
       const elapsed = performance.now() - began;
       assert.equal(result.ok, true);
       assert.deepEqual(f.calls.at(-1), ['stop', f.session], '조회가 늦어도 끈다');

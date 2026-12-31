@@ -425,9 +425,8 @@ test('난이도: reopen으로 연 어려운 일 세션은 worker-hard 자리와 
   const check = hard => inspectDispatchRunnerGuard({home: f.home, role: f.role, session: f.session, profile: 'worker',
     phaseProfile: 'worker', identity, readSettingsFn: () => ({...settingsWith(), revision: 7, activePreset: 'B', presets: {B: {roles: roles(hard)}}})});
   const same = check(MODEL);
-  // 실측: 실행기·모델은 자리와 같고 resume 꼬리 때문에 명령 글자만 달라 경고 한 줄이 붙는다(평소 restart와 같은 기존 동작).
-  assert.deepEqual([same.result, same.code], ['warn', 'effort-or-args'], JSON.stringify(same));
-  assert.match(same.warning, /어려운 일 작업자 자리/);
+  // 자리 값과 같고 대화 이어 열기 인자만 더 붙었다: 경고 없이 통과한다(KDN-TODO-428).
+  assert.deepEqual(same, {result: 'pass'});
   const other = check('claude-opus-5-5');
   assert.equal(other.result, 'reject'); assert.equal(other.code, 'runner-or-model');
   assert.match(other.message, /어려운 일 작업자 자리/);
@@ -454,12 +453,13 @@ test('A13 reopen은 --as 표시와 프리셋 출처 칸을 이어 적고, 다시
   assert.deepEqual([verdict.result, verdict.code], ['warn', 'as-choice'], JSON.stringify(verdict));
 });
 
-test('A13 지금과 같다: --as가 아닌 세션의 reopen은 launchSource·runnerChoice를 적지 않는다', () => {
-  const f = fixture({startExtra: {launchSource: 'override', overrideReason: '손 명령', runnerChoice: {runner: 'claude', model: MODEL, effort: 'low'},
-    compareMode: undefined, pickId: undefined}});
+test('KDN-TODO-240-(5): --as가 아닌 세션의 reopen은 비교 군 정보를 잇고 직접 지정·비교 예약 표시는 붙이지 않는다', () => {
+  const runnerChoice = {runner: 'claude', model: MODEL, effort: 'low'};
+  const f = fixture({startExtra: {runnerChoice, settingsRevision: 3}});
   f.run();
   const started = f.entries.at(-1);
-  for (const key of ['launchSource', 'overrideKind', 'runnerChoice', 'overrideReason']) assert.equal(key in started, false, key);
+  assert.deepEqual([started.launchSource, started.runnerChoice, started.settingsPreset, started.settingsRevision], ['settings', runnerChoice, 'B', 3]);
+  for (const key of ['overrideKind', 'overrideReason', 'compareMode', 'pickId', 'presetSource']) assert.equal(key in started, false, key);
 });
 
 // PR A 1라운드 수정(기대값 표 B2)

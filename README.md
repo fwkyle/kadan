@@ -52,10 +52,10 @@ Run it from any repository. Kadan starts that repo's persistent tech lead—or r
 ### 2. `kadan take` — Hand off the chat you're already in, without switching tools
 
 ```bash
-# Inside Claude Code or agy (conversation ID is detected automatically)
+# Inside Claude Code, Codex, or agy (conversation ID is detected automatically)
 kadan take
 
-# For Codex or OmO (pass the conversation ID)
+# For OmO, or when Kadan cannot tell which conversation to move (pass the ID; --harness claude|codex|agy|omo)
 kadan take --model <model> --resume <conversation-id> --harness codex
 ```
 

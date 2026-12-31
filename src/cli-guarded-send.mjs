@@ -353,6 +353,8 @@ export function guardedSend({
       try {
         // 보류 이유는 구조화된 오류 코드만 남긴다(원인 집계용, 2026-12-11). 자유 문장(message)은 넣지 않는다.
         const reason = typeof error?.code === "string" && error.code ? {reason: error.code} : {};
+        // 사람 입력 보류의 출처(floor-tmux.mjs checkHumanIdle). 정해진 두 낱말만 적는다.
+        if (["client", "relay"].includes(error?.humanSource)) reason.humanSource = error.humanSource;
         record({kind: "send-failed", role, session, by, keyDelivery: error.delivery, ...reason, floor: selectedFloor.name,
           instructions: {mode: "full", reason: composed.metadata.instructionsReason, profile: composed.metadata.profile,
             templateDigest: composed.metadata.templateDigest, generation: composed.metadata.generation}});

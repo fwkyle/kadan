@@ -478,3 +478,63 @@ test('[F2] globPaths strict: 없음이 확정일 때만 빈 배열, 권한 오�
     assert.equal(conversationStored(spec, ID), true, '권한을 되돌리면 다시 찾는다');
   } finally { for (const dir of [projects, a, b]) fs.chmodSync(dir, 0o700); }
 });
+
+// KDN-TODO-120: 이어 여는 명령에 표 검사용 임시 값('P'·'/')이 인자로 새지 않게, 채울 수 없는 자리가 있는 틀은 거절한다.
+import {fillQuoted, resumeCommandFromTable, swapModelSlots} from '../src/runner-table.mjs';
+test('KDN-TODO-120: resumeCommandFromTable은 {model}·{effort}·{conversation} 밖의 자리를 거절한다', () => {
+  const values = {model: 'm', effort: 'high', conversation: ID};
+  const spawn = 'agy --model {model}';
+  for (const extra of ['{prompt}', '--add-dir {cwd}', '{other}', '"{prompt}"']) {
+    const table = settingsWith({agy: {spawn, resume: `${spawn} --conversation {conversation} ${extra}`}});
+    assert.throws(() => resumeCommandFromTable(table, 'agy', values), /agy\.resume 틀에 쓸 수 없는 자리가 있다: \{/, extra);
+  }
+  const inSpawn = settingsWith({agy: {spawn: `${spawn} {prompt}`, resume: `${spawn} {prompt} --conversation {conversation}`}});
+  assert.throws(() => resumeCommandFromTable(inSpawn, 'agy', values), /쓸 수 없는 자리가 있다: \{prompt\}/);
+  assert.equal(resumeCommandFromTable(settings, 'agy', values),
+    `agy --model m --dangerously-skip-permissions --conversation ${ID} --effort high`);
+  assert.equal(resumeCommandFromTable(settings, 'claude', values),
+    `claude --model m --effort high --dangerously-skip-permissions --resume ${ID}`);
+  assert.throws(() => resumeCommandFromTable(settings, 'zzz', values), /미지원/, '틀이 없는 실행기는 지금처럼 미지원으로 거절한다');
+});
+
+test('KDN-TODO-120: 다시 시작 명령(rebuildResumeCommand·resumeTail·swapModelSlots)도 채울 수 없는 자리가 있는 resume 틀을 거절한다', () => {
+  const spawn = 'agy --model {model}';
+  for (const extra of ['{prompt}', '--add-dir {cwd}', '{other}']) {
+    const table = settingsWith({agy: {spawn, resume: `${spawn} --conversation {conversation} ${extra}`}});
+    const refused = /agy\.resume 틀에 쓸 수 없는 자리가 있다: \{/;
+    assert.throws(() => rebuildResumeCommand(table, 'agy', 'agy --model m', ID), refused, extra);
+    assert.throws(() => resumeTail(table, 'agy'), refused, extra);
+    assert.throws(() => swapModelSlots(table, 'agy', `agy --model m --conversation ${ID}`, {model: 'n', expectModel: 'm'}), refused, extra);
+  }
+});
+
+test('KDN-TODO-120: 자리가 아닌 중괄호(JSON 값 등)가 든 resume 틀은 지금처럼 다시 시작된다', () => {
+  const spawn = `claude --model {model} --settings '{"hooks":{},"a":{"b":1}}'`;
+  const table = settingsWith({claude: {spawn, resume: `${spawn} --resume {conversation}`}});
+  const old = spawn.replace('{model}', 'm');
+  assert.equal(rebuildResumeCommand(table, 'claude', old, ID), `${old} --resume ${ID}`);
+  assert.equal(resumeCommandFromTable(table, 'claude', {model: 'm', conversation: ID}), `${old} --resume ${ID}`);
+});
+
+// 1라운드 검수 2639d641-4: 검사와 치환이 같은 자리 규칙을 쓴다. `${이름}`은 자리가 아니라 틀 작성자가 쓴 글자다.
+test('KDN-TODO-120: 틀의 ${이름}은 치환하지 않고 그대로 두며, 임시 값이나 표식이 명령에 남지 않는다', () => {
+  const values = {model: 'm', effort: 'high', conversation: ID, prompt: 'P', cwd: '/'};
+  const spawn = 'agy --model {model}';
+  for (const key of ['prompt', 'cwd', 'model', 'effort', 'conversation', 'VAR']) {
+    const literal = '$' + `{${key}}`;
+    assert.equal(fillTemplate(`x '${literal}' {model}`, values), `x '${literal}' m`, key);
+    assert.equal(fillQuoted(`x '${literal}' {model}`, values), `x '${literal}' m`, key);
+    const table = settingsWith({agy: {spawn, resume: `${spawn} --conversation {conversation} '${literal}'`}});
+    assert.equal(rebuildResumeCommand(table, 'agy', 'agy --model old', ID), `agy --model old --conversation ${ID} '${literal}'`, key);
+    assert.equal(resumeCommandFromTable(table, 'agy', {model: 'm', conversation: ID}), `agy --model m --conversation ${ID} '${literal}'`, key);
+    // 따옴표가 없거나 큰따옴표면 셸이 푸는 변수라 틀을 읽지 못해 거절한다. 어느 쪽이든 임시 값이 든 명령은 나오지 않는다.
+    for (const word of [literal, `"${literal}"`]) {
+      const open = settingsWith({agy: {spawn, resume: `${spawn} --conversation {conversation} ${word}`}});
+      assert.throws(() => rebuildResumeCommand(open, 'agy', 'agy --model old', ID), word);
+      assert.throws(() => resumeCommandFromTable(open, 'agy', {model: 'm', conversation: ID}), word);
+    }
+  }
+  // 대화 자리가 `${conversation}`뿐이면 자리가 없는 틀이다.
+  const noSlot = settingsWith({agy: {spawn, resume: spawn + " --conversation '$" + "{conversation}'"}});
+  assert.throws(() => rebuildResumeCommand(noSlot, 'agy', 'agy --model old', ID), /\{conversation\}이 정확히 한 번/);
+});

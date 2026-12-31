@@ -11,6 +11,9 @@ import {
   SESSION_RESUMES_PER_WINDOW, TOTAL_RESUMES_PER_WINDOW, RESUME_WINDOW_MS,
 } from '../src/watch-auto-continue-resume.mjs';
 import {NUDGE_MESSAGE} from '../src/claude-nudge.mjs';
+import {claudeLimitMatch} from '../src/claude-refresh.mjs';
+import {claudeLimitLine} from '../src/claude-limit-line.mjs';
+import {currentStopPhrases, phraseOfLine} from '../src/watch-stop-phrases.mjs';
 import {createWatchSenders} from '../src/commands/watch.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {createDatabase, writeStorageMarker} from '../src/storage.mjs';
@@ -537,4 +540,25 @@ test('입력창 잔류(18fe48ff-2 = b9d44758-4): 보낸 뒤 입력창에 글자�
   off.tick(fifth, observe(A.WORKER_STOP));
   off.at(EPOCH + MINUTE); off.tick(fifth, observe(draft));
   assert.deepEqual([off.rows().map(row => row.result), fifth.drafts.size], [['skipped'], 0]);
+});
+
+// ---- 검수 74a82ac8-2: 코드 블록 인용·접힌 우편 때문에 자동으로 글을 넣는 화면이 늘지 않는다 ----
+test('울타리: 닫히지 않은 인용 속 멈춤 줄은 경보도 전송도 0건, 접힌 우편 아래 진짜 멈춤은 경보만 1건이고 전송은 0건이다', () => {
+  const box = ['', '─'.repeat(80), '❯ ', '─'.repeat(80)];
+  const count = lines => {
+    const screen = [...lines, '', A.STOP_AUTO, ...box].join('\n'), r = rig();
+    r.tick(r.make(), observe(screen));
+    const alerts = [...currentStopPhrases(screen).values()].filter(line => phraseOfLine(line)?.id === 'claude-auto-continue-stopped');
+    return {sends: r.sends.length, nudge: Boolean(claudeLimitMatch(screen) || claudeLimitLine(screen)), alerts: alerts.length};
+  };
+  assert.deepEqual(count(['❯ 계속']), {sends: 1, nudge: true, alerts: 1}, '대조: 울타리 없음');
+  assert.deepEqual(count(['⏺ 예시', '', '  ```text', '❯ previous input', '  ```', '', '❯ 계속']), {sends: 1, nudge: true, alerts: 1}, '대조: 닫힌 울타리');
+  const quoted = {
+    '첫 칸 ❯': ['⏺ transcript', '', '  ```text', '❯ previous input'], '첫 칸 ⏺': ['• example', '  ```text', '⏺ example'],
+    '첫 칸 ✻': ['• example', '  ```', '✻ Cooked for 9s'], '첫 칸 ❯ + 접힘': ['⏺ transcript', '  ```text', '❯ previous input', '  … +20 lines'],
+    '맨 앞 울타리': ['⏺ transcript', '', '```text', '❯ previous input'],
+  };
+  for (const [name, lines] of Object.entries(quoted)) assert.deepEqual(count(lines), {sends: 0, nudge: false, alerts: 0}, name);
+  for (const fence of ['  ```', '  ```text'])
+    assert.deepEqual(count(['❯ qa-boss → qa-worker', '', fence, '  result', '  … +106 lines']), {sends: 0, nudge: false, alerts: 1}, `접힌 우편 ${fence}`);
 });
