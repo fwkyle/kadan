@@ -12,6 +12,9 @@ import {
   eventSummary,
 } from "../ledger-table.mjs";
 import { letters, bodyOf, mailRow, page, withLedgerEntries } from "./shared.mjs";
+import { listPage } from "../dashboard-mail-query.mjs";
+import { pageQueryKey } from "../dashboard-page-cursor.mjs";
+import { databaseIdentity } from "../storage.mjs";
 import { stripStoredHeader } from "../mail-header.mjs";
 
 export function mailBodyData(snapshot, url, stamp) {
@@ -31,12 +34,24 @@ export function mailBodyData(snapshot, url, stamp) {
   };
 }
 
+// 커서가 가리키는 원장. 파일이 통째로 바뀌면 달라져 커서가 첫 쪽으로 돌아간다.
+function ledgerGeneration(home) {
+  try {
+    return pageQueryKey(["mail-list", databaseIdentity(home)]);
+  } catch {
+    return "mail-list";
+  }
+}
+
 export function mailData(snapshot, url, stamp) {
   const all = letters(snapshot),
-    filtered = filterMail(all, url, { bodyOf: (m) => bodyOf(snapshot, m) })
-      .slice()
-      .reverse();
-  const selected = page(filtered, url, "mailPage"),
+    filtered = new Set(
+      filterMail(all, url, { bodyOf: (m) => bodyOf(snapshot, m) }),
+    );
+  const selected = listPage(all, url, {
+      generation: ledgerGeneration(snapshot.home),
+      matches: (m) => filtered.has(m),
+    }),
     identity = taskIdentity(snapshot.center?.cards || []);
   return {
     ...stamp,

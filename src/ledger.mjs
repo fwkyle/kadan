@@ -1,4 +1,4 @@
-import {storageMode,storagePath,storageSnapshot,readStream,SYSTEM_ROWS} from './storage.mjs';
+import {storageMode,storagePath,storageSnapshot,readStream,SEND_MAIL_ROWS,SYSTEM_ROWS} from './storage.mjs';
 import {appendDomainLedger,readLedgerState,projectLedger,domainProjector,ledgerStreams,validateDomainEvent,uniqueDone,legacyCorrupt,
   markLegacy,hasLegacyCorrupt,
   taskSend,dispatchFor,assertDispatchPairs,createCompletionIndex,completionRequest,SLIM_DROPPABLE} from './ledger-domains.mjs';
@@ -109,6 +109,45 @@ export function findMailBySourceKeyAny(home,sourceKey) {
   return storageSnapshot(home,db => {
     const row = db.prepare("SELECT payload FROM events NOT INDEXED WHERE stream IN ('ledger.jsonl','mail/events.jsonl') AND instr(payload,?)>0 AND json_extract(payload,'$.kind')='send' ORDER BY rowid DESC LIMIT 1").get(needle);
     return row ? JSON.parse(row.payload) : null;
+  });
+}
+// 우편 하나의 담당·읽음·답 상태를 정하는 줄만 원장에서 읽는다: 그 우편, 그것이 답하는 우편, 그 뒤에 이 우편을 적은 우편 영역 줄, 모든 인계.
+// 읽음·취소·닫기가 조회 캐시를 믿지 않고 상태를 정하는 데 쓴다. 세대(start·stop)는 읽지 않으므로 이전 세대 표시는 이 결과로 알 수 없다.
+// 이 줄만으로 정할 수 없으면 null이고, 부르는 쪽이 우편함 전체를 읽는다: 없는 우편, 과거 원문의 우편, 본문 지문으로 가리킨 답장
+// (같은 지문이 둘이면 무효라 전체를 봐야 한다), 자동 완료 우편의 답(원발령을 다시 계산해야 한다).
+// 본문 지문은 창으로 보낸 우편·답장·발령이 12자리(cli-basics.mjs digest), 저장만 한 우편이 64자리다. 다른 모양은 null이다.
+// 발령 우편도 이 영역의 send라 같은 길로 정한다. 짝인 작업 영역의 dispatch 줄은 우편 상태에 쓰이지 않는다.
+// 원장이 10배면: 우편은 색인으로 찾고, 글자 찾기는 그 우편 뒤의 우편 영역에 비례한다(방금 온 우편은 거의 0, 가장 오래된 우편이 최대).
+const BODY_DIGEST = /^(?:[a-f0-9]{12}|[a-f0-9]{64})$/;
+export function readOneMailLedger(home, mailId) {
+  if (storageMode(home) === 'none') return null;
+  return storageSnapshot(home, db => {
+    const parse = row => ({stream: row.stream, seq: row.seq, value: JSON.parse(row.payload)});
+    const find = id => {
+      const rows = db.prepare(`SELECT stream,seq,payload FROM events WHERE ${SEND_MAIL_ROWS}`
+        + ` AND json_extract(payload,'$.mailId')=?`).all(id);
+      return rows.length === 1 ? parse(rows[0]) : null;
+    };
+    const mail = find(mailId), {digest, replyTo} = mail?.value ?? {};
+    if (mail?.stream !== ledgerStreams.mail || !BODY_DIGEST.test(digest)) return null;
+    const parent = replyTo == null ? null : typeof replyTo === 'string' ? find(replyTo) : null;
+    if (replyTo != null && !parent) return null;
+    const later = db.prepare('SELECT stream,seq,payload FROM events WHERE stream=? AND seq>?'
+      + ' AND (instr(payload,?)>0 OR instr(payload,?)>0) ORDER BY seq')
+      .all(ledgerStreams.mail, mail.seq, mailId, digest).map(parse)
+      // 짧은 지문은 다른 우편의 번호·미리보기 등과 우연히 겹친다. 이 우편을 정확히 가리킨 줄만 남긴다.
+      .filter(({value}) => value.mailId === mailId || value.replyTo === mailId || value.replyTo === digest);
+    if (later.some(({value}) => value.replyTo === digest
+      || value.replyTo === mailId && value.systemGenerated === 'task-completion')) return null;
+    const moves = db.prepare(`SELECT stream,seq,payload FROM events WHERE ${SYSTEM_ROWS}`
+      + ` AND stream=? AND json_extract(payload,'$.kind')='handover'`);
+    const rows = [...['ledger.jsonl', ledgerStreams.system].flatMap(stream => moves.all(stream)).map(parse),
+      ...(parent ? [parent] : []), mail, ...later];
+    const legacy = rows.filter(row => row.stream === 'ledger.jsonl').sort((a, b) => a.seq - b.seq);
+    const ordered = rows.filter(row => row.stream !== 'ledger.jsonl')
+      .sort((a, b) => a.value._ledgerOrder - b.value._ledgerOrder);
+    const project = domainProjector('mailbox');
+    return [...project.legacy(legacy.map(row => row.value)), ...project.rows(ordered.map(row => row.value))];
   });
 }
 export function readSystemLedger(home = ledgerHome()) {

@@ -32,7 +32,7 @@ function headsOf(db) {
     WHERE stream IN (?,?,?,?)`).all(...streams).map(row => [row.stream, row]));
 }
 
-function cacheStamp(cache) {
+export function cacheStamp(cache) {
   return sha(JSON.stringify([
     cache.prepare("SELECT key,value FROM meta WHERE key<>'signature' ORDER BY key").all(),
     cache.prepare('SELECT * FROM cursors ORDER BY stream').all(),
@@ -47,7 +47,7 @@ const checkpointLink = (digest, row) =>
   sha(digest + '\n' + JSON.stringify([row.seq, row.hash, row.prefix_hash, row.rowid_sum]));
 const checkpointDigests = cache => JSON.parse(metaGet(cache, 'checkpointsDigest') ?? '{}');
 
-function checkpointTableMatches(cache) {
+export function checkpointTableMatches(cache) {
   const digests = new Map(streams.map(stream => [stream, sha('')]));
   for (const row of cache.prepare('SELECT * FROM prefix_checkpoints ORDER BY stream,seq').iterate()) {
     if (!digests.has(row.stream)) return false;

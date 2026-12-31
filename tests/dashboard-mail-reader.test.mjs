@@ -188,6 +188,49 @@ for (const [name, change] of Object.entries(changes)) {
   });
 }
 
+// 조회 캐시를 쓰지 않는 대체 목록(dashboard/mail.mjs mailData)도 같은 커서 규칙을 따른다(KDN-TODO-568).
+const fallback = f => async url => dashboardData(f.snapshot(), url);
+const place = page => ({ids:ids(page), page:page.page, pages:page.pages, total:page.total, reset:page.cursorReset,
+  next:Boolean(page.nextCursor), previous:Boolean(page.previousCursor)});
+test('대체 목록의 커서 이동은 상태가 바뀐 뒤에도 조회 캐시 목록과 같은 쪽을 준다', async () => {
+  for (const [name, change] of [['그대로', () => {}], ...Object.entries(changes)]) {
+    const f = stateFixture(), plain = fallback(f), held = [];
+    for (const query of ['', 'mailUnread=1', 'mailRole=state-0&mailView=to-reply', 'mailRole=state-lead&mailView=waiting']) {
+      let a = await f.read(urlOf(query)), b = await plain(urlOf(query));
+      assert.deepEqual(place(b), place(a), `${name} ${query} 첫 쪽`);
+      while (a.nextCursor) {
+        const from = [a.nextCursor, b.nextCursor];
+        [a, b] = [await f.read(withCursor(query, from[0])), await plain(withCursor(query, from[1]))];
+        assert.deepEqual(place(b), place(a), `${name} ${query}`);
+        held.push([query, ...from], [query, a.previousCursor, b.previousCursor]);
+      }
+    }
+    assert.ok(held.length > 20);
+    change(f);
+    appendLedger({kind:'send', mailId:'later', role:'state-0', by:'state-lead', digest:'absent'}, f.home);
+    for (const [index, [query, sql, list]] of held.entries()) {
+      const [a, b] = [await f.read(withCursor(query, sql)), await plain(withCursor(query, list))];
+      assert.deepEqual(place(b), place(a), `${name} ${query} ${index}`);
+    }
+  }
+});
+
+test('대체 목록도 손댄 커서는 400이고 조건·원장이 바뀌면 첫 쪽으로 돌아간다', async () => {
+  const f = stateFixture(), plain = fallback(f), first = await plain(urlOf());
+  await assert.rejects(plain(withCursor('', 'bad')), error => error.status === 400);
+  const parts = JSON.parse(Buffer.from(first.nextCursor, 'base64url').toString('utf8'));
+  const forged = change => withCursor('', Buffer.from(JSON.stringify({...parts, ...change})).toString('base64url'));
+  for (const change of [{state:-1}, {anchor:parts.anchor + 1_000_000}, {edge:0}]) {
+    await assert.rejects(plain(forged(change)), error => error.status === 400, JSON.stringify(change));
+  }
+  for (const url of [withCursor('mailRole=state-1', first.nextCursor), forged({g:'other'}),
+    withCursor('', (await f.read(urlOf())).nextCursor)]) {
+    const page = await plain(url);
+    assert.equal(page.cursorReset, true);assert.equal(page.page, 1);
+  }
+  assert.equal((await plain(urlOf('mailQ=없는 글'))).nextCursor, null);
+});
+
 test('F03 읽어서 빠지는 목록을 넘겨도 다음 쪽 편지를 건너뛰지 않는다', async () => {
   for (const extra of ['', '&mailQ=상태 시험']) {
     const f = stateFixture(), query = 'mailUnread=1' + extra, all = await whole(f, query);
@@ -276,6 +319,22 @@ test('본문 단건·본문 없음·없는 주소와 HTTP 출처/방법/304 경�
     assert.equal((await fetch(base, {method:'POST'})).status, 405);
     assert.equal(heavy, 0);
   } finally {await new Promise(resolve => server.close(resolve));}
+});
+
+test('이전 세대를 가리지 않는 조건의 수 세기와 쪽 찾기는 세대·알림 표를 붙이지 않는다', async () => {
+  const f = fixture();await f.read(urlOf());
+  const prepare = DatabaseSync.prototype.prepare;
+  const joined = async query => {
+    const statements = [];
+    DatabaseSync.prototype.prepare = function(sql) {statements.push(sql);return prepare.call(this, sql);};
+    try {await f.read(urlOf(query));} finally {DatabaseSync.prototype.prepare = prepare;}
+    const seeks = statements.filter(sql => /AS newer|SELECT m\.position FROM/.test(sql));
+    assert.equal(seeks.length, 2, query);
+    return seeks.filter(sql => sql.includes('mail_generation')).length;
+  };
+  for (const query of ['hideWatch=1', 'mailRole=fixture-lead', 'mailCard=card-1'])
+    assert.equal(await joined(`${query}&mailPage=2`), 0, query);
+  assert.equal(await joined('mailUnread=1&mailPage=2'), 2, '이전 세대를 가려야 하는 조건은 그대로 붙인다');
 });
 
 test('일반 첫 쪽은 과거 우편 본문을 모두 해석하거나 OFFSET으로 건너뛰지 않는다', async () => {

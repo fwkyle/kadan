@@ -17,6 +17,9 @@ function filtersOf(url) {
 function whereOf(store, filters) {
   const {role, view, reply, card, unread, hideWatch, kind} = filters;
   const clauses = ['m.domain=?'], params = [store.scope];
+  // 세대·알림 표는 이전 세대를 가리는 조건에만 쓰인다. 수만 셀 때도 붙이면 우편마다 두 번씩 더 찾고 역할·답 상태 색인도
+  // 쓰지 못한다(우편 4만 통 '감시 숨김' 실측 30ms → 5ms, 우편이 10배면 차이도 10배).
+  const generations = unread === '1' || unread === 'previous';
   if (role) {
     // 사람 별칭(사람·사용자·@user·KADAN_USER_NAMES) 중 하나면 등록된 별칭 전체를 함께 조회한다.
     const keys = (isUserActor(role) ? [...new Set(userActorNames())] : [role]).map(name => store.key(name));
@@ -29,7 +32,7 @@ function whereOf(store, filters) {
   }
   if (view === 'to-reply' || view === 'waiting') clauses.push("m.reply_status='waiting'");
   if (reply) {clauses.push('m.reply_status=?');params.push(reply);}
-  if (unread === '1' || unread === 'previous') {
+  if (generations) {
     clauses.push('m.read=0 AND m.notification=0', `(${previousMailExpression})=${unread === '1' ? 0 : 1}`);
   }
   if (hideWatch) clauses.push('m.by_watch=0');
@@ -44,7 +47,8 @@ function whereOf(store, filters) {
       AND ${card.includes('/') ? 'c.card IN (?,?)' : 'c.short_id=?'})`);
     params.push(...(card.includes('/') ? [card, card.split('/').at(-1)] : [card]));
   }
-  return {sql:clauses.join(' AND '), params, simple:clauses.length === 1};
+  return {sql:clauses.join(' AND '), params, simple:clauses.length === 1,
+    from:generations ? mailStateFrom : 'FROM mail_current m'};
 }
 
 function statistics(store) {
@@ -92,7 +96,7 @@ function sqlPage(store, ctx) {
   // 기준 범위의 총수와, 그중 position이 above보다 큰(최신) 통수.
   const count = above => {
     if (!where.simple) return store.prepare(`SELECT count(*) AS n,coalesce(sum(m.position>?),0) AS newer
-      ${mailStateFrom} WHERE ${where.sql} AND m.position<=?`).get(above, ...where.params, anchor);
+      ${where.from} WHERE ${where.sql} AND m.position<=?`).get(above, ...where.params, anchor);
     const after = store.prepare('SELECT count(*) AS n FROM mail_current WHERE domain=? AND position>?');
     const late = after.get(store.scope, anchor).n;
     return {n:ctx.info.mailCount - late, newer:above >= anchor ? 0 : after.get(store.scope, above).n - late};
@@ -116,12 +120,29 @@ function sqlPage(store, ctx) {
   let edge = ctx.edge;
   if (page > 1) {
     let remaining = (page - 1) * SIZE;
-    for (const row of store.prepare(`SELECT m.position ${mailStateFrom} WHERE ${where.sql}
+    for (const row of store.prepare(`SELECT m.position ${where.from} WHERE ${where.sql}
       AND m.position<=? ORDER BY m.position DESC`).iterate(...where.params, anchor)) {
       edge = row.position;if (--remaining === 0) break;
     }
   }
   return finish(read(false, edge), total, (page - 1) * SIZE);
+}
+
+// 조회 캐시 없이 이미 읽은 편지 목록에서 한 쪽을 고른다(대체 경로 dashboard/mail.mjs). 커서 규칙은 sqlPage와 같다.
+// 위치는 저장 순서의 번호(1부터)다. 원장은 뒤에만 붙으므로 같은 원장(generation)이면 같은 편지를 가리킨다.
+export function listPage(all, url, {generation, matches}) {
+  const ctx = context(null, {mailGeneration:generation, mailStateVersion:0, position:all.length}, url);
+  const rows = all.map((mail, index) => ({position:index + 1, mail}))
+    .filter(row => row.position <= ctx.anchor && matches(row.mail)).reverse();
+  if (!ctx.cursor) {
+    const start = (Math.min(ctx.wanted, Math.max(1, Math.ceil(rows.length / SIZE))) - 1) * SIZE;
+    return result(ctx, rows.slice(start, start + SIZE), rows.length, start);
+  }
+  // 커서 경계보다 앞(최신)에 있는 통수. 가던 쪽이 통째로 비었으면 가장 가까운 남은 쪽을 보인다.
+  const ahead = rows.filter(row => ctx.ascending ? row.position > ctx.edge : row.position >= ctx.edge).length;
+  const start = ctx.ascending || ahead === rows.length ? Math.max(0, ahead - SIZE) : ahead;
+  const end = ctx.ascending && ahead ? ahead : start + SIZE;
+  return result(ctx, rows.slice(start, end), rows.length, start);
 }
 
 const sameState = (ctx, info) =>

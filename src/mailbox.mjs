@@ -3,7 +3,7 @@ import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {isUserActor} from './actors.mjs';
 import * as ledger from './ledger.mjs';
-import {assertWritable,preparedTransaction,storageTransaction} from './storage.mjs';
+import {assertWritable,preparedTransaction,refusal,storageTransaction} from './storage.mjs';
 import {rowsAffect} from './ledger-delta.mjs';
 import {hasLegacyCorrupt} from './ledger-domains.mjs';
 import {resolveWorkMail} from './work-mail.mjs';
@@ -19,7 +19,9 @@ const categories=new Set(['request','decision','report']);
 const views=new Set(['received','sent','to-reply','waiting']);
 const canAct=(by,role)=>by===role||isUserActor(by);
 // 우편 하나의 상태(#letter)를 미리 읽은 뒤 그 우편을 가리키는 줄이나 인계·역할 시작·종료가 붙었으면 다시 읽는다.
-const letterAffected={affects:(rows,context)=>
+// 읽는 사이 그런 줄이 붙으면 잠그기 전에 두 번까지 다시 읽고, 그래도 겹치면 잠금 안에서 읽는다.
+const RETRIES=2;
+const letterAffected={retries:RETRIES,affects:(rows,context)=>
  rowsAffect(rows,context,{mails:[context.value.mailId,context.value.digest]})};
 // 우편함 계산에 필요한 줄만 읽는다(결과는 readMailboxLedger와 같다. src/ledger.mjs 좁은 읽기).
 export const readMailboxEntries=home=>ledger.readMailboxLedgerNarrow(home);
@@ -52,7 +54,22 @@ export function storedNote(role,{linked=false,sessionState}={}){
  return `${role} 우편함에 저장됨. ${watchPath(role)}${meaning}${closed}`;
 }
 export {mailboxLetters} from './mailbox-state.mjs';
-import {mailboxLetters,readableReason} from './mailbox-state.mjs';
+import {isNotificationOnly,isUnreadLetter,mailboxLetters,readableReason} from './mailbox-state.mjs';
+import {currentMailLetter,currentMailLetters} from './mail-view-store.mjs';
+
+// 디스크 우편 보기로 만든 목록. mailboxLetters와 같은 조건·순서이고(tests/mail-inbox-view-read.test.mjs가 모든 조합을 견준다),
+// 보기가 원장과 맞지 않으면 null이다.
+function lettersFromView(home,role,{view,all,unread,previousGenerations:only}){
+ if(!views.has(view))return null;
+ const sent=['sent','waiting'].includes(view),open=['waiting','to-reply'].includes(view);
+ const letters=currentMailLetters(home,role,{sent,
+  wanted:row=>open?row.reply_status==='waiting':all||view==='sent'||row.read!==1});
+ return letters&&letters.filter(e=>{
+  if(only)return e.previousGeneration===true&&e.read===false&&!isNotificationOnly(e);
+  if(view==='received'&&!all&&e.previousGeneration===true&&e.read===false)return false;
+  return !unread||isUnreadLetter(e);
+ });
+}
 
 export class Mailbox {
  constructor(home,role=SECRETARY){
@@ -112,7 +129,7 @@ export class Mailbox {
    const write=()=>this.#store(options,context);
    return options.batchId!=null&&snapshot?snapshot.own(write):write();
   };
-  return preparedTransaction(this.home,()=>prepare(),store,{affects,initial});
+  return preparedTransaction(this.home,()=>prepare(),store,{affects,initial,retries:RETRIES});
  }
  // 업무·답장 연결이 없는 단순 우편(감시 경보 사본)의 좁은 저장: 우편함·원장 전건 읽기와 연결 계산 없이 한 건만 붙인다.
  // send와 같은 우편 모양(원장 send·transport mailbox·표지)이고 본문 검사도 같다. appendLedger는 끝 줄(heads)만 읽는다.
@@ -143,33 +160,46 @@ export class Mailbox {
   return {mailId,recipient,currentRecipient:recipient,status:'stored',wake:'not-connected',note};
  }
  // 기본 받은 편지 목록은 이전 세대 미확인을 빼고, previousGenerations=true면 그것만 보인다(읽음 기록은 가능).
- // entries: 이미 읽은 우편함 조회를 다시 쓸 때만 준다(read가 받은·보낸 목록을 한 번의 읽기로 만든다).
- list({all=false,view='received',unread=false,previousGenerations=false,entries=readMailboxEntries(this.home)}={}){
+ // 디스크 우편 보기가 원장과 맞으면 그것만 읽는다. 아니면 원장을 직접 읽는다(우편을 빠뜨리는 것보다 느린 것이 낫다).
+ list({all=false,view='received',unread=false,previousGenerations=false}={}){
+  const letters=lettersFromView(this.home,this.role,{view,all,unread,previousGenerations});
+  if(letters)return letters.reverse();
+  const entries=readMailboxEntries(this.home);
   const generation=previousGenerations?'only':view==='received'&&!all?'exclude':undefined;
   return mailboxLetters(entries,this.role,{all:view==='sent'||all,view,unread,previousGenerations:generation}).reverse();
  }
  read(id){
   if(!idPattern.test(id))throw new Error('올바른 우편 ID 필요');
-  // 받은 편지·보낸 편지를 한 번 읽은 우편함 조회에서 함께 찾는다(예전에는 같은 조회를 두 번 읽었다).
-  const entries=readMailboxEntries(this.home);
-  const letter=[...this.list({all:true,entries}),...this.list({view:'sent',entries})].find(e=>e.mailId===id);
+  // 편지 찾기와 역할 지침 조립이 전송 길의 좁은 읽기 한 번을 함께 쓴다. 전송 길이 읽지 않는 감시 사건 여섯 종류는 편지 상태에도
+  // 쓰이지 않아 결과가 우편함 조회와 같다. 전송 길 읽기는 과거 원문이 손상돼도 결과를 주므로 우편함 조회처럼 거절한다.
+  const entries=ledger.readSendLedgerNarrow(this.home);
+  if(hasLegacyCorrupt(entries))throw new Error('과거 원장 손상: 도메인 조회 불가');
+  const letter=this.#mine(mailboxLetters(entries),id);
   if(!letter)throw new Error(`${this.role} 우편 없음`);
   const body=ledger.readMailBody(letter.digest,this.home);if(body===null)throw new Error('본문 없음 또는 읽기 실패: 읽음 처리하지 않습니다');
   const recipient=letter.currentRecipient||letter.role;
-  // 역할 지침 조립은 전송 길과 같은 좁은 읽기를 쓴다(전송 길이 읽지 않는 감시 사건 여섯 종류만 빠진다).
-  const receiver=composeRoleInstructions({home:this.home,role:recipient,...(recipient===SECRETARY?{profile:'secretary'}:{}),mailContext:letter,historical:true,
-   entries:ledger.readSendLedgerNarrow(this.home)});
+  const receiver=composeRoleInstructions({home:this.home,role:recipient,
+   ...(recipient===SECRETARY?{profile:'secretary'}:{}),mailContext:letter,historical:true,entries});
   const instructions=composeMailInstructions({mailId:letter.mailId,recipient,sender:letter.currentSender||letter.by,dispatch:letter.taskId!=null,
    expectReply:letter.replyStatus==='waiting',notificationOnly:letter.notificationOnly===true||letter.systemGenerated==='task-completion'});
   const receiverInstructions=[receiver.instructions,instructions].filter(Boolean).join('\n\n');
   return {...letter,body,receiverInstructions,receiverInstructionsProfile:receiver.metadata.profile,
    receiverInstructionsDigest:createHash('sha256').update(receiverInstructions).digest('hex'),roleInstructions:receiver.metadata};
  }
+ #mine(letters,id){
+  return letters.find(e=>e.mailId===id&&(e.currentRecipient===this.role||e.currentSender===this.role));
+ }
+ // 이 역할이 받거나 보낸 우편 하나의 상태. 보기에서 찾지 못하면 원장을 직접 읽어 정한다. 없으면 잠그지 않고 거절할 수 있게 표시한다.
+ #state(id){
+  const seen=currentMailLetter(this.home,id);
+  const letter=this.#mine(seen?[seen]:mailboxLetters(readMailboxEntries(this.home)),id);
+  if(!letter)throw refusal(`${this.role} 우편 없음`,{mailId:id});
+  return letter;
+ }
  // 읽음·취소에는 편지 상태만 필요하다. 역할 안내문 조립(read)은 하지 않고, 원장은 한 번만 읽는다.
  #letter(id){
   if(!idPattern.test(id))throw new Error('올바른 우편 ID 필요');
-  const letter=mailboxLetters(readMailboxEntries(this.home)).find(e=>e.mailId===id&&(e.currentRecipient===this.role||e.currentSender===this.role));
-  if(!letter)throw new Error(`${this.role} 우편 없음`);
+  const letter=this.#state(id);
   if(ledger.readMailBody(letter.digest,this.home)===null)throw new Error('본문 없음 또는 읽기 실패: 읽음 처리하지 않습니다');
   return letter;
  }
@@ -198,11 +228,7 @@ export class Mailbox {
  resolve(id,by,reason){
   if(!idPattern.test(id))throw new Error('올바른 우편 ID 필요');
   const text=resolveReason(reason);
-  return preparedTransaction(this.home,()=>{
-   const letter=mailboxLetters(readMailboxEntries(this.home)).find(e=>e.mailId===id&&(e.currentRecipient===this.role||e.currentSender===this.role));
-   if(!letter)throw new Error(`${this.role} 우편 없음`);
-   return letter;
-  },letter=>this.#recordResolve(id,by,text,letter),letterAffected);
+  return preparedTransaction(this.home,()=>this.#state(id),letter=>this.#recordResolve(id,by,text,letter),letterAffected);
  }
  #recordResolve(id,by,reason,letter){
   if(letter.currentRecipient!==this.role||!canAct(by,letter.currentRecipient))throw new Error('받는 역할(현재 수신 책임자) 또는 사용자만 답 대기를 닫을 수 있습니다');
