@@ -3,7 +3,7 @@
 ## Why
 
 감독이 정상 왕복마다 같은 지시를 다시 쓰지 않아도 구현·검수·수정이 이어지고,
-감독은 합격·예외·3라운드 경계에서 판단한다.
+감독은 합격·예외·2라운드 관문·3라운드 경계에서 판단한다.
 
 ## 적용 범위
 
@@ -87,11 +87,34 @@ kadan work auto-report repo/work-id --execution repo/exec-현재UUID \
 
 - 1라운드는 구현 또는 수정 + 독립검수 1회다. 저장 필드 `round`는 이 라운드 번호다. 같은 블록에서는 같은 두 세션을 유지한다.
 - PASS가 오면 즉시 감독에게 1회 통지한다. 3회를 채우지 않는다.
+- 2라운드 검수도 수정 필요면 3라운드 수정을 보내지 않고 `gate`로 멈춰 감독에게 1회 통지한다([2라운드 관문](#2라운드-관문)).
 - 3번째 검수도 수정 필요면 `boundary`로 멈추고 감독에게 1회 통지한다.
 - 다음 블록은 감독이 두 역할을 모두 새 세션으로 준비한 뒤 같은 원본·시한으로
   `auto-configure ... --next-block`을 실행한다. 과거 블록 세션도 재사용하지 않는다.
 - 기존 업무의 구현·수정·검수 라운드를 이어 센다. 전체 18라운드에서 `limit`으로 멈춘다.
 - 프로그램은 업무 최종 완료, 체크포인트 커밋, 배포를 수행하지 않는다.
+
+## 2라운드 관문
+
+2라운드 검수가 `changes`이면 자동 전달은 `gate`로 멈춘다(2027-01-01, KDN-TODO-534). `pass`이면 지금처럼 바로 끝난다. 4라운드 이후에는 이 관문이 없고 3라운드마다 있는 블록 경계에서 멈춘다. `work show`와 업무 화면에는 "2라운드 관문 확인 대기"로 보인다.
+
+1. 감독이 2라운드 검수 결과를 읽고 [판정 규칙 8항](../skills/kadan-conductor/references/tiki-taka.md#판정-규칙)의 범위 잠금과 경고선을 확인한다.
+2. 3라운드에서 고칠 지적과 보류한 지적을 업무에 적는다. 작업자는 새 실행 카드가 가리키는 `kadan work show`에서 이 내용을 읽는다. 원본 카드와 업무의 목표·범위·완료 조건은 고치지 않는다. 고치면 이어 갈 수 없다.
+3. 처음 설정과 같은 값으로 `auto-configure`를 다시 부르고 `auto-run`을 실행한다. 새 명령이나 옵션은 없다.
+
+```sh
+kadan work update repo/work-id --revision <최신값> --note '2라운드 관문 확인' \
+  --progress '3라운드에서 고칠 지적: …. 보류: …(TODO:<ID>)'
+kadan work auto-configure repo/work-id --revision <위 명령 뒤 최신값> \
+  --implementation repo/implementation-source --review repo/review-source \
+  --worker board-worker --reviewer board-reviewer --notify board-supervisor
+kadan work auto-run repo/work-id
+```
+
+- 같은 블록이므로 작업자와 검수자는 멈추기 전과 같은 세션이어야 한다. 다른 역할이나 새로 띄운 세션, `--next-block`은 거절한다. 세션이 바뀌었으면 수동 발령으로 이어 간다.
+- 시한은 처음 설정한 값이 그대로 이어지므로 `--deadline`을 생략한다. 관문에서 기다리는 시간도 시한에 들어간다.
+- 멈추기로 했으면 다시 설정하지 않고 업무를 보류하거나 기존 수동 경로로 처리한다.
+- 업데이트 전에 띄운 `auto-run`은 옛 규칙대로 3라운드까지 보낸다. 새 규칙은 `auto-run`을 다시 띄운 때부터 적용된다. 저장된 상태는 그대로 이어진다.
 
 ## 중단·재시작·전달 불명확
 

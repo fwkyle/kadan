@@ -112,13 +112,37 @@ test('음수 시간과 모호한 주소는 빠른 성공으로 표시하지 않�
  assert.equal(f.detail().followup.state,'unknown');assert.equal(f.detail().executions[0].timing.dispatchToDoneMs,null);
 });
 
-test('자동 PASS·3라운드 경계·총 상한·예외가 다음 담당으로 연결되고 이후 실행은 옛 자동 상태를 쓰지 않는다',()=>{
- for(const status of ['pass','boundary','limit','exception']){
+test('자동 PASS·2라운드 관문·3라운드 경계·총 상한·예외가 다음 담당으로 연결되고 이후 실행은 옛 자동 상태를 쓰지 않는다',()=>{
+ for(const status of ['pass','gate','boundary','limit','exception']){
   const f=fixture();f.done();f.report(status==='pass'?'pass':'changes');
   appendStream(f.home,`automatic-review/${f.key}/events.jsonl`,{key:f.key,revision:1,links:f.works.get(f.key).executions,current:{key:f.execution},status,at:new Date().toISOString(),notification:{status:'sent'}});
-  assert.equal(f.detail().followup.state,({pass:'confirm',boundary:'boundary',limit:'limit',exception:'exception'})[status]);
+  assert.equal(f.detail().followup.state,({pass:'confirm',gate:'gate',boundary:'boundary',limit:'limit',exception:'exception'})[status]);
   const next=f.add('fix',2);f.send(next,'fix');assert.equal(f.detail().followup.state,'unspecified');
  }
+});
+
+test('2라운드 관문은 통지를 보내는 중에도 관문 확인 대기로 보이고, 감독이 처리한 시각까지 잰다',()=>{
+ const f=fixture();f.done();f.report('changes');
+ const save=row=>appendStream(f.home,`automatic-review/${f.key}/events.jsonl`,{key:f.key,round:2,links:f.works.get(f.key).executions,current:{key:f.execution},...row});
+ const at=Date.now()+1000;
+ save({revision:1,status:'gate',at:new Date(at).toISOString(),notification:null});
+ save({revision:2,status:'notifying',terminal:'gate',at:new Date(at).toISOString(),notification:{status:'reserved'}});
+ const seen=()=>{
+  const {followup,automatic,timing}=f.detail(),{executions,...summary}=followup;
+  assert.deepEqual(operationsFlowIndex(f.home).works[0].followup,summary);
+  assert.deepEqual(workCommand(['show',f.key],{},{home:f.home,by:'사람'}).followup,followup);
+  return {followup,automatic,timing};
+ };
+ let d=seen();assert.deepEqual([d.followup.state,d.followup.label,d.followup.owner],['gate','2라운드 관문 확인 대기','감독']);
+ assert.match(d.followup.next,/범위 잠금.*경고선/);
+ save({revision:3,status:'gate',at:new Date(at).toISOString(),notification:{status:'unknown'}});
+ d=seen();assert.equal(d.followup.label,'2라운드 관문 확인 대기');assert.match(d.followup.next,/최종 통지 전달 미확인/);
+ assert.equal(d.automatic.status,'gate');assert.equal(d.timing.supervisorFollowupMs,null,'감독이 아직 처리하지 않았다');
+ // 감독 처리 시각은 업무 이력의 시각이라, 관문 시각을 과거로 둔 업무에서 확인한다.
+ const g=fixture();g.done();g.report('changes');
+ appendStream(g.home,`automatic-review/${g.key}/events.jsonl`,{key:g.key,revision:1,round:2,links:g.works.get(g.key).executions,current:{key:g.execution},status:'gate',at:new Date(Date.now()-5000).toISOString(),notification:{status:'sent'}});
+ g.change('update',{progress:'관문 확인'});
+ assert.ok(g.detail().timing.supervisorFollowupMs>0);
 });
 
 test('업무의 새 후속 판단을 표시하고 전체 완료는 별도 기록으로 유지한다',()=>{

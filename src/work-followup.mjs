@@ -48,7 +48,7 @@ export function workFollowup(work,executions,{automatic=null,decisions=[],error=
  // 옛 자동 종료가 이후 수동 실행·새 연결을 덮지 않는다.
  const auto=automatic&&JSON.stringify(automatic.links)===JSON.stringify(work.executions)&&executions.find(c=>c.key===automatic.current?.key);
  const autoState=automatic?.status==='notifying'?automatic.terminal:automatic?.status;
- const reasons={pass:['confirm','감독 최종 확인 대기','검수 합격 근거와 전체 완료 조건을 확인하세요.'],boundary:['boundary','다음 블록 판단 대기','3라운드가 끝났습니다. 교대·계속·보류를 판단하세요.'],limit:['limit','사용자 결정 요청 필요','전체 라운드 상한에 도달했습니다. 기존 결정 요청 경로로 판단을 요청하세요.'],exception:['exception','예외 확인 필요','자동 전달의 실패·불명확 근거를 확인하세요.']};
+ const reasons={pass:['confirm','감독 최종 확인 대기','검수 합격 근거와 전체 완료 조건을 확인하세요.'],gate:['gate','2라운드 관문 확인 대기','2라운드 검수도 수정이 필요합니다. 범위 잠금·경고선을 확인하고 3라운드 진행·보류를 판단하세요.'],boundary:['boundary','다음 블록 판단 대기','3라운드가 끝났습니다. 교대·계속·보류를 판단하세요.'],limit:['limit','사용자 결정 요청 필요','전체 라운드 상한에 도달했습니다. 기존 결정 요청 경로로 판단을 요청하세요.'],exception:['exception','예외 확인 필요','자동 전달의 실패·불명확 근거를 확인하세요.']};
  const isPending=(_,i)=>!closed(executions[i])&&!['ok','failed'].includes(executions[i].reportState);
  const pending=steps.filter(isPending);
  let next;
