@@ -721,3 +721,23 @@ test('resume: the tab result (reason/detail, or a thrown error) reaches onTab, a
   const f = fixture(); f.setPane(null);
   assert.equal(resumeSecretary({...f.deps, onTab: () => assert.fail('탭을 열지 않는 호출')}), 'restored');
 });
+
+// KDN-TODO-152: kadan up --auto가 매분 부르는 길이다. 판정을 restore와 같은 함수로 옮긴 뒤에도 어디서 던지든 밖으로 새지 않는다.
+test('up --auto: 화면 수 조회·로티 조회·원장 읽기·탭 열기·기록이 던져도 자동 연결은 던지지 않고 탭도 만들지 않는다', async () => {
+  const boom = () => { throw new Error('boom'); };
+  const recorded = [];
+  const record = entry => recorded.push(entry);
+  const fake = fakeRottie({create: 'x', show: shownState('unknown')});
+  const counted = await attachWith(inheritedHidden(), fake, record, boom);
+  assert.deepEqual([counted.attached, counted.reason], [false, 'tab-unknown']);
+  assert.deepEqual(fake.calls.map(c => c.args.slice(0, 2).join(' ')), ['status --json', 'terminal show'], 'create·remove 0회');
+  assert.equal((await attachWith(inheritedHidden(), {run: boom}, record)).attached, false);
+  const hidden = [{kind: 'start', role: '비서', session: 'kadan-비서', panePid: '30', window: 'hidden'}];
+  const call = extra => attachHiddenSecretary({home: 'h', floor: {pid: () => '30'}, session: 'kadan-비서', readEntries: () => hidden,
+    record, readSetting: () => SETTING, open: () => ({window: 'rottie', rottieTerminalId: 'T'}), ...extra});
+  for (const extra of [{open: boom}, {readEntries: boom}, {readSetting: boom}, {floor: {pid: boom}}, {record: boom}]) {
+    const result = call(extra);
+    assert.deepEqual([result.attached, result.reason], [false, 'error: boom'], Object.keys(extra)[0]);
+  }
+  assert.deepEqual(recorded, []);
+});

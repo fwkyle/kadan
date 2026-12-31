@@ -5,18 +5,13 @@
 import {spawnSync} from 'node:child_process';
 import {readWindowSetting} from './window-setting.mjs';
 import {rottieConnectivity, showRottieWindow, removeRottieWindow, openWindow, sessionClientCount} from './floor-tmux.mjs';
-import {currentRottieWindow} from './restore.mjs';
+import {currentRottieWindow, judgeRottieTab, UNKNOWN_STATE} from './restore.mjs';
 import {cleanWindowMessage} from './cli-start-support.mjs';
 import {readSystemLedger, readSessionLatestLifecycle} from './ledger.mjs';
 
-const ALIVE_STATES = new Set(['running', 'created']);
-// 로티가 "이 탭은 끝났다"고 확정해 주는 상태만 교체한다. unknown·빈 값·처음 보는 값은 모르는 것이라 열지 않는다.
+// 탭이 살았는지·바꿔도 되는지의 판정은 kadan restore와 같은 함수다(restore.mjs judgeRottieTab). 모르면 열지 않는다.
 // 로티 문서(Rottie docs/rottie-cli.md)상 unknown은 종료 확정이 아니라 "지금 데몬 목록에 없는 기록"이고, `terminal show`는 엔진 일부가
 // 응답하지 못한 경우에도 같은 unknown을 준다(Rottie cli/terminal/query.rs current_record). 응답에 둘을 가르는 필드가 없어 상태만으로는 못 가른다.
-// 그래서 unknown은 로티 답만으로는 열지 않고, 우리 바닥(tmux)에 이 세션을 보는 화면이 확실히 0일 때만 옛 탭을 바꾼다(아래 UNKNOWN_STATE).
-// 로티 탭도 제어 client로 붙으므로 살아 있는 로티 탭이면 1 이상이다.
-const DEAD_STATES = new Set(['exited']);
-const UNKNOWN_STATE = 'unknown';
 export const TAB_CALL_TIMEOUT_MS = 5000; // 로티 호출 한 번의 상한. 1분마다 도는 길이라 짧게 둔다.
 
 const bounded = (run = spawnSync) => (bin, args, options) => run(bin, args, {...options, timeout: TAB_CALL_TIMEOUT_MS});
@@ -53,29 +48,13 @@ export function planSecretaryTab({env = process.env, auto = false, setting, entr
   if (!current) return {open: true, connection};
   // 이을 탭이 있으면 그 탭이 살아 있는지 로티에 묻는다. 모르면 열지 않는다(탭 둘이 되는 쪽이 틀린 방향).
   const shown = show(current.rottieTerminalId);
-  const unknown = seen => ({open: false, reason: 'tab-unknown', connection,
-    detail: tabUnknownDetail(current.rottieTerminalId, shown, seen)});
-  if (shown.ok) {
-    if (ALIVE_STATES.has(shown.state)) return {open: false, reason: 'tab-alive', connection};
-    if (DEAD_STATES.has(shown.state)) {
-      return {open: true, connection, replace: {terminalId: current.rottieTerminalId, state: shown.state}};
-    }
-    if (shown.state !== UNKNOWN_STATE || !clients) return unknown(null);
-    // 로티 unknown: 종료 확정이 아니다. tmux에서 이 세션을 보는 화면이 확실히 0일 때만 바꾼다. 1 이상이거나 못 읽었으면 열지 않는다.
-    let seen;
-    try { seen = clients(session); } catch (error) { seen = {ok: false, code: error?.code || 'tmux-error'}; }
-    const read = seen?.ok === true && Number.isInteger(seen.count) && seen.count >= 0 ? seen
-      : seen?.ok === false ? seen : {ok: false, code: 'tmux-unreadable'};
-    if (read.ok && read.count === 0) {
-      // detail은 옛 탭 제거가 거절돼 열지 않을 때 그 이유 앞에 붙는다(openSecretaryTab).
-      return {open: true, connection, replace: {terminalId: current.rottieTerminalId, state: shown.state},
-        detail: tabUnknownDetail(current.rottieTerminalId, shown, read)};
-    }
-    return unknown(read);
-  }
-  return shown.code === 'ROTTIE_TERMINAL_NOT_FOUND'
-    ? {open: true, connection, replace: {terminalId: current.rottieTerminalId, state: '없음'}}
-    : unknown(null);
+  const judged = judgeRottieTab({shown, session, clients});
+  if (judged.verdict === 'alive') return {open: false, reason: 'tab-alive', connection};
+  const detail = () => tabUnknownDetail(current.rottieTerminalId, shown, judged.seen);
+  if (judged.verdict !== 'replace') return {open: false, reason: 'tab-unknown', connection, detail: detail()};
+  // unknown 교체의 detail은 옛 탭 제거가 거절돼 열지 않을 때 그 이유 앞에 붙는다(openSecretaryTab).
+  return {open: true, connection, replace: {terminalId: current.rottieTerminalId, state: judged.state},
+    ...(judged.seen ? {detail: detail()} : {})};
 }
 
 const NOT_FOUND = 'ROTTIE_TERMINAL_NOT_FOUND';

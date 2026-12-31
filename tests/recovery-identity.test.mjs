@@ -323,3 +323,30 @@ test('세션을 만들기 전에 끝난 요청은 요청 기록을 남기지 않
   assert.equal(restoreRecovery(b.flags(other), b.deps).role, 'main');
   assert.equal(b.created.length, 1);
 });
+
+// docs/recovery.md "살아 있는 역할에 탭만 다시 잇다가 막혔을 때"의 근거(KDN-TODO-109). 요청 기록 파일은 건드리지 않는다.
+test('다시 잇기가 막혀도 역할은 그대로이고, 새로 조회한 복원 정보는 옛 요청 기록에 막히지 않는다', () => {
+  const f = fixture();
+  const context = inspectRecovery({terminal: 'cur'}, f.deps);
+  const before = f.entries.length, ok = f.deps.spawn;
+  f.deps.spawn = () => ({status: 1, stdout: ''});
+  assert.throws(() => restoreRecovery(f.flags(context, 'true'), f.deps), /탭 연결을 확인하지 못했습니다/);
+  f.deps.spawn = ok;
+  assert.throws(() => restoreRecovery(f.flags(context, 'true'), f.deps), /이 역할 복원을 이미 요청했습니다.*요청 기록: /);
+  assert.deepEqual([f.entries.length, f.created.length, f.panes['kadan-main'].pid], [before, 0, '20'], '세션도 원장도 그대로다');
+  // kadan attach가 새 탭을 붙이면 창 기록이 바뀌고, 그 탭으로 조회한 복원 정보는 다른 요청이다.
+  const attached = fixture();
+  const old = inspectRecovery({terminal: 'cur'}, attached.deps);
+  attached.deps.spawn = () => ({status: 1, stdout: ''});
+  assert.throws(() => restoreRecovery(attached.flags(old, 'true'), attached.deps), /탭 연결을/);
+  attached.deps.spawn = ok;
+  attached.entries.push({kind: 'window', role: 'main', session: 'kadan-main', panePid: '20', rottieTerminalId: 'by-attach'});
+  assert.equal(restoreRecovery(attached.flags(inspectRecovery({terminal: 'by-attach'}, attached.deps), 'true'), attached.deps).role, 'main');
+  // 막힌 뒤 세션이 사라졌으면(재부팅) 다시 조회한 복원 정보로 새 세션 길을 탄다.
+  f.panes['kadan-main'] = null;
+  assert.throws(() => restoreRecovery(f.flags(context), f.deps), /이미 요청했습니다/);
+  assert.throws(() => inspectRecovery({terminal: 'moved-by-rottie'}, f.deps), /이 탭의 현재 카단 역할을 확인하지 못했습니다/,
+    '원장이 모르는 탭 ID로는 다시 조회할 수 없다');
+  assert.equal(restoreRecovery(f.flags(inspectRecovery({terminal: 'cur'}, f.deps)), f.deps).role, 'main');
+  assert.equal(f.created.length, 1);
+});

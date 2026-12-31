@@ -20,6 +20,9 @@ import {resumedSecretaryStart, withRecoveryLock, advanceSecretaryCheckpoint,
 import {conversationLookup} from './commands/restart.mjs';
 import {launchStart, launchStartOf} from './role-conversation.mjs';
 import {secretarySettingsLine} from './secretary-settings.mjs';
+import {replaceModelOptions} from './codex-option-merge.mjs';
+import {secretaryAutoRestoreGuard} from './agy-login.mjs';
+import {readReviveState} from './revive.mjs';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const quote = value => `'${String(value).replace(/'/g, "'\\''")}'`;
@@ -83,6 +86,21 @@ function effortOf(start, entries, seen = new Set()) {
   return effortOf(previous[0], entries, seen);
 }
 
+// codex 명령의 추론 강도(`-c`/`--config`의 model_reasoning_effort). 읽는 규칙은 codex-option-merge.mjs와 같다(`--` 앞까지, 따옴표를 벗김).
+// 없거나 두 번 적혔으면 undefined다(거절하지 않는다). 복원 명령을 대조할 때만 쓰고 조회 응답에는 싣지 않는다:
+// Rottie는 claude가 아닌 역할의 복원 정보에 effort 칸이 있으면 복원을 거절한다(Rottie terminal_sidebar_service/startup.rs plan_command).
+function codexEffortOf(cmd) {
+  const words = commandWords(cmd) ?? [];
+  const at = words.findIndex(word => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(word));
+  if (!['codex', 'kadan-codex'].includes(words[at]?.split('/').pop())) return undefined;
+  return replaceModelOptions(words.slice(at + 1), {model: null})?.previous.effort ?? undefined;
+}
+const CODEX_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+const knownCodexEffort = cmd => {
+  const effort = codexEffortOf(cmd);
+  return CODEX_EFFORTS.includes(effort) ? effort : undefined;
+};
+
 function assertSocketPath(socketPath) {
   const socket = process.env.KADAN_SOCKET || process.env.KADAN_LITE_SOCKET || 'kadan';
   const root = process.env.TMUX_TMPDIR || '/tmp';
@@ -96,10 +114,22 @@ function socketContext(socketPath, home) {
   return {home: fs.realpathSync(home), socket, tmuxTmpdir};
 }
 
-function livePane(session, run = tmux) {
+// tmux 서버가 막 꺼지는 순간의 답이다. 서버가 있었다는 뜻일 뿐 지금 없다는 확정이 아니라서 없음으로 읽지 않고, 짧게 한 번만 다시 묻는다
+// (senior-session.mjs listSeniorSessions와 같은 이유). 두 번째 답은 평소 규칙으로 읽는다: 또 이 답이면 조회 실패다.
+const SERVER_EXITING = 'server exited unexpectedly';
+const EXITING_RETRY_MS = 50;
+const sleepMs = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+function askPanes(run, args, pause) {
+  const result = run(args);
+  if (result.status === 0 || (result.stderr || '').trim() !== SERVER_EXITING) return result;
+  pause(EXITING_RETRY_MS);
+  return run(args);
+}
+
+function livePane(session, run = tmux, pause = sleepMs) {
   // -N prevents a read-only probe from starting a tmux server.
-  const result = run(['-N', 'list-panes', '-s', '-t', `=${session}:`,
-    '-F', '#{pane_pid}\t#{pane_dead}\t#{session_created}']);
+  const result = askPanes(run, ['-N', 'list-panes', '-s', '-t', `=${session}:`,
+    '-F', '#{pane_pid}\t#{pane_dead}\t#{session_created}'], pause);
   if (result.status !== 0) {
     if (/can't find session|can't find window|no server running|No such file or directory/.test(result.stderr || '')) {
       return null;
@@ -122,11 +152,11 @@ function onePane(lines) {
 // 묶음 조회용: 서버의 모든 pane을 읽기 전용 목록 조회 한 번으로 읽어 세션별로 답한다. 실패도 한 번만 겪는다
 // (항목마다 tmux를 다시 부르지 않는다). 아무 항목도 pane 확인까지 가지 않으면 tmux를 부르지 않는다.
 // 세션 이름을 마지막 칸에 둬서 이름에 탭이 있어도 앞 칸이 밀리지 않는다.
-function sharedLivePane(run = tmux) {
+function sharedLivePane(run = tmux, pause = sleepMs) {
   let state;
   const load = () => {
-    const result = run(['-N', 'list-panes', '-a',
-      '-F', '#{pane_pid}\t#{pane_dead}\t#{session_created}\t#{session_name}']);
+    const result = askPanes(run, ['-N', 'list-panes', '-a',
+      '-F', '#{pane_pid}\t#{pane_dead}\t#{session_created}\t#{session_name}'], pause);
     if (result.status !== 0) {
       if (/no server running|No such file or directory/.test(result.stderr || '')) return {panes: new Map()};
       return {error: `카단 tmux 조회 실패: ${(result.stderr || result.error?.message || '').trim()}`};
@@ -183,7 +213,7 @@ export function inspectRecovery(flags, deps = {}) {
     fail('카단 역할의 pane PID가 다릅니다.', REFUSED);
   }
   const server = socketContext(flags['socket-path'], home);
-  const pane = (deps.livePane || (name => livePane(name, deps.tmux)))(session);
+  const pane = (deps.livePane || (name => livePane(name, deps.tmux, deps.pause)))(session);
   const launch = launchIdentityOf(start.cmd);
   const effort = effortOf(start, entries);
   if (flags['pane-pid']) {
@@ -262,6 +292,24 @@ export function restoreRecovery(flags, deps = {}) {
   return withRecoveryLock(home, context.session, () => restoreLocked(flags, deps));
 }
 
+// 비서를 새로 띄우기 전에만 본다(살아 있는 비서에 탭을 다시 잇는 길은 아니다). 로티 탭 복원도 사람이 화면을 보고 있다는 보장이 없어
+// `kadan up --auto`와 같은 기준으로 막는다: 자동 되살리기가 보류(held)해 둔 비서, 로그인됨이 확인되지 않은 agy 비서.
+// 읽기만 한다. 보류 표시를 쓰거나 알림을 보내지 않고, 요청 기록을 남기기 전이라 이유가 풀리면 같은 요청을 다시 할 수 있다.
+function assertSecretaryLaunch({home, command, deps}) {
+  const harness = launchIdentityOf(command).harness ?? null;
+  const revive = readReviveState(home);
+  if (revive.targets.비서?.state === 'held') {
+    fail('비서 자동 복원이 보류된 상태라 비서를 띄우지 않았습니다. 보류된 이유(예: agy 로그인)를 확인한 뒤 터미널에서: kadan up');
+  }
+  if (revive.corrupt && harness === 'agy') {
+    fail('자동 되살리기 상태 파일(revive-state.json)이 깨져 비서가 보류 상태인지 알 수 없습니다. '
+      + '비서를 띄우지 않았습니다. agy 로그인을 확인한 뒤 터미널에서: kadan up');
+  }
+  const guard = deps.beforeLaunch || (input => secretaryAutoRestoreGuard(input, {loginState: deps.loginState}));
+  const verdict = guard({harness, command});
+  if (verdict?.ok === false) fail(verdict.message ?? '비서 자동 복원을 보류합니다. 확인한 뒤 터미널에서: kadan up');
+}
+
 function restoreLocked(flags, deps) {
   const home = deps.home || ledgerHome();
   const context = JSON.parse(flags.context || 'null');
@@ -302,8 +350,20 @@ function restoreLocked(flags, deps) {
   if (effort && effortOf({cmd: command}, []) !== effort) {
     fail('복원 명령의 추론 강도가 원본 역할과 다릅니다.');
   }
+  // codex 비서는 양쪽에서 아는 강도를 읽었을 때만 대조한다(다른 codex 역할은 명령에 적힌 강도를 그대로 쓴다). Rottie는 codex 강도를
+  // 명령에 싣지 않는 것이 평소 꼴이고, 그때는 원본 값을 잇는다(recovery-launch.mjs). 모델처럼 설정값을 입히기 전 명령(saved.base)으로
+  // 대조하고, 입힌 명령은 그 설정값과 대조한다. 설정값은 codex 모델 목록에서 온 것이라 아는 강도 목록으로 거르지 않는다.
+  if (context.role === '비서') {
+    const original = knownCodexEffort(start.cmd), asked = knownCodexEffort(saved.base);
+    if (original && asked && asked !== original) fail('복원 명령의 추론 강도가 원본 역할과 다릅니다.');
+  }
+  const slotEffort = saved.base === command ? null : saved.settings?.applied?.effort;
+  if (slotEffort && resumedIdentity.harness === 'codex' && codexEffortOf(command) !== slotEffort) {
+    fail('실행 모델 설정을 입힌 복원 명령이 설정값과 다릅니다.');
+  }
   if (!fs.statSync(context.cwd).isDirectory()) fail('카단 작업 폴더를 찾을 수 없습니다.');
-  const pane = (deps.livePane || livePane)(context.session);
+  const paneOf = deps.livePane || (name => livePane(name, deps.tmux, deps.pause));
+  const pane = paneOf(context.session);
   // 직접 지정(--as) 세션을 새로 띄워 복원할 때는 그 값을 지금 설정으로 다시 검사한다(차단·목록). 막힌 모델로는 복원하지 않는다.
   // --as가 아닌 세션은 설정을 읽지 않는다(지금 그대로).
   if (!pane && isAsStart(start)) {
@@ -325,6 +385,7 @@ function restoreLocked(flags, deps) {
       || pane.created !== context.sessionCreated))) {
     fail('같은 이름의 카단 역할이 이미 있습니다. 새 역할이나 빈 pane에 옛 대화를 넣지 않습니다.');
   }
+  if (!pane && context.role === '비서') assertSecretaryLaunch({home, command, deps});
   // 새로 만들 세션의 실행 명령: 원본 세대가 쓰던 권한·프로필·설정 값과 Stop 훅을 잇는다. 위·아래의 검사는 모두
   // Rottie가 준 원래 명령(command)으로 하고, 이 문자열은 세션 만들기와 start 기록에만 쓴다. 살아 있는 pane을
   // 다시 잇는 경우에는 만들지 않는다. 요청 표시(claim)를 남기기 전에 계산한다(이 계산은 던지지 않는다).
@@ -356,7 +417,7 @@ function restoreLocked(flags, deps) {
     // 세션 환경(KADAN_ROLE_PROFILE)은 만들 때 정해진다. 기록에만 적으면 복원한 자유 세션(solo)의 Stop 훅이 프로필을 모른다.
     ...(start.roleProfile ? {roleProfile: start.roleProfile} : {}),
   });
-  const attachedPane = (deps.livePane || livePane)(context.session);
+  const attachedPane = paneOf(context.session);
   if (!attachedPane || attachedPane.dead || attachedPane.pid !== String(evidence.panePid)
     || (pane && attachedPane.created !== pane.created)) {
     fail('카단 pane이 연결 전에 바뀌었습니다. 자동 재시도하지 않습니다.');
@@ -448,7 +509,7 @@ export function inspectRecoveryBatch(input, deps = {}) {
     if (!entries && storageMode(home) === 'none') fail('원장 저장소가 없습니다.');
     entries ??= readRecoveryLedger(home);
   } catch (error) { batchFail(`카단 원장을 읽지 못했습니다: ${error.message}`, 'store-unreadable'); }
-  const shared = {...deps, home, entries, livePane: deps.livePane || sharedLivePane(deps.tmux)};
+  const shared = {...deps, home, entries, livePane: deps.livePane || sharedLivePane(deps.tmux, deps.pause)};
   return input.items.map(item => {
     const terminal = typeof item?.terminal === 'string' ? item.terminal : null;
     try { return {terminal, ok: true, result: inspectRecovery(itemFlags(item), shared)}; }

@@ -667,6 +667,7 @@ test('닫힘 기록의 탭 id 대조: 기록의 탭 id가 없거나 형식이 �
   assert.equal(JSON.parse(fs.readFileSync(path.join(folder, 'ask-one--1-codex-m.json'), 'utf8')).rottieTerminalId, 't-old', '다른 탭의 표지는 그대로다');
   write({state: 'opened', rottieTerminalId: 't-new'});
   const failing = argv => { throw new RottieFloorError('닫기 오류(주입)', {code: 'ROTTIE_INTERNAL', effect: 'none'}); };
-  assert.deepEqual(closeKeptTab({home, env, dir, rottie: failing}), {tab: 'close-failed', tabReason: 'ROTTIE_INTERNAL'});
+  assert.deepEqual(closeKeptTab({home, env, dir, rottie: failing}), {tab: 'close-failed', tabReason: 'ROTTIE_INTERNAL',
+    manualClose: {why: 'tab-id-differs', rottieTerminalId: 't-new', dir}}, '다음 정리가 이 탭을 다시 닫지 않는다는 것을 함께 알린다');
   assert.equal(JSON.parse(fs.readFileSync(path.join(folder, 'ask-one--1-codex-m.json'), 'utf8')).rottieTerminalId, 't-old', '실패해도 다른 탭의 표지를 덮어쓰지 않는다');
 });

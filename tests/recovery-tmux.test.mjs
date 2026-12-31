@@ -19,11 +19,18 @@ function killServerAndWait(limitMs = 2000, stepMs = 50) {
   for (;;) {
     const probe = tmux(['list-sessions']);
     last = (probe.stderr || '').trim();
-    if (probe.status !== 0 && /no server running|error connecting/.test(last)) return killed;
+    if (probe.status !== 0 && /no server running|error connecting to [^\n]*\(No such file or directory\)/.test(last)) return killed;
     if (Date.now() > deadline) {
       assert.fail(`kill-server 뒤 ${limitMs}ms 안에 서버가 안 사라짐: ${last || 'still running'}`);
     }
     spawnSync('sleep', [String(stepMs / 1000)]);
+  }
+}
+
+// Restore, never delete: an unset socket falls back to the live default (kadan). 서버 정리가 던져도 꼭 돌아야 한다.
+function restoreEnv(prior) {
+  for (const [key, value] of [['KADAN_SOCKET', prior.socket], ['TMUX_TMPDIR', prior.tmpdir]]) {
+    if (value === undefined) delete process.env[key]; else process.env[key] = value;
   }
 }
 
@@ -35,11 +42,8 @@ test('real tmux server loss restores role generations over two restarts', {
   process.env.KADAN_SOCKET = `recovery-${process.pid}`;
   process.env.TMUX_TMPDIR = home;
   t.after(() => {
-    killServerAndWait(); // Only this test-owned named server.
-    // Restore, never delete: an unset socket falls back to the live default (kadan).
-    for (const [key, value] of [['KADAN_SOCKET', prior.socket], ['TMUX_TMPDIR', prior.tmpdir]]) {
-      if (value === undefined) delete process.env[key]; else process.env[key] = value;
-    }
+    try { killServerAndWait(); } // Only this test-owned named server.
+    finally { restoreEnv(prior); }
   });
   const bin = path.join(home, 'fixture-rottie');
   fs.writeFileSync(bin, `#!/usr/bin/env node
@@ -92,10 +96,8 @@ test('real tmux: the restored process receives the hook settings and the origina
   process.env.KADAN_SOCKET = `recovery-argv-${process.pid}`;
   process.env.TMUX_TMPDIR = home;
   t.after(() => {
-    killServerAndWait(); // Only this test-owned named server.
-    for (const [key, value] of [['KADAN_SOCKET', prior.socket], ['TMUX_TMPDIR', prior.tmpdir]]) {
-      if (value === undefined) delete process.env[key]; else process.env[key] = value;
-    }
+    try { killServerAndWait(); } // Only this test-owned named server.
+    finally { restoreEnv(prior); }
   });
   const bin = path.join(home, 'fixture-rottie-argv');
   fs.writeFileSync(bin, `#!/usr/bin/env node
@@ -144,10 +146,8 @@ test('real tmux: a tab the ledger never saw resolves by session and pane PID, th
   process.env.KADAN_SOCKET = `recovery-swap-${process.pid}`;
   process.env.TMUX_TMPDIR = home;
   t.after(() => {
-    killServerAndWait(); // Only this test-owned named server.
-    for (const [key, value] of [['KADAN_SOCKET', prior.socket], ['TMUX_TMPDIR', prior.tmpdir]]) {
-      if (value === undefined) delete process.env[key]; else process.env[key] = value;
-    }
+    try { killServerAndWait(); } // Only this test-owned named server.
+    finally { restoreEnv(prior); }
   });
   const bin = path.join(home, 'fixture-rottie-swap');
   fs.writeFileSync(bin, `#!/usr/bin/env node
