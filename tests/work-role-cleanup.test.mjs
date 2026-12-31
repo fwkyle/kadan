@@ -563,3 +563,24 @@ test('KDN-TODO-462 여러 역할을 끌 때 자기 세션은 다른 역할을 �
   run(v, {stopRole: realStop, selfStopFor: () => ({isSelf: pane => String(pane) === '100', handoff: p => { seen.push(`handoff:${p.role}`); return {logPath: '/log/x'}; }})});
   assert.deepEqual(seen, ['stop:kadan-검수B', 'handoff:작업A']);
 });
+test('KDN-TODO-462 자기 세션의 PID 조회가 어느 때 한 번 비어도 직접 끄지 않고, 넘긴다면 맨 마지막이다', async () => {
+  const {stopRole: realStop} = await import('../src/role-stop.mjs');
+  const close = miss => {
+    const w = world({panePids: {'검수B': '200'}}); w.done();
+    const order = [], {stop, pid} = w.floor;
+    let reads = 0;
+    w.floor.pid = s => (s === 'kadan-작업A' && ++reads === miss ? null : pid(s));
+    w.floor.stop = s => { order.push(`stop:${s}`); stop(s); };
+    const out = run(w, {stopRole: realStop, selfStopFor: () => ({isSelf: pane => String(pane) === '100',
+      handoff: p => { order.push(`handoff:${p.role}`); return {logPath: '/log/x'}; }})});
+    return {order, reads, skipped: out.skipped.map(s => s.role)};
+  };
+  const {order: normal, reads} = close(0);
+  assert.deepEqual(normal, ['stop:kadan-검수B', 'handoff:작업A']);
+  for (let miss = 1; miss <= reads; miss++) {
+    const {order, skipped} = close(miss);
+    // 판정·소유 확인이 PID를 못 읽으면 그 역할만 건너뛴다. 다른 역할은 그대로 끈다.
+    assert.deepEqual(order, skipped.length ? ['stop:kadan-검수B'] : normal, `${miss}번째 조회 실패`);
+    assert.ok(skipped.every(role => role === '작업A'), `${miss}번째 조회 실패`);
+  }
+});

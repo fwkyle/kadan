@@ -84,6 +84,15 @@ test('stopRole: 판정이 참이면 표시도 대화 조회도 끄기도 하지 
   assert.equal(readLedger(home).filter(e => e.kind === 'stop' && e.session === session).length, 0);
 });
 
+test('stopRole: 소유를 확인한 바로 그 PID로 자기 세션인지 본다 — 다음 PID 조회가 한 번 비어도 자기 세션을 직접 끄지 않는다', () => {
+  const role = 'pid-once', session = 'kadan-pid-once', home = seed(role, session);
+  let reads = 0;
+  const floor = {...fakeFloor(), pid: () => (++reads === 2 ? null : '500'), stop: () => assert.fail('자기 세션을 직접 끄면 안 된다')};
+  const result = stopRole({role, session, home, floor, log() {},
+    selfStop: {isSelf: pane => String(pane) === '500', handoff: () => ({logPath: '/log/x'})}});
+  assert.deepEqual([result.ok, result.handedOff], [true, true]);
+});
+
 test('stopRole: 앞쪽의 거절은 넘기기 전에 그대로 난다(시작 기록 없음·PID 다름)', () => {
   const home = ledgerHome();
   const handoff = () => assert.fail('거절되면 넘기지 않는다');

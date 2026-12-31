@@ -185,10 +185,7 @@ export function closeWorkRoles({ home, work, keep = false, callerRole = "", floo
     roles = [...new Set(assignments(work, cards, entries, taskIdentity(cards.listSummaries())).map(a => a.role))];
   } catch (error) { out.skipped.push({ role: "(전체)", reason: `대상 판정 실패: ${error.message}` }); }
   // 자기 세션은 맨 마지막에 넘긴다: 넘겨받은 쪽은 이 명령이 끝나기를 5초만 기다린다(kadan sleep의 sleepOrder와 같은 이유).
-  const table = keep || !roles.length ? null : readTable();
-  // 순서도 넘길지 정하는 판정(isSelf)과 같은 것으로 정한다.
-  const isOwn = role => { try { return selfStopFor({}, table).isSelf(floor.pid(`kadan-${role}`)); } catch { return false; } };
-  if (table) roles.sort((a, b) => isOwn(a) - isOwn(b));
+  const table = keep || !roles.length ? null : readTable(), deferred = [];
   for (const role of roles) {
     const session = `kadan-${role}`, input = { home, role, session, work, callerRole, floor };
     let verdict;
@@ -206,13 +203,18 @@ export function closeWorkRoles({ home, work, keep = false, callerRole = "", floo
     // kadan stop과 같이 분리된 프로세스로 넘긴다. 넘기기 직전에도, 넘겨받은 쪽이 끄기 직전에도 같은 확인을 한다.
     const own = selfStopFor({ closeWork: { key: work.key, callerRole, pid: verdict.pid } }, table);
     const selfStop = { isSelf: own.isSelf, handoff: payload => { beforeStop(); return own.handoff(payload); } };
-    try {
-      const result = stopRole({ role, session, home, floor, log: warn, warn, beforeStop, selfStop });
-      if (result.handedOff) (out.handedOff ??= []).push({ role, session, logPath: result.logPath });
-      else if (result.ok) out.closed.push({ role, session, conversation: result.entry?.conversation ?? null });
-      else out.skipped.push({ role, reason: result.stopped ? `껐지만 기록·창 정리 실패: ${result.message}` : result.message });
-    } catch (error) { out.skipped.push({ role, reason: `끄기 실패: ${error.message}` }); }
+    const close = () => {
+      try {
+        const result = stopRole({ role, session, home, floor, log: warn, warn, beforeStop, selfStop });
+        if (result.handedOff) (out.handedOff ??= []).push({ role, session, logPath: result.logPath });
+        else if (result.ok) out.closed.push({ role, session, conversation: result.entry?.conversation ?? null });
+        else out.skipped.push({ role, reason: result.stopped ? `껐지만 기록·창 정리 실패: ${result.message}` : result.message });
+      } catch (error) { out.skipped.push({ role, reason: `끄기 실패: ${error.message}` }); }
+    };
+    if (own.isSelf(verdict.pid)) deferred.push(close);
+    else close();
   }
+  for (const close of deferred) close();
   // 책임 감독 한 줄: 인계를 반영한 현재 책임 감독의 열린 업무가 0건이면 알린다(감독 세션은 끄지 않는다).
   try {
     const entries = readLedger(home), owner = withEffectiveOwner(work, entries).owner;
