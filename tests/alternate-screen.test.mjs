@@ -76,3 +76,40 @@ test('tmux가 답하지 않아도 제한 시간 안에 끝나고 칸을 남기�
     for (const [name, value] of Object.entries(keep)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
   }
 });
+
+test('기다림 값이 소수·너무 큰 수·무한이어도 실제 tmux 호출이 던지지 않는다(던지면 세션만 남고 start 기록이 빠진다)', () => {
+  // 답하는 가짜 tmux를 PATH 앞에 둔다. 제한 시간 값의 검사는 진짜 spawnSync가 한다.
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'alt-value-')), keep = {};
+  const env = {PATH: `${bin}${path.delimiter}${process.env.PATH}`, KADAN_ALT_CHECK_MS: '0', KADAN_SOCKET: 'alt-value-test'};
+  for (const name of Object.keys(env)) { keep[name] = process.env[name]; process.env[name] = env[name]; }
+  // 아주 큰 값은 그만큼 기다리라는 뜻이라 1을 답해 바로 끝낸다.
+  const cases = [['501.5', '0', {alternateOn: 0}], ['0.5', '0', {alternateOn: 0}], ['501.5', '1', {alternateOn: 1}],
+    ['1e15', '1', {alternateOn: 1}], ['1e300', '1', {alternateOn: 1}], ['2147483648', '1', {alternateOn: 1}],
+    ['Infinity', '1', {}], ['-Infinity', '1', {}], ['-5', '1', {}], ['0', '1', {}], ['글자', '1', {}]];
+  try {
+    for (const [ms, answer, expected] of cases) {
+      fs.writeFileSync(path.join(bin, 'tmux'), `#!/bin/sh\necho ${answer}\n`, {mode: 0o700});
+      process.env.KADAN_ALT_CHECK_MS = ms;
+      const finish = checkAlternateScreen({floor: tmuxFloor, session: 'kadan-x', warn: () => {}});
+      assert.deepEqual(finish('rottie'), expected, `KADAN_ALT_CHECK_MS=${ms} 답 ${answer}`);
+    }
+  } finally {
+    for (const [name, value] of Object.entries(keep)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
+  }
+});
+
+test('조회에 넘기는 제한 시간은 늘 1 이상 32비트 상한 이하의 정수다', () => {
+  for (const ms of ['501.5', '0.5', '1e15', '2147483648']) {
+    const prior = process.env.KADAN_ALT_CHECK_MS, timeouts = [];
+    process.env.KADAN_ALT_CHECK_MS = ms;
+    try {
+      // 첫 조회는 못 읽고 다음부터 1: 큰 값에서도 바로 끝난다.
+      const read = (_session, timeout) => { timeouts.push(timeout); return timeouts.length > 1 ? '1' : ''; };
+      checkAlternateScreen({floor: tmuxFloor, session: 'kadan-x', warn: () => {}, read})('rottie');
+    } finally {
+      if (prior === undefined) delete process.env.KADAN_ALT_CHECK_MS; else process.env.KADAN_ALT_CHECK_MS = prior;
+    }
+    assert.ok(timeouts.length > 1 && timeouts.every(value => Number.isInteger(value) && value >= 1 && value <= 2_147_483_647),
+      `${ms}: ${JSON.stringify(timeouts)}`);
+  }
+});

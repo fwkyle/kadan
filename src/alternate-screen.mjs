@@ -4,14 +4,21 @@
 // tmux가 답하지 않으면 거기에 마지막 조회(0.5초)와 창을 연 뒤의 조회(최대 1초)까지 더 걸리고 끝난다.
 import {tmux, tmuxFloor} from './floor-tmux.mjs';
 
-// 기다리는 한도. 기본 2000, 0이면 확인하지 않는다.
-const checkMs = () => Number(process.env.KADAN_ALT_CHECK_MS ?? 2000);
+// spawnSync의 timeout은 정수만 받는다. 소수나 너무 큰 수를 그대로 넘기면 던져서 세션만 남고 start 기록이 빠진다.
+const MAX_TIMEOUT = 2_147_483_647;
+const wholeMs = value => Math.min(Math.max(1, Math.ceil(value)), MAX_TIMEOUT);
+// 기다리는 한도. 기본 2000. 0·음수·숫자가 아닌 값·무한이면 확인하지 않는다(0).
+function checkMs() {
+  const raw = Number(process.env.KADAN_ALT_CHECK_MS ?? 2000);
+  return Number.isFinite(raw) && raw > 0 ? wholeMs(raw) : 0;
+}
 // 조회 한 번의 제한 시간(ms). 부르는 쪽이 복원 잠금을 쥐고 있어 tmux가 답하지 않아도 끝나야 한다.
 // 창을 열기 전은 남은 기다림이되 LAST_READ보다 짧게 자르지 않는다: 한도 끝의 조회가 잘리면 0을 못 읽음으로 적는다.
 const LAST_READ = 500, AFTER_WINDOW = 1000;
 // tmux #{alternate_on}을 한 번 읽는다. "1"·"0"·""(못 읽음·제한 시간 넘김) 중 하나.
 function readOnce(session, timeout) {
-  const result = tmux(['display-message', '-p', '-t', `=${session}:`, '#{alternate_on}'], undefined, {timeout});
+  const result = tmux(['display-message', '-p', '-t', `=${session}:`, '#{alternate_on}'], undefined,
+    {timeout: wholeMs(timeout)});
   return result.status === 0 ? result.stdout.trim() : '';
 }
 // 1이 보이면 바로 끝낸다. 읽지 못하면 null — 시작을 막지 않는다.
