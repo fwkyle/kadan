@@ -116,6 +116,13 @@ function runnersCommandInner([action, role, model, extra], flags, {home, by, rec
     for (const warning of saved.warnings ?? []) process.stderr.write(`경고: ${warning}\n`);
     return saved;
   }
+  if (action === 'model') {
+    // `--`로 시작하는 값은 다른 옵션으로 읽힌다(`--efforts --remove`). 강도를 적으려던 명령이 모델을 지우거나 목록을 덮지 않게 먼저 거절한다.
+    if (flags.remove !== undefined && flags.remove !== true) throw new Error('--remove는 값 없이 쓴다');
+    if (flags.remove && flags.efforts !== undefined) throw new Error('--efforts와 --remove는 함께 쓸 수 없다');
+    if (flags.efforts !== undefined && typeof flags.efforts !== 'string')
+      throw new Error("강도 목록 필요: --efforts '강도,…' 하나로 준다(비우려면 --efforts '', `-`로 시작하는 강도는 쓸 수 없다)");
+  }
   if (action === 'model' && flags.remove) return removeRunnerModel(home, {runner: role, model, ...meta});
   if (action === 'model') return setRunnerModel(home, {runner: role, model, efforts: flags.efforts, ...meta});
   if (action === 'block') {
