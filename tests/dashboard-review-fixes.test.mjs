@@ -108,12 +108,47 @@ test("검수 3: 열린 경보가 미리 보기 20건 밖이어도 그 경보를 
   assert.equal(data.alerts.count, 21);
   assert.equal(data.alerts.items.length, 20, "미리 보기 20건 제한은 그대로다");
   assert.ok(!data.alerts.items.some((a) => a.role === "rv-경보만-든"), "그 역할의 경보는 미리 보기 밖이다");
-  const units = new Map(buildMap({ hierarchy: data.hierarchy, rows: data.rows, live: data.live, alerts: data.alerts, stopped: data.stopped, held: data.held })
-    .bases.flatMap((b) => b.units).map((u) => [u.role, STATE_LABEL[u.state]]));
+  const map = buildMap({ hierarchy: data.hierarchy, rows: data.rows, live: data.live, alerts: data.alerts, stopped: data.stopped, held: data.held });
+  const units = new Map(map.bases.flatMap((b) => b.units).map((u) => [u.role, STATE_LABEL[u.state]]));
+  // 옆 칸·'슈퍼감독에게 묻기'가 적는 경보 수도 미리 보기가 아니라 열린 경보 전부로 센다(KDN-TODO-494).
+  const counts = Object.fromEntries(map.bases.flatMap((b) => b.units).map((u) => [u.role, u.alerts]));
+  assert.deepEqual(counts, { "rv-경보만-든": 1, "rv-살아-최상위": 20 });
   assert.equal(units.get("rv-경보만-든"), "꺼짐 · 인계 필요", "열린 경보는 든 일이다 — 미리 보기 밖이어도 지도에서 빠지지 않는다");
   assert.equal(units.has("rv-끈-빈손"), false, "경보도 든 일도 없는 꺼진 역할은 그대로 빠진다");
   assert.equal(data.held?.["rv-경보만-든"], "열린 경보");
   assert.ok(!("rv-끈-빈손" in data.held));
+});
+
+test("역할별 경보 수(byRole)는 자르기 전 열린 경보로 세고, ?repo=·?super=는 그 범위의 경보만 센다 (KDN-TODO-494)", async () => {
+  const { buildMap } = await import("../gui/src/strategy-map.ts");
+  const f = fixture({
+    "rv-가-슈퍼": { parent: "@user", profile: "super", alive: true },
+    "rv-바쁜-작업자": { parent: "rv-가-슈퍼", profile: "worker", alive: true },
+    "rv-끈-작업자": { parent: "rv-가-슈퍼", profile: "worker", stopped: true },
+    "rv-나-슈퍼": { parent: "@user", profile: "super", alive: true },
+    "rv-나-작업자": { parent: "rv-나-슈퍼", profile: "worker", alive: true },
+  });
+  const works = new WorkStore(f.home);
+  for (const [key, owner] of [["demo/w1", "rv-가-슈퍼"], ["other/w2", "rv-나-슈퍼"]])
+    works.create({ key, title: key, goal: "g", scope: "s", acceptance: "a", owner, repoPath: f.home });
+  const alert = (id, role, recipient, hoursAgo) => appendLedger({ kind: "alert", id, alertKind: "정체", level: "AMBER", role,
+    session: `kadan-${role}`, recipient, by: "watch", t: at(hoursAgo) }, f.home);
+  alert("old-1", "rv-끈-작업자", "rv-가-슈퍼", 50);
+  alert("old-2", "rv-나-작업자", "rv-나-슈퍼", 49);
+  for (let i = 0; i < 21; i++) alert(`new-${i}`, "rv-바쁜-작업자", "rv-가-슈퍼", 10 - i * 0.1);
+  const alerts = (query = "") => dashboardData(f.snapshot(), new URL("http://local/api/dashboard/status" + query)).alerts;
+  const shape = (a) => [a.count, a.items.length, a.byRole];
+  const mine = { "rv-바쁜-작업자": 21, "rv-끈-작업자": 1 };
+  assert.deepEqual(shape(alerts()), [23, 20, { ...mine, "rv-나-작업자": 1 }]);
+  assert.deepEqual(shape(alerts("?repo=demo")), [22, 20, mine]);
+  assert.deepEqual(shape(alerts("?repo=other")), [1, 1, { "rv-나-작업자": 1 }]);
+  assert.deepEqual(shape(alerts("?super=" + encodeURIComponent("rv-가-슈퍼"))), [22, 20, mine]);
+  const data = f.status();
+  const units = buildMap({ hierarchy: data.hierarchy, rows: data.rows, live: data.live, alerts: data.alerts, stopped: data.stopped, held: data.held })
+    .bases.flatMap((b) => b.units);
+  // 20건 밖 경보만 가진 꺼진 하위 역할도 경보가 있는 역할이라 지도에 오른다(전에는 최상위만 남았다).
+  assert.deepEqual(Object.fromEntries(units.filter((u) => u.alerts).map((u) => [u.role, [u.state, u.alerts]])),
+    { "rv-바쁜-작업자": ["idle", 21], "rv-끈-작업자": ["stopped", 1], "rv-나-작업자": ["idle", 1] });
 });
 
 // 가짜 tmux: list-sessions만 결과를 바꾸고 나머지(has-session 등)는 성공한다.

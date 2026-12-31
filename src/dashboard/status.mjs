@@ -33,7 +33,7 @@ import { countWaitingReplies } from "../mailbox-state.mjs";
 import { frontStrip } from "./front.mjs";
 import { idleRolesSummary } from "../idle-roles-setting.mjs";
 import { autopilotStrip, mergeLineInfo, mergeContext } from "./autopilot-view.mjs";
-import { sidebarRepos, repoOfRow, repoOfDecision, answeredMergesToday, alertsOfRepo, unknownRepoDecisions } from "./repo-view.mjs";
+import { sidebarRepos, repoOfRow, repoOfDecision, answeredMergesToday, alertsByRole, alertsOfRepo, unknownRepoDecisions } from "./repo-view.mjs";
 
 // 현황·전략 맵 화면이 읽지 않는 행 칸(gui/src/pages/Status.tsx·StrategyMap.tsx·stopped.ts·strategy-map.ts 기준, 2026-10-14 조사).
 // 업무 목록·상세는 자기 주소(workspace·detail)에서 이 칸을 받는다. ?super= 응답은 pick으로 따로 고르므로 영향이 없다.
@@ -147,7 +147,7 @@ export function statusData(snapshot, url, stamp, m) {
   const ledger = ledgerEntries(snapshot), alertEntries = snapshot.ledger?.alerts ?? ledger;
   const allAlerts = snapshot.ledgerLines === null ? null
     : piece("open-alerts", [alertEntries, alertEntries.length], () => openAlerts(alertEntries, { limit: Infinity }));
-  const alerts = allAlerts && { count: allAlerts.count, items: allAlerts.items.slice(0, 20) };
+  const alerts = allAlerts && { count: allAlerts.count, items: allAlerts.items.slice(0, 20), byRole: alertsByRole(allAlerts.items) };
   // 경보를 받은 감독이 그 뒤 인계했으면 지금 책임 감독의 몫으로 센다. 화면에 보이는 수신자는 받은 그대로다.
   // 경보가 그대로여도 인계는 뒤에 붙으므로 원장 배열도 열쇠에 넣는다. 원장을 다시 읽지 않고, 10배여도 열린 경보 수 × 확정 인계 수다.
   const holderOf = (a) => effectiveWorkOwner({ owner: a.recipient, at: a.at }, ledger);
@@ -206,7 +206,7 @@ export function statusData(snapshot, url, stamp, m) {
       decisions: openDecisions === null ? null : openDecisions.filter((d) => mine(d.requestedBy)),
       userTurnWaits: myUserTurnWaits,
       previousGeneration: previousSummary(previousItems?.filter((i) => mine(i.role)) ?? null),
-      alerts: allAlerts === null ? null : { count: myAlerts.length, items: myAlerts.slice(0, 20) },
+      alerts: allAlerts === null ? null : { count: myAlerts.length, items: myAlerts.slice(0, 20), byRole: alertsByRole(myAlerts) },
       recent: recent.filter((e) => mine(e.role)).slice(0, 20).map((e) => ({ ...pick(e, ["at", "kind", "label", "role"]), card: pick(e.card, ["key", "title"]) })),
     };
   }

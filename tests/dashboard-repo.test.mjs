@@ -103,6 +103,7 @@ test("repo-view 함수: 모름 결정, 경보 거르기, 오늘 머지 근거", 
   assert.equal(sidebarRepos({ rows, decisions: [], supervisors })[0].super, "슈퍼A, 슈퍼B");
   const alerts = { count: 3, items: [{ role: "r1", recipient: "p" }, { role: "r2", recipient: "q" }, { role: "r3", recipient: "r1" }] };
   assert.equal(alertsOfRepo(alerts, new Set(["r1"])).count, 2);
+  assert.deepEqual(alertsOfRepo(alerts, new Set(["r1"])).byRole, { r1: 1, r3: 1 });
   assert.equal(alertsOfRepo(null, new Set()), null);
   const now = Date.parse("2026-11-03T12:00:00+09:00");
   const dec = (id, at, over = {}) => ({ id, status: "answered", to: "@user", card: "a/1", question: "https://github.com/o/a/pull/5", answer: { at }, ...over });

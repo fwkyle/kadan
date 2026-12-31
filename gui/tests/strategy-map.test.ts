@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { askTarget, buildMap, KIND_LABEL, lifeLabel, recipientGone, restartGeneration, runLabel, STATE_LABEL, systemSessions, visibleUnits } from "../src/strategy-map.ts";
+import { askTarget, buildMap, KIND_LABEL, lifeLabel, recipientGone, restartGeneration, runLabel, STATE_LABEL, systemSessions, visibleUnits, type MapInput } from "../src/strategy-map.ts";
 import type { Row } from "../src/types.ts";
 
 const row = (key: string, owner: string, bucket: string) => ({ key, owner, bucket, title: key }) as unknown as Row;
@@ -56,6 +56,15 @@ test("세션 상태를 모르면 '세션 사라짐'으로 꾸미지 않고 세�
   assert.equal(units.find((u) => u.role === "m-검수자")!.alerts, 2);
   assert.equal(map.totals.alerts, 2);
   assert.equal(map.totals.dead, 0);
+});
+
+test("경보 수는 서버가 센 byRole로 적고, 그 칸이 없는 옛 서버면 받은 목록으로 센다 (KDN-TODO-494)", () => {
+  const items = [{ id: "a", kind: "정체", level: "AMBER", role: "m-검수자", session: "kadan-m-검수자", recipient: "m-감독", at: "" }];
+  const counts = (alerts: MapInput["alerts"]) => Object.fromEntries(buildMap({ hierarchy, rows: [], live, alerts })
+    .bases.flatMap((b) => b.units).filter((u) => u.alerts).map((u) => [u.role, u.alerts]));
+  assert.deepEqual(counts({ count: 24, items, byRole: { "m-검수자": 23, "m-작업자": 1 } }), { "m-검수자": 23, "m-작업자": 1 });
+  assert.deepEqual(counts({ count: 24, items }), { "m-검수자": 1 }, "옛 서버 응답은 예전처럼 센다");
+  assert.deepEqual(counts({ count: 0, items: [], byRole: {} }), {});
 });
 
 test("관계표를 모르면 모든 역할이 '관계표 밖' 한 기지에 모인다", () => {
