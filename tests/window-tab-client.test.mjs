@@ -217,12 +217,20 @@ test('끝난 탭 건너뛰기: 같은 탭이 되풀이되면 멈추고, 끝난 �
   assert.match(conflict.warnings.join('\n'), /ROTTIE_IDEMPOTENCY_CONFLICT/);
 });
 
-test('끝난 탭 건너뛰기: 화면이 붙은 탭·새로 만든 탭·키를 정하지 않은 호출(attach·비서 탭)은 상태를 묻지 않는다', () => {
-  const attached = skipRig({states: {tab: 'exited'}, make: () => 'tab', clients: ok([link(11)])});
-  assert.equal(attached.open()?.rottieTerminalId, 'tab');
+test('끝난 탭 건너뛰기: 세션에 다른 탭의 연결이 있어도 끝난 탭은 건너뛰고, 살아 있는 탭은 그대로 쓴다', () => {
+  const clients = ok([link(11)]);
+  const r = skipRig({states: {dead: 'exited', live: 'running'}, make: key => key === 'k-after-old' ? 'dead' : 'live', clients});
+  assert.equal(r.open()?.rottieTerminalId, 'live');
+  assert.deepEqual([r.shows, r.made(), total(r.sleeps)], [['dead', 'live'], 0, 0], '끝난 탭의 화면은 기다리지 않는다');
+  const live = skipRig({states: {live: 'running'}, make: () => 'live', clients});
+  assert.equal(live.open()?.rottieTerminalId, 'live');
+  assert.deepEqual([live.keys.length, live.shows], [1, ['live']]);
+});
+
+test('끝난 탭 건너뛰기: 새로 만든 탭과 키를 정하지 않은 호출(attach·비서 탭)은 상태를 묻지 않는다', () => {
   const fresh = skipRig({states: {}, make: () => null});
   assert.equal(fresh.open(), null);
   const noKey = skipRig({states: {tab: 'exited'}, make: () => 'tab', key: null});
   assert.equal(noKey.open(), null);
-  for (const r of [attached, fresh, noKey]) assert.deepEqual([r.shows, r.keys.length], [[], 1]);
+  for (const r of [fresh, noKey]) assert.deepEqual([r.shows, r.keys.length], [[], 1]);
 });

@@ -293,11 +293,10 @@ test("복구 실행: unknown 옛 탭을 지운 뒤 새 탭이 안 열리거나 �
 
 // 새 탭은 만들어졌는데 응답만 잃은 경우(exec-ffbd2dc6 지적 1). 가짜 로티는 실제 규칙을 따른다(Rottie cli/memory.rs resolve_idempotency):
 // 있는 탭의 키로 다시 만들면 그 탭을 created:false로 돌려주고, 제거한 탭의 키면 충돌이다.
-// first: 처음 만든 탭의 상태. running이 아니면 화면이 붙지 않는다. lost: 처음 만든 탭의 응답을 잃는다.
-function restoreWithLostReply(oldState, { first = "running", lost = true } = {}) {
+// first·second: 첫째·둘째로 만든 탭의 상태. running이 아니면 화면이 붙지 않는다. lost·lostSecond: 그 탭을 만든 응답을 잃는다.
+function restoreWithLostReply(oldState, { first = "running", second = "running", lost = true, lostSecond = false } = {}) {
   const session = "kadan-a", entries = [start(session, { rottieTerminalId: "old", panePid: "10" })];
   const tabs = new Map(oldState === "없음" ? [] : [["old", oldState]]), byKey = new Map(), keys = [], states = [];
-  let lose = lost;
   const reply = (result) => ({ status: 0, stdout: JSON.stringify({ ok: true, result }) });
   const refuse = (code) => ({ status: 3, stdout: JSON.stringify({ ok: false, error: { code } }) });
   const spawnFn = (bin, args) => {
@@ -311,8 +310,8 @@ function restoreWithLostReply(oldState, { first = "running", lost = true } = {})
     if (saved) return tabs.has(saved) ? reply({ terminal: { id: saved, pid: 1 }, created: false }) : refuse("ROTTIE_IDEMPOTENCY_CONFLICT");
     const made = `new-${byKey.size + 1}`;
     byKey.set(key, made);
-    tabs.set(made, byKey.size === 1 ? first : "running");
-    if (lose) { lose = false; return { status: null, stdout: "" }; }
+    tabs.set(made, { "new-1": first, "new-2": second }[made] ?? "running");
+    if ((made === "new-1" && lost) || (made === "new-2" && lostSecond)) return { status: null, stdout: "" };
     return reply({ terminal: { id: made, pid: 1 }, created: true });
   };
   const rottie = { bin: "/fake/rottie", spawnFn };
@@ -370,4 +369,16 @@ test("복구 실행: 첫 확인 때 안 붙었다가 늦게 붙은 탭은 그대
   run.tabs.set("new-1", "running");
   assert.equal(run.restore(3000), 0);
   assert.deepEqual([[...run.tabs.keys()], run.windows().length], [["new-1"], 1]);
+});
+
+// 화면 확인은 세션에 붙은 연결만 본다. 끝난 첫 탭이 둘째 탭의 연결을 자기 것으로 세면 원장에 끝난 탭이 남는다(exec-6a5e0891 지적 1).
+test("복구 실행: 첫 탭이 끝난 뒤 둘째 탭이 늦게 붙거나 그 응답을 잃어도 끝난 첫 탭이 아니라 둘째 탭을 기록한다", () => {
+  for (const [label, options] of [["늦게 붙음", { second: "created" }], ["응답 잃음", { lostSecond: true }]]) {
+    const run = restoreWithLostReply("unknown", { first: "exited", lost: false, ...options });
+    assert.deepEqual([run.restore(1000), run.restore(2000), run.windows().length], [1, 1, 0], label);
+    run.tabs.set("new-2", "running");
+    assert.equal(run.restore(3000), 0, label);
+    assert.deepEqual(run.windows().map((entry) => entry.rottieTerminalId), ["new-2"], label);
+    assert.equal(run.byKey.size, 2, `${label}: 탭을 더 만들지 않는다`);
+  }
 });
