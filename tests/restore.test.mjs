@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { currentRottieWindow, planRestore, runRestore } from "../src/restore.mjs";
+import { planSecretaryTab } from "../src/secretary-tab.mjs";
 import { buildRottieCreateArgv, openWindow, showRottieWindow } from "../src/floor-tmux.mjs";
 
 const start = (session, extra = {}) => ({ kind: "start", session, role: session.slice(6), cwd: "/w", ...extra });
@@ -21,7 +22,7 @@ test("현재 로티 탭: 탭 없이 다시 띄운 세션은 옛 탭을 물려받
   assert.equal(currentRottieWindow(entries, "kadan-a"), null);
 });
 
-test("복구 대상: 죽은 탭·지워진 탭만 고르고 살아 있는 탭과 창 기록 없는 세션은 건너뛴다", () => {
+test("복구 대상: 끝난 탭·지워진 탭·화면이 0인 unknown 탭만 고르고, 살아 있거나 모르는 탭과 창 기록 없는 세션은 건너뛴다", () => {
   const entries = [
     start("kadan-live", { rottieTerminalId: "t-live" }),
     start("kadan-dead", { rottieTerminalId: "t-dead" }),
@@ -31,10 +32,12 @@ test("복구 대상: 죽은 탭·지워진 탭만 고르고 살아 있는 탭과
   ];
   const states = { "t-live": "running", "t-dead": "unknown", "t-closed": "closed" };
   const sessions = ["kadan-live", "kadan-dead", "kadan-gone", "kadan-closed", "kadan-watch"].map((session, i) => ({ session, pid: String(100 + i) }));
+  const asked = [];
   const { items, error } = planRestore({
     sessions,
     entries,
     show: (id) => (states[id] ? { ok: true, state: states[id] } : { ok: false, code: "ROTTIE_TERMINAL_NOT_FOUND" }),
+    clients: (session) => { asked.push(session); return { ok: true, count: 0 }; },
   });
   assert.equal(error, undefined);
   const bySession = Object.fromEntries(items.map((item) => [item.session, item]));
@@ -44,7 +47,9 @@ test("복구 대상: 죽은 탭·지워진 탭만 고르고 살아 있는 탭과
   assert.equal(bySession["kadan-dead"].oldState, "unknown");
   assert.equal(bySession["kadan-dead"].pid, "101");
   assert.equal(bySession["kadan-gone"].oldState, "없음");
-  assert.equal(bySession["kadan-closed"].action, "restore");
+  assert.equal(bySession["kadan-closed"].action, "skip");
+  assert.match(bySession["kadan-closed"].reason, /알 수 없어 새 탭을 열지 않음\(로티 상태 closed\)/);
+  assert.deepEqual(asked, ["kadan-dead"], "화면 수는 unknown 탭에만 묻는다");
 });
 
 test("복구 대상: 탭 조회가 하나라도 실패하면 아무것도 고르지 않는다", () => {
@@ -67,7 +72,7 @@ test("복구 대상: 역할을 고르면 그 세션만 보고 없는 세션은 �
     only: ["kadan-b", "kadan-z"],
     show: (id) => {
       shown.push(id);
-      return { ok: true, state: "unknown" };
+      return { ok: true, state: "exited" };
     },
   });
   assert.deepEqual(shown, ["t2"]);
@@ -81,7 +86,7 @@ test("복구 실행: 새 멱등 키로 탭을 열고 window 기록을 남기며 
   const records = [];
   const lines = [];
   const items = [
-    { session: "kadan-a", role: "a", cwd: "/w", pid: "10", oldTerminalId: "t1", oldState: "unknown", action: "restore" },
+    { session: "kadan-a", role: "a", cwd: "/w", pid: "10", oldTerminalId: "t1", oldState: "exited", action: "restore" },
     { session: "kadan-b", role: "b", cwd: "/w", pid: "11", oldTerminalId: "t2", oldState: "없음", action: "restore" },
     { session: "kadan-c", action: "skip", reason: "탭 살아 있음(running)" },
   ];
@@ -105,7 +110,7 @@ test("복구 실행: 새 멱등 키로 탭을 열고 window 기록을 남기며 
   assert.notEqual(opened[0].idempotencyKey, "kadan-kadan-a-10");
   assert.deepEqual(removed, ["t1"]);
   assert.deepEqual(records[0], {
-    kind: "window", role: "a", session: "kadan-a", rottieTerminalId: "new-kadan-a", restoredFrom: "t1", oldState: "unknown", panePid: "10",
+    kind: "window", role: "a", session: "kadan-a", rottieTerminalId: "new-kadan-a", restoredFrom: "t1", oldState: "exited", panePid: "10",
   });
   assert.equal(records.length, 2);
   assert.match(lines.at(-1), /건너뜀: kadan-c/);
@@ -114,7 +119,7 @@ test("복구 실행: 새 멱등 키로 탭을 열고 window 기록을 남기며 
 test("복구 실행: 탭을 못 붙이면 기록 없이 실패로 센다", () => {
   const records = [];
   const { failed } = runRestore({
-    items: [{ session: "kadan-a", role: "a", pid: "10", oldTerminalId: "t1", oldState: "unknown", action: "restore" }],
+    items: [{ session: "kadan-a", role: "a", pid: "10", oldTerminalId: "t1", oldState: "exited", action: "restore" }],
     open: () => null,
     remove: () => assert.fail("옛 탭을 지우면 안 된다"),
     record: (entry) => records.push(entry),
@@ -210,4 +215,78 @@ test("창 폴더: 띄운 기록이 안 보이면 마지막 start의 폴더를 �
   const hiddenAgain = [launched({ rottieTerminalId: "t1" }), again({ window: "hidden" })];
   assert.equal(currentRottieWindow(hiddenAgain, "kadan-a"), null);
   assert.equal(currentRottieWindow([...hiddenAgain, { ...attached, panePid: "99" }], "kadan-a"), null);
+});
+
+// ---- KDN-TODO-152: kadan restore와 비서 탭이 로티 탭 상태를 같은 기준으로 읽는다 ----
+const TAB = [start("kadan-비서", { rottieTerminalId: "old" })];
+const restoreVerdict = (shown, clients) => {
+  const plan = planRestore({ sessions: [{ session: "kadan-비서", pid: "1" }], entries: TAB, show: () => shown, clients });
+  return plan.items?.[0].action === "restore";
+};
+const secretaryVerdict = (shown, clients) => planSecretaryTab({
+  setting: { window: "rottie", rottieBin: "/fixture/rottie" }, env: { KADAN_WINDOW: "rottie" }, session: "kadan-비서",
+  entries: TAB, connect: () => ({ ok: true }), show: () => shown, clients,
+}).open;
+
+test("탭 상태 판정: 로티 답 × tmux 화면 수마다 kadan restore와 비서 탭의 답이 같다", () => {
+  const state = (value) => ({ ok: true, state: value });
+  const failed = (code) => ({ ok: false, code });
+  const zero = () => ({ ok: true, count: 0 });
+  const reads = { 없음: undefined, "0개": zero, "1개": () => ({ ok: true, count: 1 }), 못읽음: () => ({ ok: false, code: "tmux-exit-1" }),
+    던짐: () => { throw new Error("boom"); }, 이상한값: () => ({ ok: true, count: "0" }), 빈답: () => undefined };
+  const opens = (shown, name) => shown.state === "exited" || shown.code === "ROTTIE_TERMINAL_NOT_FOUND"
+    || (shown.state === "unknown" && name === "0개");
+  const shows = [...["running", "created", "exited", "unknown", "closed", "lost", "", "weird"].map(state),
+    failed("ROTTIE_TERMINAL_NOT_FOUND"), failed("ROTTIE_APP_NOT_RUNNING")];
+  for (const shown of shows) {
+    for (const [name, clients] of Object.entries(reads)) {
+      const label = `${JSON.stringify(shown)} · 화면 ${name}`;
+      assert.equal(secretaryVerdict(shown, clients), opens(shown, name), `비서 탭: ${label}`);
+      assert.equal(restoreVerdict(shown, clients), opens(shown, name), `restore: ${label}`);
+    }
+  }
+});
+
+test("복구 대상: unknown인데 화면이 붙어 있거나 수를 모르면 열지 않고 이유를 알린다", () => {
+  const plan = (clients, state = "unknown") => planRestore({ sessions: [{ session: "kadan-비서", pid: "1" }], entries: TAB,
+    show: () => ({ ok: true, state }), clients }).items[0];
+  const one = plan(() => ({ ok: true, count: 1 }));
+  assert.deepEqual([one.action, /unknown.*화면 1개/.test(one.reason)], ["skip", true], one.reason);
+  const unread = plan(() => ({ ok: false, code: "tmux-exit-1" }));
+  assert.deepEqual([unread.action, /화면 수.*tmux-exit-1/.test(unread.reason)], ["skip", true], unread.reason);
+  const other = plan(() => assert.fail("unknown이 아니면 tmux에 묻지 않는다"), "lost");
+  assert.deepEqual([other.action, /lost/.test(other.reason)], ["skip", true], other.reason);
+});
+
+// 옛 탭 상태가 unknown인 세션 하나를 되살린다. 부른 순서와 원장 기록, 출력을 돌려준다.
+function runUnknown({ removal = { removed: true }, opened = { rottieTerminalId: "new" } } = {}) {
+  const calls = [], records = [], lines = [];
+  const { failed } = runRestore({
+    items: [{ session: "kadan-a", role: "a", pid: "10", oldTerminalId: "t1", oldState: "unknown", action: "restore" }],
+    open: () => { calls.push("open"); return opened; },
+    remove: (id) => { calls.push(`remove ${id}`); return removal; },
+    record: (entry) => records.push(entry), print: (line) => lines.push(line),
+  });
+  return { calls, records, failed, text: lines.join("\n") };
+}
+
+test("복구 실행: unknown이면 옛 탭 제거가 먼저이고, 지워졌거나 이미 없을 때만 새 탭을 연다", () => {
+  for (const removal of [{ removed: true }, { removed: false, code: "ROTTIE_TERMINAL_NOT_FOUND" }]) {
+    const done = runUnknown({ removal });
+    assert.deepEqual([done.calls, done.failed, done.records.length], [["remove t1", "open"], 0, 1], JSON.stringify(removal));
+    assert.deepEqual([done.records[0].rottieTerminalId, done.records[0].oldState], ["new", "unknown"]);
+  }
+  for (const code of ["ROTTIE_TERMINAL_RUNNING", "ROTTIE_TERMINAL_QUERY_FAILED", "ETIMEDOUT"]) {
+    const refused = runUnknown({ removal: { removed: false, code } });
+    assert.deepEqual([refused.calls, refused.failed, refused.records], [["remove t1"], 1, []], code);
+    assert.match(refused.text, new RegExp(code));
+  }
+});
+
+test("복구 실행: unknown 옛 탭을 지운 뒤 새 탭이 안 열리거나 옛 탭과 같은 ID가 오면 기록 없이 실패다", () => {
+  for (const opened of [null, { rottieTerminalId: "t1", created: false }]) {
+    const lost = runUnknown({ opened });
+    assert.deepEqual([lost.calls, lost.failed, lost.records], [["remove t1", "open"], 1, []], JSON.stringify(opened));
+    assert.match(lost.text, /복구 실패: kadan-a/);
+  }
 });

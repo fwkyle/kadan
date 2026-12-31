@@ -1,7 +1,7 @@
 // kadan restore (HW-3-impl: cli.mjs에서 옮김)
 import { floor } from "../floor.mjs";
 import { appendLedger, readLedger, resolveLedgerBy } from "../ledger.mjs";
-import { removeRottieWindow, showRottieWindow, openWindow, tmux } from "../floor-tmux.mjs";
+import { removeRottieWindow, showRottieWindow, openWindow, sessionClientCount, tmux } from "../floor-tmux.mjs";
 import { planRestore, runRestore } from "../restore.mjs";
 import { die, sessionName } from "../cli-basics.mjs";
 import { requireWindowChoice, inspectRottieStartPreflight } from "../cli-start-support.mjs";
@@ -21,6 +21,7 @@ export function cmdRestore(argv, flags) {
     entries: readLedger(),
     only: argv.length ? argv.map(sessionName) : null,
     show: (terminalId) => showRottieWindow({ bin, terminalId }),
+    clients: sessionClientCount,
   });
   if (plan.error) die(`${plan.error} — 아무것도 복구하지 않았다`);
   if (flags["dry-run"]) {
