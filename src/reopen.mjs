@@ -42,7 +42,7 @@ const fail = (message, code = 'internal', details = {}, result = 'refused') => {
 };
 // 확인 오류의 details.error: 오류 코드(EACCES 등)만 싣고, 코드가 없으면 'error' 한 낱말이다.
 // 운영체제 문장에는 경로가 섞이고 길어서 --json 칸에 넣지 않는다(KDN-TODO-045).
-const checkError = error => (/^[A-Z][A-Z0-9_]*$/.test(error?.code) ? error.code : 'error');
+export const checkError = error => (/^[A-Z][A-Z0-9_]*$/.test(error?.code) ? error.code : 'error');
 // 역할별 잠금을 못 잡은 것(다른 깨우기·재우기·복원이 도는 중)만 in-progress로 가른다.
 const locked = (home, session, run) => {
   try { return withRecoveryLock(home, session, run); }

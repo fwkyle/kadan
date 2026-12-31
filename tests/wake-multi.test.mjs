@@ -342,16 +342,22 @@ test('[R1-2] 정확하지 않은 이름은 그 이름만 거절하고(unknown-ro
   assert.equal(exitCode, 2);
 });
 
-test('[R1-3] 실행 모델 설정을 읽다 오류면 역할마다 wake-check-failed(check: runner)다', () => {
-  const w = world(['s', 'g']);
-  const {results, exitCode} = w.run(['s', 'g'], {json: true, settings: () => { throw new Error('JSON 깨짐'); }});
-  for (const item of results) {
-    assert.deepEqual([item.result, item.code, item.forceable, item.details],
-      ['refused', 'wake-check-failed', false, {check: 'runner', error: 'JSON 깨짐'}]);
-    assert.equal(item.message, '실행 모델 설정을 읽지 못했다: JSON 깨짐');
+test('[R1-3] 실행 모델 설정을 읽다 오류면 역할마다 wake-check-failed(check: runner)다: error는 오류 코드·낱말만, 문장은 message에', () => {
+  const syntax = () => JSON.parse('{깨짐');
+  const missing = () => { throw denied('/private/runner-settings.json'); };
+  for (const [settings, error, sentence] of [[syntax, 'error', /JSON/], [missing, 'EACCES', /permission denied/]]) {
+    const w = world(['s', 'g']);
+    const {results, exitCode} = w.run(['s', 'g'], {json: true, settings});
+    assert.equal(results.length, 2);
+    for (const item of results) {
+      assert.deepEqual([item.result, item.code, item.forceable, item.details],
+        ['refused', 'wake-check-failed', false, {check: 'runner', error}]);
+      assert.match(item.message, /^실행 모델 설정을 읽지 못했다: /);
+      assert.match(item.message, sentence, '사람용 문장은 원인을 그대로 알린다');
+    }
+    assert.equal(exitCode, 2);
+    assert.deepEqual(w.starts(), []);
   }
-  assert.equal(exitCode, 2);
-  assert.deepEqual(w.starts(), []);
 });
 
 test('[R2] 기반 프로세스는 infrastructure 거절이다', () => {

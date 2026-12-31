@@ -422,7 +422,7 @@ U+FFFF를 넘는 글자(이모지 등)가 전각 글자(`Ａ` U+FF21)보다 앞�
 | `conversation-file-missing` | 깨·목 | — | `reason: "file-missing"` | 대화 저장 파일이 없음(확정). 재우기의 짝은 `no-conversation` + `file-missing` |
 | `cwd-missing` | 재·깨·목 | false | `cwd`. 깨: `reason: "inside-home"`(작업 폴더가 카단 홈 안) | 작업 폴더가 없음 |
 | `decision-unreadable` | 재 | false | `lines`(결정 기록에서 읽지 못한 줄 번호, 1부터) | 읽지 못한 결정이 이 역할이 물어 둔 것이거나, 누구 것인지 알 수 없음. 다른 역할의 것으로 읽히면 걸리지 않는다. `--force`로 넘길 수 없으니 결정 기록을 확인한 뒤 다시 부른다 |
-| `wake-check-failed` | 재·깨 | **true** | `check`: `runner`(설정·모델 목록 확인 오류) · `cwd`(재우기만) · `stored`(대화 파일 확인 오류), `error`(깨: 대화 파일·모델 목록 확인 오류면 `EACCES` 같은 오류 코드, 코드가 없으면 `error`) | 깨울 수 있는지 확인하다 오류 — "확인 필요". 목록의 짝은 `unknown` |
+| `wake-check-failed` | 재·깨 | **true** | `check`: `runner`(설정·모델 목록 확인 오류) · `cwd`(재우기만) · `stored`(대화 파일 확인 오류), `error`(깨: `EACCES` 같은 오류 코드, 코드가 없으면 `error`. 원인 문장은 `message`에 있다) | 깨울 수 있는지 확인하다 오류 — "확인 필요". 목록의 짝은 `unknown` |
 | `unknown` | 목 | — | `check`: `runner`·`cwd`·`stored`, `error` | 목록에서 `wakeable: null`일 때의 코드 |
 | `window-refused` | 깨 | — | `reason: "window-setting"`(기계 창 설정 오류 — 적은 이름마다 같은 항목) | 창 규칙 거절(로티에 연결되지 않음, 프로필 역할의 `--hidden` 등). 세션을 만들기 전이다 |
 | `busy` | 재 | **true** | — | 화면이 응답 생성 중(자기 세션은 보지 않는다) |

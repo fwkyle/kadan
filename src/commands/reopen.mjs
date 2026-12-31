@@ -14,7 +14,7 @@ import { currentSocket } from "../floor-tmux.mjs";
 import { readSettings, runnerChoices } from "../runner-settings.mjs";
 import { registerRoleManually, registerStartedRole } from "../hierarchy-register.mjs";
 import { SOLO_PROFILE, SOLO_UNREGISTERED } from "../solo-guard.mjs";
-import { reopenRole } from "../reopen.mjs";
+import { checkError, reopenRole } from "../reopen.mjs";
 import { unholdWorksAfterWake } from "../sleep-hold.mjs";
 import { legacySuperName, sessionOf } from "../session-ownership.mjs";
 import { taskIdentity } from "../task-identity.mjs";
@@ -108,8 +108,8 @@ export function wakeOne({ home, role, floor: selectedFloor = floor, settings = n
   const badName = nameProblem(role);
   if (badName && !legacySuperName(deps.read(), role)) return { item: badName };
   if (settingsError) {
-    return { item: refused(role, "wake-check-failed", `실행 모델 설정을 읽지 못했다: ${settingsError}`,
-      { check: "runner", error: settingsError }) };
+    return { item: refused(role, "wake-check-failed", `실행 모델 설정을 읽지 못했다: ${settingsError?.message ?? settingsError}`,
+      { check: "runner", error: checkError(settingsError) }) };
   }
   let raw;
   try {
@@ -179,7 +179,7 @@ export function wakeRoles({ home, roles, floor: selectedFloor = floor, hidden = 
   out = console.log, err = console.error, onRefused = null }) {
   let names = [...new Set(roles)];
   let loaded = null, settingsError = null;
-  try { loaded = settings(); } catch (error) { settingsError = error?.message ?? String(error); }
+  try { loaded = settings(); } catch (error) { settingsError = error ?? new Error(String(error)); }
   let order = names;
   if (names.length > 1) {
     // 순서는 최적화일 뿐이다. 관계표를 읽지 못해도 깨우기를 막지 않고 적은 순서로 한다.
