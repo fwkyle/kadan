@@ -121,6 +121,11 @@ export function ownedLockState(lock, {platform = process.platform, bootTime, boo
 //   옮긴 폴더(.released-*)는 못 지워도 해제는 성공이다.
 export function acquireOwnedDirLock(lock, { waitMs = LOCK_WAIT_MS, discard, platform = process.platform, bootTime,
   bootId = readBootId, startToken = processStartToken, reclaimEnded = false, releaseByRename = false, purpose }) {
+  // 폴더를 만들기 전에 읽는다: 만든 뒤에 ps·sysctl을 부르면 그사이 끊겼을 때 주인 없는 잠금이 남아 아무도 되찾지 못한다.
+  // 읽지 못한 값은 null로 남긴다: 부팅을 모르면 되찾지 못하고, 시작 표지를 모르면 그 PID가 살아 있는 한 산 주인으로 본다.
+  const self = { pid: process.pid, startToken: attempt(() => startToken(process.pid)),
+    bootTimeMs: attempt(bootTime), ...(platform === 'linux' ? { bootId: attempt(bootId) } : {}) };
+  const owner = path.join(lock, `owner-${randomUUID()}.json`);
   let stuck = false;   // 옛 주인 기록을 휴지통으로 옮기지 못했다
   const takeOver = () => {
     const {state, file: stale, purpose: left} = ownedLockState(lock, { platform, bootTime, bootId, startToken });
@@ -146,7 +151,6 @@ export function acquireOwnedDirLock(lock, { waitMs = LOCK_WAIT_MS, discard, plat
     return false;
   };
   if (!acquireDirLock(lock, { waitMs: 0 }) && !takeOver() && !waitOrTakeOver()) return null;
-  const owner = path.join(lock, `owner-${randomUUID()}.json`);
   const release = () => {
     if (releaseByRename) {
       if (!fs.existsSync(owner)) return;
@@ -163,10 +167,8 @@ export function acquireOwnedDirLock(lock, { waitMs = LOCK_WAIT_MS, discard, plat
     fs.rmdirSync(lock);
   };
   try {
-    // 읽지 못한 값은 null로 남긴다: 부팅을 모르면 되찾지 못하고, 시작 표지를 모르면 그 PID가 살아 있는 한 산 주인으로 본다.
-    const body = JSON.stringify({ pid: process.pid, startToken: attempt(() => startToken(process.pid)),
-      bootTimeMs: attempt(bootTime), ...(platform === 'linux' ? { bootId: attempt(bootId) } : {}), startedAt: Date.now(),
-      ...(purpose ? { purpose } : {}) }) + '\n';
+    // 잡은 시각은 여기서 적는다. 부팅 시각을 먼저 읽었으므로 부팅 → 잡음 차례가 지켜진다.
+    const body = JSON.stringify({ ...self, startedAt: Date.now(), ...(purpose ? { purpose } : {}) }) + '\n';
     fs.writeFileSync(owner, body, { flag: 'wx', mode: 0o600 });
   } catch (error) {
     // 주인 파일이 생기기 전에 실패했으면 방금 얻은 폴더는 비어 있다. rmdir은 빈 폴더만 지운다.

@@ -33,10 +33,13 @@ const ALERT_LABELS = {
   "큐대기": "입력이 큐에 쌓여 대기",
   "입력큐": "입력 큐 대기",
   "알림밀림": "알림이 계속 밀림",
+  "잠금막힘": "남은 잠금에 알림이 막힘",
   "보안필터": "보안 필터로 멈춤",
   "훅신뢰": "Stop 훅 신뢰 필요",
   "선택창": "선택 창에서 사람 선택 대기",
 };
+// 잠금막힘 본문의 잠금 주인 상태(dir-lock.mjs ownedLockState). 산 주인의 잠금은 알리지 않는다.
+const LOCK_OWNER = { ended: "잠금을 쥔 작업이 이미 끝남", "past-boot": "컴퓨터를 다시 켜기 전에 남은 잠금", unknown: "잠금을 쥔 작업을 확인할 수 없음" };
 const alertLabel = (kind) => ALERT_LABELS[kind] ?? kind;
 
 // 감시AI오류 알림은 무엇이·무슨 일·대상 상태·할 일을 한 줄로 쓴다(2026-10-17 [kyle]). 기계 키는 바꾸지 않는다.
@@ -281,6 +284,10 @@ export function formatAlertBody(alert, now = null) {
         + "tmux 복사 모드는 해제를 시도해 풀린 것이 확인돼야 넣고, 확인되지 않으면 계속 보류함";
     return `알림이 ${alert.role} 창에 ${alert.holdCount}번 연속 밀림 (사유 ${alert.holdCode}, ${alert.heldSince}부터. ${after})`;
   }
+  if (alert.kind === "잠금막힘") {
+    return `남은 역할 잠금 때문에 ${alert.role} 창에 알림을 ${alert.holdCount}번 연속 넣지 못함 (${LOCK_OWNER[alert.lockState]}, ${
+      alert.heldSince}부터. 잠금 ${alert.lockPath}) — kadan doctor를 실행해 "복원 잠금" 줄의 안내대로 확인하고 치운다`;
+  }
   if (alert.kind === "선택창") {
     if (alert.dialog === "account-user") {
       const { roles, text, reasoned } = dialogRoleList(alert);
@@ -425,6 +432,7 @@ export function recordAlert(record, alert, recipient, delivered, resolved = fals
       ...(alert.kind === "프로세스" ? {signals:alert.signals,text:alert.text,...(alert.since!==undefined?{since:alert.since}:{})} : {}),
       ...(alert.kind === "훅신뢰" ? {hookTrustState:alert.state,hookTrustText:alert.text} : {}),
       ...(alert.holdCount !== undefined ? {holdCount:alert.holdCount,holdCode:alert.holdCode,heldSince:alert.heldSince} : {}),
+      ...(alert.lockPath ? {lockPath:alert.lockPath,lockState:alert.lockState} : {}),
       ...(alert.dialogRoles ? {dialogRoles:alert.dialogRoles} : {}),
       ...(alert.dialogReasons ? {dialogReasons:alert.dialogReasons} : {}),
       ...(alert.copy ? {copyResult:alert.copy.result,copyReason:alert.copy.reason} : {}),

@@ -556,6 +556,12 @@ export function explainAlertRoute(alert, routes, liveSessions, superRole, parent
   if (alert.id.startsWith('sweep-repeat:')) return chosen('@user','sweep-repeat');
   // 밀리고 있는 그 창이나 상위로 보내면 같은 입력 보호에 또 걸린다. 사용자에게만 간다(2026-10-13 [kyle]).
   if (alert.kind === '알림밀림') return chosen('@user','notify-held');
+  // 남은 역할 잠금은 상위 역할이 kadan doctor로 확인할 일이다. 일반 경로로 상위에게 보내되 사용자에게는 올리지 않는다(기록·현황에만 남는다).
+  if (alert.kind === '잠금막힘') {
+    const route = explainAlertRoute({...alert, kind:null}, routes, liveSessions, superRole, parents);
+    return route.recipient === alert.role || isUserAddress(route.recipient)
+      ? {...route, recipient:null, basis:'lock-blocked-no-supervisor'} : route;
+  }
   // 카단 서버 아래 프로세스·메모리는 기계 수치다. AI 역할을 깨우지 않고 사용자에게만 간다(CLAUDE.md 잠긴 규칙 8).
   if (alert.kind === '프로세스') return chosen('@user','process-memory');
   // codex가 카단 Stop 훅을 신뢰하지 않은 상태는 kyle만 풀 수 있다(codex 화면에서 승인). 작업자의 감독에게 보내도 할 일이 없다.

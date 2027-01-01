@@ -98,7 +98,8 @@ export function acquireRecoveryLock(home, session, {waitMs = LOCK_WAIT_MS, bootT
     catch (error) { onBlocked(error.message, state); throw error; }
     onReclaim(dest, state);
   };
-  const release = acquireOwnedDirLock(lock, {...identity, waitMs, bootTime, discard});
+  // 풀 때는 폴더 이름부터 바꾼다: 도중에 끊겨도 주인 없는 잠금이 남지 않는다.
+  const release = acquireOwnedDirLock(lock, {...identity, waitMs, bootTime, discard, releaseByRename: true});
   if (!release) return null;
   const key = heldKey(lock);
   heldLocks.add(key);

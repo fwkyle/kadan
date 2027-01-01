@@ -1632,6 +1632,8 @@ export async function runWatch({
       // 알림이 3번 이상 연속 밀린 창. 지난 주기까지의 횟수이며 사용자에게만 간다.
       // 선택 창 경보가 이미 열린 역할의 밀림(감시기가 그 창에 글을 넣지 않아서 생긴 것)은 같은 일을 두 번 알리지 않는다.
       ...(!observationError && holdTracker ? holdTracker.alerts(isSoloRole).filter(a=>!choice.handled.has(`kadan-${a.role}`)) : []),
+      // 주인이 살아 있지 않은 역할 잠금에 3번 이상 연속 막힌 창(지난 주기까지의 횟수). 직속 상위에게 한 번 간다.
+      ...(!observationError ? holdTracker?.lockAlerts?.() ?? [] : []),
       ...reportAlerts,
       ...judgeFailures.values(),
       ...(toolDownAlert ? [toolDownAlert] : []),
@@ -1797,8 +1799,10 @@ export async function runWatch({
       // Wingman은 사용자 대신 받는 자리다: Wingman 전달이 확실히 실패하면 상신 대상은 원래 수신자(사용자)다. 관계표에 Wingman이 없어도 같다.
       // 슈퍼 먼저 전달이 확실히 실패해도 같다: 비서를 거치지 않고 사용자에게 올린다(슈퍼 먼저가 없던 때 사용자가 받던 경보다).
       const toUserOnFailure = route.basis === WINGMAN_BASIS || route.basis === SUPER_FIRST_BASIS;
-      const failureRecipient = toUserOnFailure ? USER_RECIPIENT
+      const escalateTo = toUserOnFailure ? USER_RECIPIENT
         : failureEscalation(recipient, routes, routeLive, superRole, parents);
+      // 잠금막힘은 전달에 실패해도 사용자에게 올리지 않는다.
+      const failureRecipient = alert.kind === "잠금막힘" && escalateTo === USER_RECIPIENT ? null : escalateTo;
       let delivered = false, held = null, escalatedToUser = false;
       if (recipient) {
         // 내용이 달라져 다시 알리는 경보(changes.notify)는 새 내용이 원장에 남도록 그대로 보내 본다.
