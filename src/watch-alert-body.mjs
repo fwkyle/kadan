@@ -500,6 +500,7 @@ export function seedAlertState(entries) {
       ...(e.judgeNotify ? {judgeNotify:true} : {}),
       ...(e.signals !== undefined ? {signals:e.signals,text:e.text,...(e.since!==undefined?{since:e.since}:{})} : {}),
       ...(e.holdCode !== undefined ? {holdCode:e.holdCode} : {}),   // 알림밀림 사유(재시작 뒤에도 사유 변화 판정이 같도록)
+      ...(e.lockPath ? {lockPath:e.lockPath,lockState:e.lockState,holdCount:e.holdCount,heldSince:e.heldSince} : {}),   // 잠금막힘을 재시작 뒤에도 잇는다
       // 계정 창 사용자 묶음(재시작 뒤 같은 역할로 다시 알리지 않게). 종류는 저장 칸이 아니라 id로 채운다 — 옛 행에서도 묶음 문구가 나온다.
       ...(e.id === ACCOUNT_USER_ALERT_ID ? {dialog:"account-user"} : {}),
       ...(e.dialogRoles ? {dialogRoles:e.dialogRoles} : {}),

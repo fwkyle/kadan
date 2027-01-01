@@ -339,12 +339,18 @@ export function createWatchSenders(readEntries, {selectedFloor=floor, tracker=nu
   };
   const options = {selectedFloor, tracker, readStart, send:sendFresh};
   return {
-    sendAlert: (role, message, extra) => sendWatchMessage(role, message, {...options, home, ...extra}),
+    // lockAlert: 잠금막힘 경보. 받는 창의 입력 보호 횟수·강제 넣기와 섞지 않는다(watch-notify-hold.mjs lockAlertView).
+    sendAlert: (role, message, {lockAlert = false, ...extra} = {}) => {
+      const wait = lockAlert ? tracker?.forcedHold(role) : null;
+      if (wait) throw wait;
+      return sendWatchMessage(role, message, {...options, home, ...(lockAlert ? {tracker: tracker?.lockAlertView()} : {}), ...extra});
+    },
     sendNudge: (role, message) => sendWatchNudge(role, message, options),
     sendMailReminder: (role, message, expectedPid) =>
       sendWatchMailReminder(role, message, expectedPid, options),
     mailHold: role => watchWindowHold(role, {...options, readTrust}),
-    alertHold: role => watchAlertHold(role, {...options, readTrust}),
+    alertHold: (role, {lockAlert = false} = {}) => (lockAlert ? tracker?.forcedHold(role) : null)
+      ?? watchAlertHold(role, {...options, readTrust, ...(lockAlert ? {tracker: tracker?.lockAlertView()} : {})}),
     // solo(자유 세션): 역할 지침이 없으므로 알림과 같은 좁은 읽기로 보낸다. 읽음 확인 안내도 붙이지 않는다 —
     // 미확인 우편이 되면 재알림이 그 창에 또 들어가고, 그 재알림이 '새 입력'으로 읽혀 다음 재개 예약을 취소한다.
     resume429: (role, message, expectedPid, {solo = false} = {}) => {

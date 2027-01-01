@@ -589,6 +589,8 @@ export async function runWatch({
         if (a.kind === '모름' && a.session && a.id === `supervisor-health:${a.session}`) {
           supervisorHealth.seedUnknown(a.session);
         }
+        // 열려 있던 잠금막힘은 횟수를 이어받는다. 비워 두면 같은 잠금이 남아 있어도 첫 순회에 해소로 닫히고 3순회 뒤 다시 울린다.
+        if (a.kind === '잠금막힘') holdTracker?.adoptLockAlert?.(a);
         if (a.id.startsWith('hold-working:')) holdWorkingAlerted.add(a.id.slice('hold-working:'.length));
         // 열려 있던 대기 세션 사라짐도 같은 세대면 이어받는다(이미 읽은 원장만 본다). 세션이 돌아왔거나 세대가 바뀌었으면 첫 순회에 닫힌다.
         if (a.session && a.id === waitingGoneId(a.session)) {
@@ -1674,14 +1676,16 @@ export async function runWatch({
     };
     // 보류된 경보의 재시도 전에 창을 먼저 본다. 아직 막혔으면 true이고 보내지 않는다. 받는 사람·사유가 바뀐 때만 한 줄 남긴다.
     // 보류 경보가 10배여도 창 확인은 주기마다 받는 사람당 한 번이고, 같은 보류가 이어지는 동안 원장은 늘지 않는다.
-    const blockedNow = new Map();
-    const holdNow = recipient => {
+    // 잠금막힘의 확인은 받는 창의 입력 보호 횟수에 세지 않으므로 따로 기억한다: 섞으면 일반 경보의 밀림이 세지지 않는다.
+    const blockedNow = new Map(), lockBlockedNow = new Map();
+    const holdNow = (recipient, lockAlert = false) => {
       if (!alertHold || !recipient || recipient === USER_RECIPIENT) return null;
-      if (!blockedNow.has(recipient)) blockedNow.set(recipient, alertHold(recipient));
-      return blockedNow.get(recipient);
+      const seen = lockAlert ? lockBlockedNow : blockedNow;
+      if (!seen.has(recipient)) seen.set(recipient, alertHold(recipient, {lockAlert}));
+      return seen.get(recipient);
     };
     const stillHeld = (row, recipient) => {
-      const held = holdNow(recipient);
+      const held = holdNow(recipient, row.kind === "잠금막힘");
       if (!held) return false;
       const known = heldReasons.get(row.id);
       if (known?.recipient === recipient && (known.code ?? held.code) === held.code) known.code = held.code;
@@ -1801,8 +1805,10 @@ export async function runWatch({
       const toUserOnFailure = route.basis === WINGMAN_BASIS || route.basis === SUPER_FIRST_BASIS;
       const escalateTo = toUserOnFailure ? USER_RECIPIENT
         : failureEscalation(recipient, routes, routeLive, superRole, parents);
-      // 잠금막힘은 전달에 실패해도 사용자에게 올리지 않는다.
-      const failureRecipient = alert.kind === "잠금막힘" && escalateTo === USER_RECIPIENT ? null : escalateTo;
+      // 잠금막힘은 전달에 실패해도 사용자에게 올리지 않고, 받는 창의 입력 보호 횟수·강제 넣기와도 섞지 않는다.
+      const lockAlert = alert.kind === "잠금막힘";
+      const sendBody = lockAlert ? (role, body) => sendToRole(role, body, {lockAlert}) : sendAlert;
+      const failureRecipient = lockAlert && escalateTo === USER_RECIPIENT ? null : escalateTo;
       let delivered = false, held = null, escalatedToUser = false;
       if (recipient) {
         // 내용이 달라져 다시 알리는 경보(changes.notify)는 새 내용이 원장에 남도록 그대로 보내 본다.
@@ -1820,7 +1826,7 @@ export async function runWatch({
         try {
           // 원장을 못 읽는 주기의 사용자 알림은 실패하면 다시 보내므로 비서 사본은 나갔을 때만 남긴다(끝 인자).
           if (recipient === USER_RECIPIENT) sendAlert(recipient, ...userArgs, undefined, Boolean(ledgerError));
-          else sendAlert(recipient, itemizedAlert(alert, clockTime(cycleAt), { now: cycleAt }));
+          else sendBody(recipient, itemizedAlert(alert, clockTime(cycleAt), { now: cycleAt }));
           delivered = true;
           target = recipient;
           userRetries.delete(alert.id);
@@ -1866,7 +1872,7 @@ export async function runWatch({
               // 상신이 사용자에게 가면 원 경보의 대상 역할을 넘긴다(비서 대상 경보의 상신이 사본을 만들지 않게).
               // 중복 막기 키는 바로 보내는 경보와 같다: 등급이 짧게 오가도 등급마다 10분에 한 통이다.
               // 원 경보 id와 글 장부 id도 넘겨, 풀리면 이 글도 '✅ 해결됨'으로 고친다.
-              sendAlert(failureRecipient, `${escalationMessage} → ${failureRecipient}`, alertSendKey(alert), undefined, undefined,
+              sendBody(failureRecipient, `${escalationMessage} → ${failureRecipient}`, alertSendKey(alert), undefined, undefined,
                 undefined, alert.id, undefined, undefined, targetRoles, `alert:${alert.id}:${cycleAt}`, retriesUser);
               escalationDelivered = true;
               alertRecipients.set(alert.id, failureRecipient);
