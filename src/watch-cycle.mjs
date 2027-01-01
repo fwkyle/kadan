@@ -114,7 +114,7 @@ export function advancePruneFacts(facts, entry) {
  const t = ms(entry.t);
  if (t == null) return {firstFailure: null, lastFailure: null, ...facts, last: entry};
  const same = entry.sameStreak || samePruneStreak(ms(facts?.lastFailure?.t), t);
- return {last: entry, firstFailure: same ? facts.firstFailure : entry, lastFailure: entry};
+ return {last: entry, firstFailure: (same && facts?.firstFailure) || entry, lastFailure: entry};
 }
 // 설정을 읽을 마지막 순회. 시각이 깨진 순회는 근거로 쓰지 않는다. 상태표가 원문을 들고 있는 순회(w:cycle:<pid>)와 같은 조건이다.
 export const lastPruneCycle = entries => entries.findLast(e => e.kind === 'watch-cycle' && ms(e.t) != null

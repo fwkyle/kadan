@@ -9,7 +9,7 @@ import {renderWatchVerdict} from '../src/watch-overview-wall.mjs';
 import {runDoctor} from '../src/doctor.mjs';
 import {appendLedger, readLedger} from '../src/ledger.mjs';
 import {createWallLedger} from '../src/dashboard-wall-ledger.mjs';
-import {pruneStatus} from '../src/watch-cycle.mjs';
+import {advancePruneFacts, pruneStatus} from '../src/watch-cycle.mjs';
 
 // Why: 관계표 자동 정리가 며칠째 거절돼도 원장 한 줄뿐이라 아무도 몰랐다(KDN-TODO-028).
 // doctor와 감시 판정이 같은 기록에서 같은 글을 보이는지, 이틀 넘게 이어진 실패만 주의가 되는지 본다.
@@ -111,4 +111,6 @@ test('첫 실패를 모르는 사실을 넘겨도 예외 없이 답한다', () =
   for (const facts of [{last: bad(1), firstFailure: null}, {last: bad(1)}]) {
     assert.equal(pruneStatus({facts, cycle: cycle()}, NOW).level, 'ok');
   }
+  const end = {...bad(1), sameStreak: true};
+  assert.equal(advancePruneFacts(null, end).firstFailure, end, '처음이 없는 끝 기록은 스스로 처음이 된다');
 });
