@@ -268,7 +268,7 @@ export async function runWatch({
   // 관계표 파일 바뀜 신호를 만드는 함수(watch-hierarchy-changes.mjs). (file) => 신호 또는 null. 주기 사이 쉬는 동안
   // 바뀌면 다음 주기를 기다리지 않고 관계표만 다시 읽는다. 없으면(시험·--hierarchy 없음) 지금처럼 주기마다만 읽는다.
   watchHierarchy = null,
-  // 하루 한 번 관계표 정리. ({file, now}) => 정리 결과. 없으면(--hierarchy 없음·끔) 정리도 기록도 하지 않는다.
+  // 하루 한 번(원장·카드 변경으로 거절된 날만 3번까지) 관계표 정리. ({file, now}) => 정리 결과. 없으면(--hierarchy 없음·끔) 정리도 기록도 하지 않는다.
   pruneHierarchy = null,
   // Autopilot 끝 시각 확인. ({entries, now}) => 끝 사건 또는 null. 켠 적이 없으면 아무것도 읽지 않는다. 없으면 하지 않는다.
   checkAutopilotExpiry = null,
@@ -2085,7 +2085,8 @@ export async function runWatch({
           memoryMb:roundAll(memoryMegabytes(memory)),window:timingWindow,
           ...watchMetric(metrics, 'snapshot')};
         record(buildCycleEntry({runtime,timing,pid: process.pid, hierarchyPath, hierarchyHash: cycleHierarchyHash, judge: Boolean(judgeCmd), profile: profilePath, intervalMs, routes, superRole,
-          sessions: scope ? [...scope.sessions] : null, supervisorSessions: supervisorScope ? [...supervisorScope.sessions] : null, ok: !observationError && !mailError, userTurnWaits}));
+          sessions: scope ? [...scope.sessions] : null, supervisorSessions: supervisorScope ? [...supervisorScope.sessions] : null, ok: !observationError && !mailError, userTurnWaits,
+          pruneOff: Boolean(hierarchyPath) && !pruneHierarchy}));
         // 기록에 성공한 뒤에만 비운다. 잠금으로 실패하면 모은 주기를 다음 기록에 이어 싣는다.
         timingWindow=null;
         machineWindow=null;

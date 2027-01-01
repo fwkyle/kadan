@@ -59,7 +59,10 @@
 | 놀고 있음 | 15분 | `commands/watch.mjs:152` | 감독이 할 일이 있는데 멈춤 |
 | 우편 상위 알림 | 15분 | `watch-mail.mjs:15` | 수신자에게 두 번째 알림(followup)을 보낸 뒤 15분 동안 `ack`가 없으면 직속 상위에게 올림(`watch-mail.mjs:23-27`) |
 | 오래된 미확정·최근 | 24시간 | `dashboard-execution.mjs:6-7` | 대시보드 분류 |
-| 계층 정리 유예·주기 | 24시간 | `hierarchy-prune.mjs:19`, `watch-prune.mjs:2` | 관계표 정리 |
+| 계층 정리 유예·주기 | 24시간 | `PRUNE_GRACE_MS` (`hierarchy-prune.mjs`), `HIERARCHY_PRUNE_EVERY_MS` (`watch-prune.mjs`) | 관계표 정리 |
+| 계층 정리 재시도 | 1시간, 하루 3번 | `HIERARCHY_PRUNE_RETRY_MS`·`HIERARCHY_PRUNE_DAILY_MAX` (`watch-prune.mjs`) | 판정하는 사이 원장·카드가 바뀌어 거절된 때만 |
+| 계층 정리 연속 실패 주의 | 48시간 초과 | `PRUNE_WARN_MS` (`watch-cycle.mjs`) | `kadan doctor`·감시 판정 표시. 알림은 없음 |
+| 계층 정리 실패 끊김 | 36시간 초과 | `PRUNE_STREAK_GAP_MS` (`watch-cycle.mjs`) | 두 실패 사이가 이보다 길면 이어진 실패로 세지 않음 |
 | 작업자 재확인 | 30분 | `watch-progress.mjs:4` | 같은 실행 근거 재확인 |
 | 사용량 새로 받기 | 30분 | `ocx-refresh.mjs:7` | ocx 새로고침 간격 |
 | 경보 행이 늦게 찍히는 몫 | 3분 | `watch-runner.mjs` `ALERT_ROW_DELAY_MS` | 재시작 뒤 보류된 한도 경보의 사용량을 되살릴 때 위 30분에 더한다. 기록된 가장 긴 순회 130초를 덮는다 |

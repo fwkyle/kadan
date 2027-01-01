@@ -20,6 +20,7 @@ import {relaunchPreview,relaunchLines} from './relaunch-preview.mjs';
 import {shellQuote} from './mail-instructions.mjs';
 import {assertNotSoloAssignee} from './solo-guard.mjs';
 import {isRoleName} from './role-name.mjs';
+import {staleOpenWorks,staleOpenLine} from './stale-open-works.mjs';
 
 const RALLY_STEPS=new Set(['implementation','fix','review','research']);
 
@@ -293,7 +294,14 @@ function workCommandInner(args,flags,context){
  if(action.startsWith('auto-'))return automaticReviewCommand(args,flags,context);
  if(flags.help)return 'kadan work create <저장소/업무ID> --title 제목 --goal 결과 --scope 전체범위 --acceptance 완료조건 --owner 책임감독 --repo-path 절대경로 [--board 판] [--preset 프리셋 (안 적으면 그때의 기본 프리셋에 고정. 비교 모드가 꺼져 있고 기본 프리셋에 작업자·검수자가 다 정해졌을 때만)] | list [--repo 저장소] [--status open|hold|done|cancelled | --open (끝나지 않은 업무 = open·hold, --status와 함께 쓰지 않음)] | show <키> | update <키> --revision N --note 이유 [--preset 프리셋|""] [--progress 처리수·남은항목·재개위치] [--next-action 다음행동] [--turn-owner 현재차례] [--status open|hold (hold=보류, open=다시 진행. 24시간 안의 시각까지만 기다리면 --wait-until)] [--wait-until 24시간 안의 ISO 시각|none (그 시각까지 이 업무를 감독의 할 일로 세지 않음)] [--waiting merge|deploy|verify|external:한 줄 120자까지|none (오늘 패널에 보이는 기다리는 것 한 칸)] | execute <키> --revision N --phase implementation|review|fix|release|research|other --round N --title 실행제목 --body-file 지시문 --note 이유 [--difficulty hard (작업자 단계 실행만)] [--assign <역할> [--dispatch "<지시>" [--allow-old-runner "<이유>"]]] | link/unlink <키> --execution 저장소/실행ID --revision N --note 이유 [--phase 단계 --round N] | mail <키> --mail 우편ID --revision N --note 이유 | complete <키> --revision N --result 결과와근거 --note 이유 [--keep-roles] | cancel <키> --revision N --result 결과와근거 --note 이유 | reopen <키> --revision N --note 이유 | backfill-close [--apply] (끝난 업무에 남은 실행 카드 소급 닫기. 업무 키를 받지 않고, --apply가 없으면 미리보기만). 실행은 별도 ID로 발령하며 업무 완료로 세지 않습니다.';
  if(action==='list'){
-  const works=listWorks(store,flags),summaries=operationsFlowSummaries(home,works,{narrowLedger:true});
+  const works=listWorks(store,flags);
+  // 후속 상태와 오래 열린 업무 안내가 같은 자료를 쓴다(원장은 한 번만 훑는다). 안내는 표준 오류로만 낸다.
+  const inputs=works.length?storageSnapshot(home,()=>readOperationsFlowInputs(home,works,{narrowLedger:true})):null;
+  const summaries=operationsFlowSummaries(home,works,{inputs});
+  // 안내를 계산하지 못해도 목록은 그대로 낸다. 같은 판정을 쓰는 kadan doctor가 그때 '확인 불가'로 알린다.
+  let stale=null;
+  try{stale=inputs&&staleOpenWorks(inputs,context.now??Date.now());}catch{}
+  if(stale?.length)process.stderr.write(`주의: ${staleOpenLine(stale)}\n`);
   return works.map(({key,title,owner,status,revision,executions,preset,presetAuto})=>({key,title,owner,status,revision,
    // 확정된 인계를 따라간 지금 책임 감독. 위 요약이 이미 계산한 값이라 업무마다 원장을 다시 읽지 않는다.
    effectiveOwner:summaries.get(key).effectiveOwner,

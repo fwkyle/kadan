@@ -140,7 +140,7 @@ export function createWallLedger(home, {now = () => Date.now(), log = console.er
   function watchStep(view, at) {
     const dates = [-2, -1, 0, 1].map(day => kstDate(at + day * DAY_MS));
     if (watchMemo?.build !== view.build) watchMemo = {build: view.build, rows: new Map(), key: null, entries: null};
-    const {pinned, window, firstCycle, pidCyclePins} = view.watchPositions(view.firstPositionOf(dates));
+    const {pinned, window, firstCycle, pidCyclePins, pruneStreakEnd} = view.watchPositions(view.firstPositionOf(dates));
     const rows = watchMemo.rows, pins = new Set(pinned);
     // 고정 위치는 원문 전체, 창 위치는 작은 칸만 든다. 창에 있다가 고정이 된 위치(작은 칸)는 다시 읽는다.
     const missing = [...pinned.filter(p => !rows.has(p) || !rows.get(p).full), ...window.filter(p => !rows.has(p))];
@@ -179,7 +179,9 @@ export function createWallLedger(home, {now = () => Date.now(), log = console.er
       if (t > at) return {reason: '미래 시각의 감시 주기'};
       if (t < (latest.get(Number(entry.pid)) ?? -Infinity)) return {reason: '시각이 거꾸로 간 감시 주기'};
     }
-    return {positions, entries: positions.map(position => rows.get(position).entry)};
+    // 상태표가 이어진 실패로 정한 구간의 끝에 표시를 붙인다(watch-cycle.mjs advancePruneFacts).
+    return {positions, entries: positions.map(position => (position === pruneStreakEnd
+      ? {...rows.get(position).entry, sameStreak: true} : rows.get(position).entry))};
   }
 
   // 답 대기 우편: 우편함 영역 표식이 그대로면 다시 읽지 않는다. 우편 상태를 만들다 던지면 SAVEPOINT로 되돌린다.
