@@ -155,6 +155,9 @@ test('복원 잠금: 산 주인의 잠금에는 옮기라고 하지 않고, 주�
   assert.match(row().fix, new RegExp(`PID ${process.pid}`));
   assert.doesNotMatch(row().fix, /\b(mv|mkdir|rmdir|rm)\b/);
   release();
+  // 푸는 도중 끊겨 남은 폴더는 이미 풀린 것이다.
+  fs.mkdirSync(`${lock}.released-00000000-0000-4000-8000-000000000001`);
+  assert.equal(row().state, 'ok');
   // 잠금을 쥔 채 끝난 프로세스(같은 부팅).
   leaveEndedLock(w.home, session);
   const before = fs.readdirSync(lock);

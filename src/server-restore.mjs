@@ -5,6 +5,7 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {readReviveState} from './revive.mjs';
 import {launchStart} from './role-conversation.mjs';
+import {withoutLateStops} from './lifecycle-tail.mjs';
 import {restoreCommand} from './server-restore-command.mjs';
 import {readServerSessions, describeLostSessions} from './server-sessions.mjs';
 import {readSettings as readRunnerSettings} from './runner-settings.mjs';
@@ -28,6 +29,7 @@ export function serverState(result) {
 // 살아 있는 감독에 kadan start를 다시 치면 명령이 없고 작업 폴더가 다른 기록이 마지막에 붙는다. 띄운 기록이 없으면 둘이 같다.
 // ignoreStops: 끈 기록이 있어도 후보에서 빼지 않는다(직전 생존 목록용). stop은 세대 경계라 entries에서 빼고 넘기지 않는다.
 export function restoreCandidates(entries, parents, snapshot, {ignoreStops = false} = {}) {
+  entries = withoutLateStops(entries);
   const events = new Map();
   for (const entry of entries) {
     if (!entry.session || !(entry.kind === 'stop' || (entry.kind === 'start' && entry.role))) continue;

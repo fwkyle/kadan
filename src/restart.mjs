@@ -7,7 +7,7 @@
 //
 // 순서가 안전의 전부다: 거절할 수 있는 모든 확인(대화 ID·저장 여부·명령 재조립·실행 중 보호)을 기존 세션을 끄기 *전에* 끝낸다.
 import fs from 'node:fs';
-import {startDigest} from './lifecycle-tail.mjs';
+import {startDigest, stopOfFor, withoutLateStops} from './lifecycle-tail.mjs';
 import {withRecoveryLock, checkpointSecretary, resumeSecretary} from './secretary-resume.mjs';
 import {launchIdentityOf, splitEnvPrefix} from './ai-identity.mjs';
 import {conversationOf} from './conversation-ref.mjs';
@@ -50,7 +50,7 @@ export function assertNoEqualsExpansion(command) {
 
 // 이 세션의 현재 세대 시작 기록. 마지막 start 뒤에 stop이 있으면(restart가 남긴 stop 제외) 이미 끝난 역할이다.
 function currentStart(entries, session) {
-  const events = entries.filter(e => e.session === session);
+  const events = withoutLateStops(entries.filter(e => e.session === session));
   const index = events.findLastIndex(e => e.kind === 'start');
   if (index < 0) fail(`${session}의 시작 기록이 없다`);
   if (events.slice(index + 1).some(e => e.kind === 'stop')) fail(`${session}은 이미 종료된 역할이다 — restart는 살아 있는 역할만 다시 띄운다`);
@@ -85,7 +85,7 @@ function guardRunning({role, entries, deps}) {
 // append-only 원장에서는 같은 PID·내용의 새 start도 역할 내 순번으로 구별한다.
 function restartGeneration(entries, role) {
   let count = 0, start = null;
-  for (const entry of entries) {
+  for (const entry of withoutLateStops(entries)) {
     if (entry.role !== role) continue;
     if (entry.kind === 'start') { count++; start = entry; }
     if (entry.kind === 'stop') start = null;
@@ -108,7 +108,7 @@ function stopForRestart({role, session, floor, entries, deps, generation, forced
   const warning = confirm ? confirm() : null;
   floor.stop(session);
   const windowFields = deps.closeWindow(entries, session) ?? {};
-  deps.record({...buildStopLedgerEntry({role, session}), restart: true, ...conversation, ...(reason ? {reason} : {}), ...(forced ? {forced: true, forcedTasks: forced} : {}),
+  deps.record({...buildStopLedgerEntry({role, session}), ...stopOfFor(latest, session), restart: true, ...conversation, ...(reason ? {reason} : {}), ...(forced ? {forced: true, forcedTasks: forced} : {}),
     ...(!refresh && pending.length ? {pendingTasks: pending} : {}),
     ...(refresh ? {accountRefresh: true, pendingTasks: refresh.pending, ...(refresh.reasonNote ? {reasonNote: refresh.reasonNote} : {}), ...(refresh.accountSlot != null ? {accountSlot: refresh.accountSlot} : {})} : {}), ...windowFields});
   if (warning) deps.tell?.(warning);

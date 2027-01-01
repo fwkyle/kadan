@@ -12,6 +12,7 @@
 // 둘 다 실패하면 닫힌다 — 붙여넣기·Enter·send 원장 기록 모두 없다.
 
 import { describeCommand } from "./command-summary.mjs";
+import { lateStopAt } from "./lifecycle-tail.mjs";
 
 // 카드 발령을 받을 수 있는 실행기 — agent-runners.json의 등록 실행기와 같다. agy는 2026-10-14 [kyle]이 정식 등록했다.
 export const AI_HARNESS_NAMES = new Set(["codex", "omo", "claude", "devin", "agy"]);
@@ -146,8 +147,10 @@ export function inspectStartCmdPolicy({ roleProfile, cmd, reusing = false } = {}
 // no-model(실행기지만 모델 미지정).
 export function inspectCardSendIdentity({ entries, session, currentPid } = {}) {
   const generation = [];
-  for (const entry of entries ?? []) {
-    if (entry?.kind === "stop" && entry.session === session) generation.length = 0;
+  for (const [index, entry] of (entries ?? []).entries()) {
+    if (entry?.kind === "stop" && entry.session === session) {
+      if (!lateStopAt(entries, index)) generation.length = 0;
+    }
     else if (entry?.kind === "start" && entry.session === session) generation.push(entry);
   }
   const panePid = String(currentPid ?? "");
@@ -156,7 +159,8 @@ export function inspectCardSendIdentity({ entries, session, currentPid } = {}) {
         (e) => String(e.panePid ?? e.rottiePid ?? "") === panePid
       )
     : [];
-  const launch = live.find((e) => typeof e.cmd === "string" && e.cmd.trim());
+  // 끄기 기록 없이(또는 늦게 적힌 채) 같은 PID로 새 명령을 띄웠으면 나중 것이 지금 세대다(lifecycle-tail.mjs의 세대 규칙과 같다).
+  const launch = live.findLast((e) => typeof e.cmd === "string" && e.cmd.trim());
   if (!launch) {
     return {
       ok: false,

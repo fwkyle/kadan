@@ -10,6 +10,7 @@ import { canonicalRoleName, die, sessionName } from "../cli-basics.mjs";
 import { legacySuperName } from "../session-ownership.mjs";
 import { workdirInsideHome, workdirInsideHomeMessage } from "../cli-start-support.mjs";
 import { launchStart } from "../role-conversation.mjs";
+import { withoutLateStops } from "../lifecycle-tail.mjs";
 import { cmdStart } from "./start.mjs";
 import { cmdAttach } from "./inspect.mjs";
 
@@ -55,7 +56,7 @@ export function planSuper({ cwd, home, entries, alive, livePid = () => null, roo
   const role = legacySuperName(entries, folderName) === folderName ? folderName : canonicalRoleName(folderName);
   const session = sessionName(role);
   const eventsBy = new Map();
-  for (const entry of entries) {
+  for (const entry of withoutLateStops(entries)) {
     if ((entry?.kind !== "start" && entry?.kind !== "stop") || !entry.session) continue;
     if (!eventsBy.has(entry.session)) eventsBy.set(entry.session, []);
     eventsBy.get(entry.session).push(entry);

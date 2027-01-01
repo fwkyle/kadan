@@ -5,6 +5,7 @@
 // 같은 실행기의 solo만 조회한다. solo가 없으면 조회 0번이다.
 import {launchIdentityOf, normalizeAiCommand} from './ai-identity.mjs';
 import {launchStart, paneConversationTrace} from './role-conversation.mjs';
+import {withoutLateStops} from './lifecycle-tail.mjs';
 import {SOLO_PROFILE, soloTakeConflict} from './solo-guard.mjs';
 
 // 살아 있는 solo 가운데 요청한 대화와 겹치는 것이 있으면 거절 문장, 없으면 null.
@@ -13,7 +14,7 @@ import {SOLO_PROFILE, soloTakeConflict} from './solo-guard.mjs';
 export function soloTakeOutsideRefusal({entries, conversation, alive, sessionName, floorName, readSettings, lookup}) {
   if (!conversation?.id || floorName !== 'tmux') return null;
   const latest = new Map();
-  for (const entry of entries) {
+  for (const entry of withoutLateStops(entries)) {
     if ((entry.kind === 'start' || entry.kind === 'stop') && typeof entry.role === 'string') latest.set(entry.role, entry);
   }
   let runners;

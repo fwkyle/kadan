@@ -30,7 +30,7 @@ import { pendingCardsFor } from "../cli-start-support.mjs";
 import { sleepStop } from "../lifecycle-tail.mjs";
 import { readActiveHierarchy } from "../hierarchy-register.mjs";
 import { isPeerSuperMail } from "../peer-mail.mjs";
-import { humanIdleMsFor, isStorableMailHold } from "../notification-guard.mjs";
+import { humanIdleMsFor, isStorableMailHold, ROLE_LOCK_BUSY } from "../notification-guard.mjs";
 import {sessionOwner} from '../session-ownership.mjs';
 import {mailFailureExitCode} from '../mail-delivery-exit.mjs';
 import {printConductorLoadHint} from '../conductor-load-hint.mjs';
@@ -186,14 +186,17 @@ function deliverMessage(argv, flags, command) {
     // 카드 발령(taskId)은 전송 직전 문(cli-guarded-send.mjs)이 발령 문구로 거절한다.
     if (taskId == null) assertNotSoloLinkedMail(entries, recipient, {work: mailContext.workKey, execution: mailContext.executionKey, by});
     const owner = sessionOwner(entries, session, recipient);
+    // 전송이 역할 잠금을 기다리는 사이 받는 역할이 잠들었을 수 있다: 전송이 멈추면 그때 확인한 원장으로 바꿔 안내한다.
+    let hintEntries = entries;
     // 받는 역할이 꺼져 있고(현재 세대 시작 기록 없음) stop 기록에 다시 열 대화 번호가 있으면, 보관·실패 결과는 그대로 두고
     // 다시 여는 명령 한 줄만 stderr에 더한다. 이미 읽은 원장 배열만 보고, 살아 있는 수신자에게는 아무 계산도 하지 않는다.
     reopenHint = ({stored = false} = {}) => {
       try {
-        if (!owner.start && canReopen(entries, session, recipient)) {
+        const stopped = hintEntries === entries ? !owner.start : !sessionOwner(hintEntries, session, recipient).start;
+        if (stopped && canReopen(hintEntries, session, recipient)) {
           // 잠든 역할(kadan sleep)은 깨우는 말로 알린다. 답을 기다리는 질문이 실제로 보관됐을 때만(stored) 감시기가
           // 사용자에게 한 번 알린다는 것도 붙인다. 전송이 실패해 질문이 남지 않았으면(발령·--raw) 붙이지 않는다.
-          const asleep = sleepStop(entries, session) !== null;
+          const asleep = sleepStop(hintEntries, session) !== null;
           const noticed = stored && flags['expect-reply'] === true ? ' · 답을 기다리는 질문은 kyle에게 한 번 알립니다' : '';
           console.error(asleep
             ? `받는 역할 ${recipient}은(는) 잠들어 있습니다 — 깨우기: kadan wake ${recipient}${noticed}`
@@ -272,6 +275,11 @@ function deliverMessage(argv, flags, command) {
         ...(peer ? {notificationGuard:{humanIdleMs:humanIdleMsFor(lastStartFor(session,entries))}} : {}),
       });
     } catch (error) {
+      try {
+        // 잠금을 못 얻은 전송은 원장을 다시 보기 전에 멈췄다. 기다리는 동안 잠든 기록을 여기서 본다(다른 실패는 전송이 이미 다시 봤다).
+        if (error.code === ROLE_LOCK_BUSY) snapshot.refresh();
+        hintEntries = snapshot.entries;
+      } catch { /* 안내는 선택이다 */ }
       // 전달이 확인된 실패('sent': 기록만 실패)가 아니면 방금 쓴 차례를 되돌린다(best-effort).
       if (turnClaim && error.delivery !== 'sent') { revertTurnReturn(ledgerHome(), turnClaim); turnClaim = null; }
       // 붙여넣기 전에 멈춘 실패(입력 보호 보류·세션 없음·PID 변경)는 보관으로 돌린다(종료 0).

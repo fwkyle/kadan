@@ -19,7 +19,7 @@
 import fs from 'node:fs';
 import {TARGETS} from './revive.mjs';
 import {sessionOwner, assertSessionOwner} from './session-ownership.mjs';
-import {isLifecycle, isSleepStop} from './lifecycle-tail.mjs';
+import {isSleepStop, lastLifecycle} from './lifecycle-tail.mjs';
 import {launchStart} from './role-conversation.mjs';
 import {launchIdentityOf} from './ai-identity.mjs';
 import {runnerTemplate, rebuildResumeCommand, conversationStored} from './runner-table.mjs';
@@ -60,7 +60,7 @@ export function classifySleepTarget({role, session, floor, entries}) {
     return {kind: 'refused',
       refusal: refusal('non-tmux', '잠재우기는 tmux 바닥에서만 쓴다(다시 열기가 tmux만 지원한다)', false)};
   }
-  const last = entries.findLast(entry => isLifecycle(entry) && entry.session === session);
+  const last = lastLifecycle(entries, session);
   if (floor.alive(session)) return {kind: 'alive', owner};
   if (isSleepStop(last)) return {kind: 'asleep', stop: last};
   return {kind: 'gone', last};

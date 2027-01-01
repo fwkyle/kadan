@@ -1,6 +1,6 @@
 import {watchLedgerHandle, watchEntries} from './watch-ledger-handle.mjs';
 import {createHash} from 'node:crypto';
-import {isNotificationHold} from './notification-guard.mjs';
+import {isNotificationHold, ROLE_LOCK_BUSY} from './notification-guard.mjs';
 import {checkFailures} from './watch-cycle-folds.mjs';
 import {agyInputBelow, APOSTROPHE, LIMIT_FOOTER_ROW, NOTICE_HEAD} from './claude-limit-line.mjs';
 
@@ -210,7 +210,8 @@ export class RateLimitRetry {
         } catch (error) {
           // solo: 확인과 전송 사이에 사람이 치기 시작한 보류는 본문을 넣기 전이라(not-sent) 다시 예약할 수 있게 지문 없는 취소로 남긴다.
           // 이미 붙었을 수 있는 실패(unknown)는 작업자와 같이 다시 보내지 않는다. 어느 쪽도 이번 주기의 다른 재개 신호는 막는다.
-          if (solo && isNotificationHold(error)) emit('cancelled', {reason:'send-held', code:error.code, ...prior()});
+          // 역할 잠금을 못 얻은 것(다른 전송·재우기가 잠깐 쥠)은 작업자도 다시 예약한다: 확실히 안 갔고 금방 풀린다(KDN-TODO-015).
+          if (error?.code === ROLE_LOCK_BUSY || (solo && isNotificationHold(error))) emit('cancelled', {reason:'send-held', code:error.code, ...prior()});
           else emit('delivery-failed', {...owner, reason:'not-retried'});
           if (!solo) suppressed.delete(session);
         }

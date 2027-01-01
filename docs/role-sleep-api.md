@@ -453,7 +453,7 @@ U+FFFF를 넘는 글자(이모지 등)가 전각 글자(`Ａ` U+FF21)보다 앞�
 | `holdSkipped[].reason` | `user-turn` · `changed` · `error`(이때 종료 코드 1) | 재 |
 | `unheldSkipped[].reason` | `not-held` · `changed`(+ 지금 `revision`) · `owner-changed` · `missing` · `error`(이때 종료 코드 1) | 깨 |
 | `rottieTerminalIdReason` | `hidden` · `window-none` · `not-rottie` · `rottie-unreachable` · `open-failed`(번호가 있으면 `null`) | 깨 |
-| 원장 잠재움 기록의 칸 | `sleep`·`conversation`·`conversationStart`·`repoRoot`·`sleepForced`·`sleepHeldWorks`·`sleepHoldSkipped`·`sessionGone`·`sleepEnded` | (바깥 화면이 읽을 일 없음 — 참고) |
+| 원장 잠재움 기록의 칸 | `sleep`·`conversation`·`conversationStart`·`stopOf`·`repoRoot`·`sleepForced`·`sleepHeldWorks`·`sleepHoldSkipped`·`sessionGone`·`sleepEnded` | (바깥 화면이 읽을 일 없음 — 참고) |
 
 ## 8. 진행 중 상태
 

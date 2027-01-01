@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {spawn, spawnSync} from 'node:child_process';
-import {acquireRecoveryLock, recoveryLockPath, resumeSecretary, withRecoveryLock} from '../src/secretary-resume.mjs';
+import {acquireRecoveryLock, acquireSendLock, recoveryLockPath, resumeSecretary, withRecoveryLock} from '../src/secretary-resume.mjs';
 import {sleepDeps} from '../src/commands/sleep.mjs';
 import {processStartToken} from '../src/heavy-limit.mjs';
 
@@ -263,4 +263,106 @@ test('기다리는 시간을 넘길 수 있다: withRecoveryLock·resumeSecretar
   assert.throws(() => withRecoveryLock(home, SESSION, () => {}, {waitMs: 20}), /복원이 진행 중/);
   assert.throws(() => resumeSecretary({home, floor: {}, startNew: () => assert.fail('새 비서'), waitMs: 20}), /복원이 진행 중/);
   assert.ok(Date.now() - began < 3000, `${Date.now() - began}ms`);
+});
+
+// 검수 4d6e9549-3
+test('잠금 폴더 자체가 링크면 가리킨 폴더의 주인 기록을 옮기지 않고 거절한다', () => {
+  const home = newHome(), lock = recoveryLockPath(home, SESSION), outside = path.join(home, 'outside');
+  const owner = {pid: deadPid(), bootTimeMs: BOOT, startedAt: BOOT + 1000, purpose: 'send'};
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, OWNER), JSON.stringify(owner));
+  fs.symlinkSync(outside, lock);
+  const before = snapshot(outside);
+  assert.equal(acquireSendLock(home, SESSION, quiet), null);
+  assert.equal(acquireRecoveryLock(home, SESSION, quiet), null);
+  assert.deepEqual(snapshot(outside), before);
+  // 같은 기록이 실제 폴더에 있으면 되찾는다.
+  fs.unlinkSync(lock); fs.renameSync(outside, lock);
+  acquireSendLock(home, SESSION, quiet)();
+  assert.equal(fs.existsSync(lock), false);
+});
+
+// 검수 da242b52-3
+test('끊긴 전송의 잠금을 휴지통으로 못 옮기면 기다리지 않고 그 이유를 알린다. 산 전송이면 보내는 중이라고 알린다', () => {
+  const home = newHome(), sent = {bootTimeMs: BOOT, startedAt: BOOT + 1000, purpose: 'send'};
+  const lock = leave(home, {...sent, pid: deadPid()});
+  fs.writeFileSync(path.join(home, 'trash-setting.json'), '{깨짐');
+  const refused = options => {
+    try { withRecoveryLock(home, SESSION, () => assert.fail('되찾음'), {...quiet, ...options}); } catch (error) { return error; }
+  };
+  const mkdir = fs.mkdirSync;
+  let tries = 0, error;
+  // 기다리면 잠금 자리를 거듭 만들어 본다. 두 번째에서 바로 실패시켜 실제로 기다리지 않고 가른다.
+  fs.mkdirSync = (...args) => {
+    if (args[0] === lock && ++tries > 1) throw new Error('다시 해도 같은데 기다렸다');
+    return mkdir(...args);
+  };
+  try { error = refused({waitMs: 60_000}); } finally { fs.mkdirSync = mkdir; }
+  assert.equal(tries, 1);
+  assert.equal(error.lockBusy, true);
+  assert.match(error.message, /TRASH_SETTING_CORRUPT/);
+  assert.match(error.message, /도중에 끊긴 전송/);
+  assert.doesNotMatch(error.message, /글을 보내는 중|지난 부팅/);
+  fs.writeFileSync(path.join(lock, OWNER), JSON.stringify({...sent, pid: process.pid, startToken: processStartToken(process.pid)}));
+  assert.match(refused().message, /이 역할에 글을 보내는 중입니다/);
+});
+
+// 슈퍼감독 머지 보류(exec-3f56c5b3): 폴더를 만든 뒤 ps·sysctl을 부르는 몇 ms 사이에 끊기면 주인 없는 잠금이 남아 그 역할의 전송이 계속 막혔다.
+// 파일 함수를 끼워 순서만 본다(시간을 재지 않는다).
+function hooked(t, overrides) {
+  for (const [name, make] of Object.entries(overrides)) t.mock.method(fs, name, make(fs[name]));
+}
+test('주인 정보는 잠금 폴더를 만들기 전에 모두 읽고, 만든 뒤에는 주인 기록 쓰기만 남는다', t => {
+  for (const acquire of [acquireSendLock, acquireRecoveryLock]) for (const platform of ['darwin', 'linux']) {
+    const home = newHome(), lock = recoveryLockPath(home, SESSION), steps = [];
+    let clock = BOOT, body;
+    t.mock.method(Date, 'now', () => ++clock);
+    hooked(t, {
+      mkdirSync: real => (target, ...rest) => { const made = real(target, ...rest); if (target === lock) steps.push('폴더'); return made; },
+      writeFileSync: real => (target, text, ...rest) => {
+        if (path.dirname(String(target)) === lock) { steps.push('쓰기'); body = JSON.parse(text); }
+        return real(target, text, ...rest);
+      },
+    });
+    const release = acquire(home, SESSION, {waitMs: 0, platform, bootTime: () => { steps.push('부팅'); return ++clock; },
+      bootId: () => { steps.push('부팅 식별값'); return NOW_BOOT_ID; }, startToken: () => { steps.push('표지'); return 'ps:x'; }});
+    t.mock.restoreAll();
+    assert.deepEqual(steps.slice(steps.indexOf('폴더')), ['폴더', '쓰기'], platform);
+    assert.deepEqual(steps.slice(0, steps.indexOf('폴더')).sort(),
+      ['부팅', '표지', ...(platform === 'linux' ? ['부팅 식별값'] : [])].sort(), platform);
+    assert.ok(body.startedAt > body.bootTimeMs, '부팅 시각을 먼저 읽고 잡은 시각을 나중에 적는다');
+    release();
+    assert.equal(fs.existsSync(lock), false);
+  }
+});
+
+test('폴더를 만든 직후 쓰기에 실패하면 빈 폴더를 치우고, 그 순간 끊겨 남은 빈 폴더는 시간이 지나도 저절로 치우지 않는다', t => {
+  const home = newHome(), lock = recoveryLockPath(home, SESSION);
+  hooked(t, {writeFileSync: real => (target, ...rest) => {
+    if (path.dirname(String(target)) === lock) throw new Error('디스크 가득');
+    return real(target, ...rest);
+  }});
+  assert.throws(() => acquireSendLock(home, SESSION, quiet), /디스크 가득/);
+  t.mock.restoreAll();
+  assert.equal(fs.existsSync(lock), false);
+  fs.mkdirSync(lock);
+  fs.utimesSync(lock, new Date(EARLIER), new Date(EARLIER));
+  for (const acquire of [acquireSendLock, acquireRecoveryLock]) assert.equal(acquire(home, SESSION, quiet), null);
+  assert.deepEqual(fs.readdirSync(lock), []);
+});
+
+test('푸는 도중 어디서 끊겨도 잠금 자리는 이미 비어 있어 다음 작업이 바로 얻는다', t => {
+  for (const acquire of [acquireSendLock, acquireRecoveryLock]) for (const broken of ['unlinkSync', 'rmdirSync']) {
+    const home = newHome(), lock = recoveryLockPath(home, SESSION), release = acquire(home, SESSION, quiet);
+    hooked(t, {[broken]: () => () => { throw new Error('여기서 끊김'); }});
+    release();
+    t.mock.restoreAll();
+    assert.equal(fs.existsSync(lock), false, broken);
+    const [left, ...rest] = fs.readdirSync(path.dirname(lock));
+    assert.match(left, /\.lock\.released-[0-9a-f-]{36}$/);
+    assert.deepEqual(rest, []);
+    const again = acquire(home, SESSION, {...quiet, waitMs: 0});
+    assert.equal(typeof again, 'function', broken);
+    again();
+  }
 });

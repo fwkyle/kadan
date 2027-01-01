@@ -23,6 +23,7 @@ export function forcedIdleMsFor(humanIdleMs) {
 }
 
 // KADAN_PANE_INPUT_PENDING·KADAN_PANE_INPUT_UNKNOWN은 화면 모양 판정을 없애기(2026-10-17) 전 옛 원장 기록을 표시하는 용도로만 남긴다.
+export const ROLE_LOCK_BUSY = 'KADAN_ROLE_LOCK_BUSY';
 const holdCodes = new Set([
   'KADAN_HUMAN_ACTIVE', 'KADAN_HUMAN_ACTIVITY_UNKNOWN',
   'KADAN_PANE_INPUT_PENDING', 'KADAN_PANE_INPUT_UNKNOWN', 'KADAN_PANE_STATE_UNKNOWN',
@@ -31,6 +32,8 @@ const holdCodes = new Set([
   // 감시기 전송만 쓰는 보류(commands/watch.mjs): 받는 창이 사람 선택 창(계정 창·일반 선택 목록)에 멈춰 있다.
   // KADAN_CHOICE_SCREEN_UNREADABLE: 받는 화면을 읽지 못해 선택 창인지 확인하지 못했다(실패 닫힘).
   'KADAN_CHOICE_DIALOG', 'KADAN_CHOICE_SCREEN_UNREADABLE',
+  // 받는 역할을 다른 작업이 재우거나 깨우거나 글을 보내는 중이라 역할 잠금을 얻지 못했다(cli-guarded-send.mjs).
+  ROLE_LOCK_BUSY,
 ]);
 
 export function isNotificationHold(error) {

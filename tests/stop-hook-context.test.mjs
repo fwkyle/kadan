@@ -13,6 +13,7 @@ import {CardStore} from '../src/card-store.mjs';
 import {WorkStore} from '../src/work-store.mjs';
 import {DecisionStore} from '../src/decisions.mjs';
 import {appendLedger, readLedger, readRoleLedger} from '../src/ledger.mjs';
+import {startDigest} from '../src/lifecycle-tail.mjs';
 import {hasOpenQuestion} from '../src/watch-status-line.mjs';
 import {createDatabase, writeStorageMarker, openDatabase} from '../src/storage.mjs';
 
@@ -442,4 +443,21 @@ test('독립검수 probe 이관: 동시 Stop 6개 중 하나만 block, 잠금 �
   process.env.KADAN_BUSY_TIMEOUT_MS = '800';
   try { assert.equal(wait(), 800); } finally { delete process.env.KADAN_BUSY_TIMEOUT_MS; }
   assert.deepEqual(lookupExecutions(dir, 'r-작업자', 1).keys, []); // 시간 상한 1ms는 빈 결과
+});
+
+// 검수 4d6e9549-4(KDN-TODO-853)
+test('앞 세대를 끈 늦은 stop이 뒤에 적혀도 지금 세대의 pane으로 재안내한다', () => {
+  const s = assigned({startFields: PANE});
+  const first = readLedger(s.home).find(e => e.kind === 'start' && e.role === 'r-작업자');
+  const second = {...first, panePid: '222', cmd: 'claude --model x'};
+  delete second._ledgerOrder; delete second.t;
+  appendLedger(second, s.home);
+  appendLedger({kind: 'send', role: 'r-작업자', taskId: s.execution, executionKey: s.execution}, s.home);
+  const before = lookupExecutions(s.home, 'r-작업자');
+  assert.deepEqual([before.keys, before.panePid], [[s.execution], '222']);
+  const stopped = {kind: 'stop', role: 'r-작업자', session: first.session};
+  appendLedger({...stopped, stopOf: startDigest(first)}, s.home);
+  assert.deepEqual(lookupExecutions(s.home, 'r-작업자'), before);
+  appendLedger(stopped, s.home);
+  assert.notEqual(lookupExecutions(s.home, 'r-작업자').panePid, '222', '지금 세대의 stop은 그대로 끈 것이다');
 });

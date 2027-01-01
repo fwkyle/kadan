@@ -299,10 +299,13 @@ test('22 이어 열고 전문이 sent로 간 뒤 → summary/same-generation', (
 });
 
 test('23 sameProcess 재사용 start → 요약 그대로, 세대 불변', () => {
-  const s = setup(), entries = [...s.entries, start(KADAN_ROLE_NAME, NOW - 300_000)];
+  // 살아 있는 세션을 다시 연 start에는 명령이 없다(commands/start.mjs). 명령이 있으면 PID가 같아도 새 세대다.
+  const s = setup(), entries = [...s.entries, start(KADAN_ROLE_NAME, NOW - 300_000, {cmd: undefined})];
   assert.deepEqual(meta(compose(KADAN_ROLE_NAME, {home: s.h, entries})), ['summary', 'same-generation']);
   assert.equal(generationOfRole(entries, KADAN_ROLE_NAME), 0);
-  const both = [...s.entries, start(KADAN_ROLE_NAME, NOW - 300_000, {restartOf: 'x'})];
+  const relaunched = [...s.entries, start(KADAN_ROLE_NAME, NOW - 300_000)];
+  assert.deepEqual(meta(compose(KADAN_ROLE_NAME, {home: s.h, entries: relaunched})), ['full', 'generation-first']);
+  const both = [...s.entries, start(KADAN_ROLE_NAME, NOW - 300_000, {cmd: undefined, restartOf: 'x'})];
   assert.deepEqual(meta(compose(KADAN_ROLE_NAME, {home: s.h, entries: both})), ['summary', 'same-generation']);
 });
 

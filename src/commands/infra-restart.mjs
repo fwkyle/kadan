@@ -4,7 +4,8 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { floor } from "../floor.mjs";
 import { setCleanInfraDashboard } from "../floor-tmux.mjs";
-import { appendLedger, ledgerHome } from "../ledger.mjs";
+import { appendLedger, ledgerHome, readRecoveryLedger } from "../ledger.mjs";
+import { stopOfFor } from "../lifecycle-tail.mjs";
 import { sessionName, die } from "../cli-basics.mjs";
 import { restartInfra, INFRA_RESTART_TARGETS } from "../infra-restart.mjs";
 import { dashboardCommand, dashboardRequestPort, ensureWatch, DASHBOARD_ROLE } from "../quickstart.mjs";
@@ -86,9 +87,12 @@ export function infraDeps(home, { port = null, env = process.env, fetchFn = fetc
     stop: (target) => {
       const session = sessionName(target);
       if (!alive(session)) return;
+      // 끄기 전 원장의 세대를 stop에 적는다. 읽지 못하면 칸 없이 적는다(재시작을 막지 않는다). start·stop 줄만 종류 색인으로 읽는다.
+      let stopOf = {};
+      if (target === DASHBOARD_ROLE) { try { stopOf = stopOfFor(readRecoveryLedger(home, ["start", "stop"]), session); } catch { /* 칸 없이 */ } }
       stopSession(session);
       // 대시보드는 start 기록이 있는 세션이라 stop 기록을 남긴다(감시기는 원래 기록이 없다). 멈춤 표시는 남기지 않는다.
-      if (target === DASHBOARD_ROLE) appendLedger({ ...buildStopLedgerEntry({ role: target, session }), restart: true, reason: "infra-restart" }, home);
+      if (target === DASHBOARD_ROLE) appendLedger({ ...buildStopLedgerEntry({ role: target, session }), ...stopOf, restart: true, reason: "infra-restart" }, home);
     },
     start: (target) => {
       normalizeForRevive();

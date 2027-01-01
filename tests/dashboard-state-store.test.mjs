@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {appendLedger, readLedger, saveMailBody} from '../src/ledger.mjs';
+import {startDigest} from '../src/lifecycle-tail.mjs';
 import {createDatabase, writeStorageMarker, appendStream, storagePath, databaseIdentity} from '../src/storage.mjs';
 import {readLedgerIncremental, incrementalInfo, resetIncremental} from '../src/ledger-incremental.mjs';
 import {readLedgerState} from '../src/ledger-domains.mjs';
@@ -154,6 +155,35 @@ test('저장 위치가 캐시 끝보다 앞이거나(되감김) 판이 다르면
     db.close();
     sameEverything(home);
   }
+});
+
+test('판 6 상태표가 앞 세대의 늦은 stop으로 끝났다고 적어 둔 세션은 판 7에서 다시 만들어져 살아 있는 세대로 읽힌다', () => {
+  const home = makeHome(), role = 'app-작업자', session = `kadan-${role}`;
+  for (const panePid of [11, 12]) {
+    appendLedger({kind: 'start', role, session, panePid, cmd: 'claude --model claude-opus-5-5', cwd: '/work/app', t: minute(panePid)}, home);
+  }
+  const [first, second] = readLedger(home);
+  // 둘째 세대가 뜬 뒤에야 적힌 첫 세대의 종료.
+  appendLedger({kind: 'stop', role, session, stopOf: startDigest(first), t: minute(13)}, home);
+  const read = () => withDashState(home, view => {
+    const state = view.sessionLaunches().get(session);
+    return {build: view.build, stopped: state.stopped, pid: state.launch?.panePid};
+  });
+  const saveAs = version => {
+    const db = new DatabaseSync(ledgerViewPath(home));
+    const meta = JSON.parse(db.prepare('SELECT value FROM dash_state_meta WHERE id=1').get().value);
+    db.prepare('UPDATE dash_state_meta SET value=? WHERE id=1').run(JSON.stringify({...meta, version}));
+    db.prepare('UPDATE dash_session_launch SET stopped=1 WHERE session=?').run(session);
+    db.close();
+  };
+  const fresh = read();
+  assert.deepEqual([fresh.stopped, fresh.pid], [false, second.panePid]);
+  saveAs(DASH_STATE_VERSION);
+  assert.deepEqual(read(), {...fresh, stopped: true}, '판이 같으면 저장된 값을 그대로 쓴다(이 시험이 저장본을 읽는다는 확인)');
+  saveAs(6);
+  const rebuilt = read();
+  assert.notEqual(rebuilt.build, fresh.build, '비우고 다시 만든다');
+  assert.deepEqual([rebuilt.stopped, rebuilt.pid], [false, second.panePid]);
 });
 
 test('손상 줄이 있으면 상태표 경로도 옛 경로와 같은 오류(roles 503·잠든 목록 실패·운영 흐름 원장 손상)를 낸다', () => {

@@ -9,7 +9,7 @@ import {watchLedgerFold} from './watch-ledger-handle.mjs';
 //  - 감시기: 세대와 앞부분이 같으면 직전 위치 뒤만 훑는다.
 //  - 오늘 패널: 앞 조회에 이어 붙은 줄만 훑는다(dashboard-today.mjs가 이어 붙었는지 확인한다).
 //  - 답 대기 우편 목록은 잠든 역할이 하나라도 있을 때만 부르는 쪽이 만들어 넘긴다(우편 투영은 원장 길이에 비례한다).
-import {isLifecycle, isSleepStop} from './lifecycle-tail.mjs';
+import {isLateStop, isLifecycle, isSleepStop} from './lifecycle-tail.mjs';
 import {waitingLetters} from './mailbox-queries.mjs';
 
 export const SLEEPING_NOTICE_KIND = 'sleeping-question-notice';
@@ -45,6 +45,8 @@ export function scanSleeping(entries, state = emptySleepScan()) {
 function applySleepEntry(state, entry, index) {
   {
     if (isLifecycle(entry) && entry.session) {
+      const before = state.last.get(entry.session)?.entry;
+      if (isLateStop(entry, [state.launch.get(entry.session), before?.kind === 'start' ? before : null])) return;
       const seq = (state.seq.get(entry.session) ?? 0) + 1;
       state.seq.set(entry.session, seq);
       state.last.set(entry.session, {entry, index, seq});

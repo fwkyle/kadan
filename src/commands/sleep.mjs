@@ -160,7 +160,7 @@ export function sleepOne({ home, role, floor, force = false, deps, prior = new M
     release = deps.lock(session);
     if (!release) {
       return refused(role, [{ code: "in-progress", forceable: false, details: { retryAfterMs: 2000 },
-        message: `이 역할을 지금 다른 요청이 재우거나 깨우는 중이다 — 잠시 뒤 다시 시도. 멈춘 잠금이면 확인 뒤 지운다: ${deps.lockPath(session)}` }]);
+        message: `이 역할을 지금 다른 요청이 재우거나 깨우거나 이 역할에 글을 보내는 중이다 — 잠시 뒤 다시 시도. 멈춘 잠금이면 확인 뒤 지운다: ${deps.lockPath(session)}` }]);
     }
     // 설정을 못 읽으면 살아 있는 역할은 대화 번호 조회가 unsupported로 걸리고, 꺼진 역할은 "확인 필요"로 걸린다.
     let settings = null, settingsError = null;

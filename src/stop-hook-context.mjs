@@ -76,9 +76,10 @@ export function lastCompactBoundary(transcriptPath) {
 // 원장·업무 전체를 읽지 않는다(원장 890MB 가짜 홈에서 전체 읽기는 4.8~5.7초로 제한 3초를 넘었고 이 방식은 1.3~1.6초다, 2026-12-31 실측): 배정 카드로 이 역할의
 // 실행 후보를 먼저 고르고, 후보가 있을 때만 이 역할(과 일을 넘겨준 앞 역할) 이름이 적힌 줄과 그 실행이 든 업무를 읽는다.
 export async function currentExecutionsOf(home, role) {
-  const [{readRoleLedger, readRecoveryLedger}, {CardStore}, {WorkStore}, scope, identity, handover, status, {DecisionStore}] = await Promise.all([
+  const [{readRoleLedger, readRecoveryLedger}, {CardStore}, {WorkStore}, scope, identity, handover, status, {DecisionStore}, {withoutLateStops}] = await Promise.all([
     import('./ledger.mjs'), import('./card-store.mjs'), import('./work-store.mjs'), import('./watch-scope.mjs'),
-    import('./task-identity.mjs'), import('./handover-state.mjs'), import('./watch-status-line.mjs'), import('./decisions.mjs')]);
+    import('./task-identity.mjs'), import('./handover-state.mjs'), import('./watch-status-line.mjs'), import('./decisions.mjs'),
+    import('./lifecycle-tail.mjs')]);
   const cards = new CardStore(home).listSummaries(), moves = readRecoveryLedger(home, ['handover']);
   const addresses = identity.taskIdentity(cards);
   const mine = new Set(cards.filter(card => card.status === 'assigned'
@@ -88,7 +89,7 @@ export async function currentExecutionsOf(home, role) {
   for (const name of names) for (const move of moves) if (move.to === name && move.from) names.add(move.from); // Set은 도는 중에 더한 이름도 돈다
   let entries = readRoleLedger(home, [...names]);
   if (entries.some(entry => entry?.broken)) return {keys: [], why: 'ledger-broken'};
-  const launch = entries.filter(entry => entry?.role === role && (entry.kind === 'start' || entry.kind === 'stop')).at(-1);
+  const launch = withoutLateStops(entries.filter(entry => entry?.role === role && (entry.kind === 'start' || entry.kind === 'stop'))).at(-1);
   const panePid = launch?.kind === 'start' && launch.floor === 'tmux' && Number.isInteger(Number(launch.panePid)) ? String(launch.panePid) : null;
   const workList = new WorkStore(home).listMatching(work => work.executions.some(x => mine.has(x.key)));
   const works = workList.map(work => handover.withEffectiveOwner(work, entries));

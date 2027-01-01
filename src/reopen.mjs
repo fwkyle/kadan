@@ -16,7 +16,7 @@
 import {asCarryCells, assertAsRelaunchAllowed, settingsFallbackHint} from './start-as.mjs';
 import {extraReviewerCarryCells} from './reviewer-launch.mjs';
 import fs from 'node:fs';
-import {startDigest} from './lifecycle-tail.mjs';
+import {startDigest, withoutLateStops} from './lifecycle-tail.mjs';
 import {withRecoveryLock} from './secretary-resume.mjs';
 import {launchIdentityOf} from './ai-identity.mjs';
 import {conversationOf} from './conversation-ref.mjs';
@@ -62,7 +62,7 @@ function pickerGuide(start, role) {
 
 // 다시 열 재료: 마지막 stop과 그 세대를 띄운 start. 열 수 없으면 이유를 던진다. 우편 안내(reopenHint)도 같은 판정을 쓴다.
 export function reopenSource(entries, session, role) {
-  const events = entries.filter(e => e.session === session);
+  const events = withoutLateStops(entries.filter(e => e.session === session));
   const lastStart = events.findLastIndex(e => e.kind === 'start');
   if (lastStart < 0) fail(`${session}의 시작 기록이 없다`, 'unknown-role');
   const stopAt = events.findLastIndex(e => e.kind === 'stop');

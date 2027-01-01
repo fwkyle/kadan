@@ -24,7 +24,7 @@ import {SLEEPING_NOTICE_KIND} from './sleeping-questions.mjs';
 import {readLedger} from './ledger.mjs';
 import {storageMode, databaseIdentity} from './storage.mjs';
 import {isBusy} from './source-tail.mjs';
-import {advanceStart, shownStart} from './lifecycle-tail.mjs';
+import {advanceStart, shownStart, startDigest} from './lifecycle-tail.mjs';
 import {samePruneStreak} from './watch-cycle.mjs';
 
 // 판 2(2026-12-21 2라운드): 손상 구분(SKIP)·종류별 범위 표·주소 색인·O(1) 표식. 판 1 표는 비우고 다시 만든다.
@@ -35,7 +35,8 @@ import {samePruneStreak} from './watch-cycle.mjs';
 // 이름별 최근 경보 3건(dash_watch_alerts), 우편 연결 칸(dash_send), 문자열 아닌 시각 표시(timeOdd).
 // 판 5(2026-12-24): 세션별 세대 상태(dash_session_launch) — 다시 친 start 뒤에도 역할 창구가 띄운 기록의 값을 보인다.
 // 판 6(2027-01-01): 관계표 자동 정리의 마지막 기록과 이어진 실패의 처음·끝(dash_last의 w:prune·w:prune-first·w:prune-latest).
-export const DASH_STATE_VERSION = 6;
+// 판 7(2027-01-01): 다른 세대를 끈 늦은 stop(stopOf)은 세대 상태를 바꾸지 않는다(KDN-TODO-853). 표의 열 구조는 판 6과 같다.
+export const DASH_STATE_VERSION = 7;
 const LEGACY = 'ledger.jsonl';
 const BATCH = 500;
 export const HOLD_ROWS = 4000;
@@ -126,10 +127,11 @@ function project(row, value) {
 }
 
 // 문장은 적용 한 번(applyDashState)에 한 번만 준비한다.
-function statements(db) {
+function statements(db, load) {
   const upsert = table => db.prepare(`INSERT INTO ${table} VALUES(?,?)
     ON CONFLICT DO UPDATE SET position=excluded.position`);
   return {
+    digestAt: position => startDigest(load([position])[0]),
     session: upsert('dash_session_start'), profile: upsert('dash_role_profile'), last: upsert('dash_last'),
     row: db.prepare('INSERT OR IGNORE INTO dash_rows VALUES(?,?,?)'),
     addr: db.prepare('INSERT OR IGNORE INTO dash_addr VALUES(?,?)'),
@@ -152,9 +154,10 @@ function statements(db) {
 }
 
 // 세션의 세대 상태를 사건 하나만큼 전진시킨다. 바뀌면 참. 데이터가 10배면? 사건마다 기본키 읽기·쓰기 한 번(이력을 되짚지 않는다).
+// 지문 칸이 있는 stop은 그 세대를 띄운 start 원문 한 줄을 더 읽는다(digestAt).
 function advanceLaunch(sql, entry, position) {
   if (typeof entry.session !== 'string' || !entry.session) return false;
-  const before = launchState(sql.launchOf.get(entry.session)), next = advanceStart(before, entry, position);
+  const before = launchState(sql.launchOf.get(entry.session)), next = advanceStart(before, entry, position, sql.digestAt);
   if (!next || next === before) return false;
   sql.launch.run(entry.session, next.last, next.launch, next.pid, next.floor, Number(next.stopped));
   return true;
@@ -313,7 +316,7 @@ export function applyDashState(db, info, source, limit = HOLD_ROWS) {
   }
   const rowsOf = db.prepare(`SELECT position,stream,seq FROM source_rows
     WHERE position>? AND position<=? ORDER BY position LIMIT ?`);
-  const sql = statements(db);
+  const sql = statements(db, loader(db, source));
   const bodies = batchBodies(source);
   let applied = 0;
   while (applied < limit) {

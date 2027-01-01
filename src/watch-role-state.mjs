@@ -6,12 +6,12 @@ import {randomUUID} from 'node:crypto';
 import {taskIdentity} from './task-identity.mjs';
 import {encodeMailValue, decodeMailValue} from './mail-view-store.mjs';
 import {isGenerationOutputLog} from './output-log.mjs';
-import {hasLaunchCmd, startDigest} from './lifecycle-tail.mjs';
+import {hasLaunchCmd, isLateStop, startDigest} from './lifecycle-tail.mjs';
 
 const verified = new Map();
 // 저장한 세대·발령을 만든 규칙의 판. 규칙이 바뀌면 올려서 옛 상태를 원장으로 다시 만들게 한다.
 // 2: 명령 있는 start는 PID가 같아도 새 세대다(2026-12-24).
-const STATE_VERSION = 2;
+const STATE_VERSION = 3; // 3: 다른 세대를 끈 늦은 stop(stopOf)을 건너뛴다(KDN-TODO-853). 판 2의 상태는 한 번 다시 만든다
 
 // kadan reopen이 남긴 start가 "바로 앞에 꺼진 그 세대"를 잇는가. 부르는 쪽이 두 가지를 넘긴다:
 //   - lastStart: 그 세션의 문자 그대로 마지막 start 사건(이번 start 바로 앞의 것. 살아 있는 세션을 다시 연 start도 포함)
@@ -110,6 +110,13 @@ function applyEntry(store, meta, entry, position, taskKey) {
     applyStart(store, meta, entry, position);return true;
   }
   if (entry.kind === 'stop') {
+    // 다른 세대를 끈 늦은 stop은 지금 세대를 비우지 않는다. 지문 칸이 있을 때만 그 세션의 start를 읽는다(최대 두 줄).
+    const row = entry.stopOf ? sessionRow(store, entry.session) : null;
+    if (row?.generation_position) {
+      try {
+        if (isLateStop(entry, [row.generation_position, row.start_position].map(at => at && store.load(at)))) return false;
+      } catch { /* 못 읽으면 예전처럼 끈 것으로 본다 */ }
+    }
     return Boolean(store.prepare('UPDATE watch_role_sessions SET generation_position=NULL WHERE key=?')
       .run(store.key(entry.session)).changes);
   }

@@ -27,7 +27,7 @@ import { buildWatchScope, buildSupervisorScope } from "./watch-scope.mjs";
 import { SupervisorHealth, observationContext, assessSupervisorLimits } from "./watch-supervisor-health.mjs";
 import { TMUX_DOWN_BASIS, TMUX_DOWN_TEXT, TmuxDown, windowUnread } from "./watch-tmux-down.mjs";
 import { intendedStop, lastLifecycle, startPid } from "./lifecycle-tail.mjs";
-import { recoveryLockPath } from "./secretary-resume.mjs";
+import { isSendLock, recoveryLockPath } from "./secretary-resume.mjs";
 import { sleepingNoticeTick } from "./watch-sleeping-notice.mjs";
 import { isAnswerWaiting, createSleepingScanner, sleepingRolesOf } from "./sleeping-questions.mjs";
 import { ProgressWatch, WORKER_RECHECK_MS } from "./watch-progress.mjs";
@@ -173,13 +173,15 @@ export function repoOfAlert(alert, identity) {
 // 원장의 마지막 수명 기록(restart: true인 stop, 또는 관찰한 것과 다른 PID로 재시작한 start — 순회가 원장을 읽은 뒤 끝난 재시작).
 // 잠금을 먼저 보고 원장을 다시 읽는다: 잠금이 이미 풀렸으면 그 재시작의 기록은 모두 원장에 있다. 확인하지 못하면 근거 없음이다(가리지 않는다).
 // kadan sleep·kadan stop·교대 선임 종료도 끄기 전부터 기록까지 같은 잠금을 쥔다. 작업자 감시와 감독 응답 점검이 이 함수 하나를 같이 쓴다.
+// kadan send·mail·dispatch도 같은 잠금을 쥐지만 세션을 끄지 않으므로 근거로 보지 않는다(주인 기록의 purpose).
 // 순회가 원장을 읽은 뒤 그 끄기가 기록까지 끝났으면 다시 읽은 원장의 일부러 끈 stop이 근거다. 세션이 없을 때만 본다(살아 있는 다른 PID는
 // 가리지 않는다). 다음 순회부터는 그 순회가 읽은 원장에 stop이 있어 일부러 끈 역할로 읽힌다.
 // 이 데이터가 10배면? 작업자·감독이 새로 사라진 순회에만 세션마다 잠금 확인 한 번과 원장 재읽기 한 번이다
 // (판독기는 그 순회에 붙은 줄만 읽는다). 조용한 순회에는 읽기가 늘지 않고 원장 쓰기는 없다.
 function restartUnderway({session, alive, expectedPid, home, readEntries}) {
   try {
-    if (fs.existsSync(recoveryLockPath(home, session))) return true;
+    const lock = recoveryLockPath(home, session);
+    if (fs.existsSync(lock) && !isSendLock(lock)) return true;
     const last = lastLifecycle(readEntries(), session);
     if (last?.kind === "stop") return last.restart === true || !alive;
     return Boolean(last?.restartOf) && String(startPid(last)) !== String(expectedPid);
@@ -587,6 +589,8 @@ export async function runWatch({
         if (a.kind === '모름' && a.session && a.id === `supervisor-health:${a.session}`) {
           supervisorHealth.seedUnknown(a.session);
         }
+        // 열려 있던 잠금막힘은 횟수를 이어받는다. 비워 두면 같은 잠금이 남아 있어도 첫 순회에 해소로 닫히고 3순회 뒤 다시 울린다.
+        if (a.kind === '잠금막힘') holdTracker?.adoptLockAlert?.(a);
         if (a.id.startsWith('hold-working:')) holdWorkingAlerted.add(a.id.slice('hold-working:'.length));
         // 열려 있던 대기 세션 사라짐도 같은 세대면 이어받는다(이미 읽은 원장만 본다). 세션이 돌아왔거나 세대가 바뀌었으면 첫 순회에 닫힌다.
         if (a.session && a.id === waitingGoneId(a.session)) {
@@ -1630,6 +1634,8 @@ export async function runWatch({
       // 알림이 3번 이상 연속 밀린 창. 지난 주기까지의 횟수이며 사용자에게만 간다.
       // 선택 창 경보가 이미 열린 역할의 밀림(감시기가 그 창에 글을 넣지 않아서 생긴 것)은 같은 일을 두 번 알리지 않는다.
       ...(!observationError && holdTracker ? holdTracker.alerts(isSoloRole).filter(a=>!choice.handled.has(`kadan-${a.role}`)) : []),
+      // 주인이 살아 있지 않은 역할 잠금에 3번 이상 연속 막힌 창(지난 주기까지의 횟수). 직속 상위에게 한 번 간다.
+      ...(!observationError ? holdTracker?.lockAlerts?.() ?? [] : []),
       ...reportAlerts,
       ...judgeFailures.values(),
       ...(toolDownAlert ? [toolDownAlert] : []),
@@ -1670,14 +1676,16 @@ export async function runWatch({
     };
     // 보류된 경보의 재시도 전에 창을 먼저 본다. 아직 막혔으면 true이고 보내지 않는다. 받는 사람·사유가 바뀐 때만 한 줄 남긴다.
     // 보류 경보가 10배여도 창 확인은 주기마다 받는 사람당 한 번이고, 같은 보류가 이어지는 동안 원장은 늘지 않는다.
-    const blockedNow = new Map();
-    const holdNow = recipient => {
+    // 잠금막힘의 확인은 받는 창의 입력 보호 횟수에 세지 않으므로 따로 기억한다: 섞으면 일반 경보의 밀림이 세지지 않는다.
+    const blockedNow = new Map(), lockBlockedNow = new Map();
+    const holdNow = (recipient, lockAlert = false) => {
       if (!alertHold || !recipient || recipient === USER_RECIPIENT) return null;
-      if (!blockedNow.has(recipient)) blockedNow.set(recipient, alertHold(recipient));
-      return blockedNow.get(recipient);
+      const seen = lockAlert ? lockBlockedNow : blockedNow;
+      if (!seen.has(recipient)) seen.set(recipient, alertHold(recipient, {lockAlert}));
+      return seen.get(recipient);
     };
     const stillHeld = (row, recipient) => {
-      const held = holdNow(recipient);
+      const held = holdNow(recipient, row.kind === "잠금막힘");
       if (!held) return false;
       const known = heldReasons.get(row.id);
       if (known?.recipient === recipient && (known.code ?? held.code) === held.code) known.code = held.code;
@@ -1795,8 +1803,12 @@ export async function runWatch({
       // Wingman은 사용자 대신 받는 자리다: Wingman 전달이 확실히 실패하면 상신 대상은 원래 수신자(사용자)다. 관계표에 Wingman이 없어도 같다.
       // 슈퍼 먼저 전달이 확실히 실패해도 같다: 비서를 거치지 않고 사용자에게 올린다(슈퍼 먼저가 없던 때 사용자가 받던 경보다).
       const toUserOnFailure = route.basis === WINGMAN_BASIS || route.basis === SUPER_FIRST_BASIS;
-      const failureRecipient = toUserOnFailure ? USER_RECIPIENT
+      const escalateTo = toUserOnFailure ? USER_RECIPIENT
         : failureEscalation(recipient, routes, routeLive, superRole, parents);
+      // 잠금막힘은 전달에 실패해도 사용자에게 올리지 않고, 받는 창의 입력 보호 횟수·강제 넣기와도 섞지 않는다.
+      const lockAlert = alert.kind === "잠금막힘";
+      const sendBody = lockAlert ? (role, body) => sendToRole(role, body, {lockAlert}) : sendAlert;
+      const failureRecipient = lockAlert && escalateTo === USER_RECIPIENT ? null : escalateTo;
       let delivered = false, held = null, escalatedToUser = false;
       if (recipient) {
         // 내용이 달라져 다시 알리는 경보(changes.notify)는 새 내용이 원장에 남도록 그대로 보내 본다.
@@ -1814,7 +1826,7 @@ export async function runWatch({
         try {
           // 원장을 못 읽는 주기의 사용자 알림은 실패하면 다시 보내므로 비서 사본은 나갔을 때만 남긴다(끝 인자).
           if (recipient === USER_RECIPIENT) sendAlert(recipient, ...userArgs, undefined, Boolean(ledgerError));
-          else sendAlert(recipient, itemizedAlert(alert, clockTime(cycleAt), { now: cycleAt }));
+          else sendBody(recipient, itemizedAlert(alert, clockTime(cycleAt), { now: cycleAt }));
           delivered = true;
           target = recipient;
           userRetries.delete(alert.id);
@@ -1860,7 +1872,7 @@ export async function runWatch({
               // 상신이 사용자에게 가면 원 경보의 대상 역할을 넘긴다(비서 대상 경보의 상신이 사본을 만들지 않게).
               // 중복 막기 키는 바로 보내는 경보와 같다: 등급이 짧게 오가도 등급마다 10분에 한 통이다.
               // 원 경보 id와 글 장부 id도 넘겨, 풀리면 이 글도 '✅ 해결됨'으로 고친다.
-              sendAlert(failureRecipient, `${escalationMessage} → ${failureRecipient}`, alertSendKey(alert), undefined, undefined,
+              sendBody(failureRecipient, `${escalationMessage} → ${failureRecipient}`, alertSendKey(alert), undefined, undefined,
                 undefined, alert.id, undefined, undefined, targetRoles, `alert:${alert.id}:${cycleAt}`, retriesUser);
               escalationDelivered = true;
               alertRecipients.set(alert.id, failureRecipient);

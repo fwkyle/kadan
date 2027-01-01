@@ -27,6 +27,7 @@ import {taskIdentity} from './task-identity.mjs';
 import {effectiveCardRole} from './handover-state.mjs';
 import {WorkStore, activePresetToPin} from './work-store.mjs';
 import {inferDispatchProfile} from './role-instructions.mjs';
+import {withoutLateStops} from './lifecycle-tail.mjs';
 import {TARGETS} from './revive.mjs';
 import {SOLO_PROFILE} from './solo-guard.mjs';
 import {GUARDED_PROFILES, inspectDispatchRunnerGuard, resolveGuardPreset} from './dispatch-runner-guard.mjs';
@@ -62,7 +63,7 @@ function aliveCheck(floor) {
 // 끄지 않은 작업자·검수자 세션과 프로필 기록이 없는 옛 세션(기반 프로세스 제외) 가운데 바닥에 살아 있는 것. 세션마다 자기 start·stop 기록만 묶어 둔다.
 function liveSessions(entries, floor) {
   const bySession = new Map();
-  for (const entry of entries) {
+  for (const entry of withoutLateStops(entries)) {
     if ((entry?.kind !== 'start' && entry?.kind !== 'stop') || typeof entry.session !== 'string') continue;
     if (!bySession.has(entry.session)) bySession.set(entry.session, []);
     bySession.get(entry.session).push(entry);

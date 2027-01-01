@@ -21,7 +21,7 @@ import { pendingCardsFor, buildStopLedgerEntry, closeStartedWindow } from "./cli
 import { stopConversationFields, lookupDeps, launchStart } from "./role-conversation.mjs";
 import { serverAbsent as tmuxServerAbsent } from "./floor-tmux.mjs";
 import { paneInfo } from "./commands/restart.mjs";
-import { isIntendedStop, isLifecycle, isSleepStop, startDigest } from "./lifecycle-tail.mjs";
+import { isIntendedStop, isLifecycle, isSleepStop, startDigest, stopOfFor, withoutLateStops } from "./lifecycle-tail.mjs";
 import { withRecoveryLock } from "./secretary-resume.mjs";
 import { Mailbox } from "./mailbox.mjs";
 import { readActiveHierarchy } from "./hierarchy-register.mjs";
@@ -85,7 +85,8 @@ function tellParent({ role, home, entries, entry, log, warn }) {
 //   서버도 끝난다. 서버가 없다고 적극 확인된 때(serverAbsent)만 "세션 없음"으로 보고, 그 밖의 목록 실패와
 //   잠재움과 무관한 꺼짐 기록은 예전 그대로 거절한다.
 const RECHECKS = 3;
-const lifecycleOf = (entries, session) => entries.filter(e => isLifecycle(e) && e.session === session);
+const lifecycleOf = (entries, session) =>
+  withoutLateStops(entries.filter(e => isLifecycle(e) && e.session === session));
 function recordGoneStop({ role, session, home, floor, log, warn, announce, sleep = null, serverAbsent = () => false }) {
   const refuse = (message) => ({ ok: false, code: 1, message, ...(sleep ? { kind: "refused" } : {}) });
   const already = (last) => {
@@ -113,13 +114,14 @@ function recordGoneStop({ role, session, home, floor, log, warn, announce, sleep
   const done = e => (sleep ? { ok: true, session, windowIncomplete: false, alreadyAsleep: true } : already(e));
   if (settled(last)) return done(last);
   let entry, message, extra;
+  const stopOf = stopOfFor(entries, session);
   if (sleep) {
     if (JSON.stringify(last) !== JSON.stringify(sleep.record.last)) {
       return refuse(`확인하는 사이 ${session}의 시작·종료 기록이 바뀌었습니다 — 잠재움으로 기록하지 않았습니다. 상태를 확인한 뒤 다시 치세요`);
     }
     // 시각을 여기서 정한다: 응답의 sleptAt과 원장의 t가 같은 값이어야 한다(원장 쓰기는 넘긴 t를 그대로 쓴다).
     const carried = Array.isArray(last?.sleepHeldWorks) ? last.sleepHeldWorks : [];
-    entry = { t: new Date().toISOString(), ...buildStopLedgerEntry({ role, session }), sessionGone: true, sleep: true,
+    entry = { t: new Date().toISOString(), ...buildStopLedgerEntry({ role, session }), ...stopOf, sessionGone: true, sleep: true,
       conversation: sleep.record.conversation, conversationStart: sleep.record.conversationStart,
       ...(sleep.repoRoot ? { repoRoot: sleep.repoRoot } : {}),
       ...(sleep.forced?.length ? { sleepForced: sleep.forced } : {}),
@@ -128,14 +130,14 @@ function recordGoneStop({ role, session, home, floor, log, warn, announce, sleep
     extra = { sleepRecorded: true };
   } else if (isSleepStop(last)) {
     const heldWorks = Array.isArray(last.sleepHeldWorks) ? last.sleepHeldWorks : [];
-    entry = { ...buildStopLedgerEntry({ role, session }), sessionGone: true, sleepEnded: true,
+    entry = { ...buildStopLedgerEntry({ role, session }), ...stopOf, sessionGone: true, sleepEnded: true,
       ...(last.conversation ? { conversation: last.conversation, conversationStart: last.conversationStart } : {}),
       ...(heldWorks.length > 0 ? { sleepHeldWorks: heldWorks } : {}) };
     message = `잠재움을 끝냄: ${session} — 24시간 뒤 관계표 정리 대상${heldWorks.length > 0 ? ` · 보류로 남는 업무 ${heldWorks.length}개` : ""}`;
     extra = { sleepEnded: true };
   } else {
     const owned = announce(entries);
-    entry = { ...buildStopLedgerEntry({ role, session }), sessionGone: true, conversationMissing: "session-gone",
+    entry = { ...buildStopLedgerEntry({ role, session }), ...stopOf, sessionGone: true, conversationMissing: "session-gone",
       ...(owned.length > 0 ? { ownedOpenWorks: owned.slice(0, OWNED_WORKS_MAX) } : {}) };
     message = `꺼짐으로 기록함: ${session} — 세션은 이미 없었습니다`;
     extra = {};
@@ -285,7 +287,8 @@ export function stopRole({ role, session, home, floor = defaultFloor, log = cons
       // 로티 탭은 끄기 전에 세대를 확인한 원장(entries)에서 찾는다. 끈 직후 원장을 다시 읽으면, 그 사이 같은 이름으로 뜬 새 세대의
       // 탭을 닫을 수 있다(2026-12-23 검수 8d076e4e-4).
       const windowFields = floor.name === "tmux" ? closeStartedWindow(currentRottieWindow(entries, session), { print: warn }) : {};
-      const entry = { ...buildStopLedgerEntry({ role, session }),
+      // stopOf도 끄기 전에 세대를 확인한 원장(entries)으로 적는다: 그 사이 뜬 새 세대를 끈 것으로 읽히지 않게(KDN-TODO-853).
+      const entry = { ...buildStopLedgerEntry({ role, session }), ...stopOfFor(entries, session),
         // 잠재움 줄은 시각을 여기서 정한다: 응답의 sleptAt과 원장의 t가 같은 값이어야 한다(원장 쓰기는 넘긴 t를 그대로 쓴다).
         ...(sleep ? { t: new Date().toISOString(), sleep: true, ...(sleep.repoRoot ? { repoRoot: sleep.repoRoot } : {}),
           ...(sleep.forced?.length ? { sleepForced: sleep.forced } : {}),
