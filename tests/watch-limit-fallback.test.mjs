@@ -496,7 +496,8 @@ test('runWatch: 다시 뜬 뒤 세션이 시작할 때 이미 30분이 지난 �
 
 test('runWatch: 보류 중에 세션이 새로 떠도 경보가 뜬 때의 세션 시작으로 따져 처음 결과를 쓴다', async t => {
   // 1분에 받은 3%는 35분에 새로 뜬 세션에서 보면 34분 전이지만, 경보는 0분에 시작한 세션에서 떴다.
-  const again = start('qa-worker', GPT, {roleProfile: 'worker', panePid: 1, harness: GPT.runner, model: GPT.model, t: stampOf(35)});
+  // 다시 띄우기(kadan restart)라 맡은 일이 이어진다. 이 표시가 없으면 새 세대라 0분 발령이 앞 세대 몫이 되고 경보 대상에서 빠진다.
+  const again = start('qa-worker', GPT, {roleProfile: 'worker', panePid: 1, harness: GPT.runner, model: GPT.model, t: stampOf(35), restartOf: 'x'});
   assert.deepEqual(await restoredCase(t, 3, {restartAt: 40, heldUntil: 42, until: 45, atRestart: [again]}),
     {calls: 1, held: 1, usage: '주간 3%', swap: false});
 });
