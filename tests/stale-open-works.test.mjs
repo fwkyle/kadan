@@ -203,3 +203,80 @@ test('카드 이력이 깨져도 work list는 목록을 내고 그 업무를 끝
   assert.equal(err, '');
   assert.notEqual(doctorAt(f, now).state, 'warn');
 });
+
+// 저장 시각까지 고정한 시계에서 카드를 다시 맡기고 손으로 닫는다.
+const T0 = Date.parse('2026-12-20T00:00:00Z');
+const frozen = t => { t.mock.timers.enable({apis: ['Date'], now: T0}); return fixture(); };
+const edit = (f, card, fields) => f.cards.update(card, fields, {revision: f.cards.get(card).revision, by: BOSS, note: '변경'});
+
+test('앞 담당이 끝낸 뒤 다시 맡기고 손으로 닫은 카드는 닫은 시각부터 센다', t => {
+  for (const sent of [true, false]) {
+    const f = frozen(t), {key, runs: [card]} = f.work('w');
+    t.mock.timers.setTime(T0 + 5 * DAY);
+    edit(f, card, {role: 'B'});
+    if (sent) appendLedger({kind: 'send', by: BOSS, digest: 'd-B', role: 'B', taskId: card.split('/')[1], executionKey: card}, f.home);
+    assert.equal(shows(f, T0 + 5 * DAY + 1), false);
+    t.mock.timers.setTime(T0 + 6 * DAY);
+    edit(f, card, {status: 'done'});
+    assert.equal(shows(f, T0 + 6 * DAY + 1), false, '방금 닫았다');
+    assert.equal(shows(f, T0 + 9 * DAY), false, '닫은 지 정확히 3일');
+    assert.match(listAt(f, T0 + 9 * DAY + 1).err, new RegExp(`${key}\\(${BOSS}, 3일째\\)`));
+    t.mock.timers.reset();
+  }
+});
+
+test('같은 담당으로 다시 열었다가 손으로 닫은 카드도 닫은 시각부터 센다', t => {
+  const f = frozen(t), {runs: [card]} = f.work('w');
+  edit(f, card, {status: 'done'});
+  t.mock.timers.setTime(T0 + 5 * DAY);
+  edit(f, card, {status: 'assigned'});
+  t.mock.timers.setTime(T0 + 6 * DAY);
+  edit(f, card, {status: 'done'});
+  assert.equal(shows(f, T0 + 9 * DAY), false);
+  assert.equal(shows(f, T0 + 9 * DAY + 1), true);
+});
+
+test('끝낸 실행을 나중에 완료로 닫기만 했으면 실행이 끝난 시각부터 센다', t => {
+  const f = frozen(t), {runs: [card]} = f.work('w');
+  t.mock.timers.setTime(T0 + 2 * DAY);
+  edit(f, card, {status: 'done'});
+  assert.equal(shows(f, T0 + 3 * DAY + 1), true);
+});
+
+test('취소한 카드는 취소한 시각과 끝난 시각 중 늦은 쪽부터 센다', t => {
+  const f = frozen(t), {runs: [card]} = f.work('w');
+  t.mock.timers.setTime(T0 + 2 * DAY);
+  edit(f, card, {status: 'cancelled'});
+  assert.equal(shows(f, T0 + 5 * DAY), false);
+  assert.equal(shows(f, T0 + 5 * DAY + 1), true);
+});
+
+test('카드 현재값과 이력 끝이 어긋나면 그 업무를 세지 않는다', () => {
+  const f = fixture(), {key} = f.work('w'), now = Date.now() + 5 * DAY;
+  const inputs = readOperationsFlowInputs(f.home, f.store.listMatching(() => true), {narrowLedger: true});
+  const shifted = by => ({...inputs, sources: {...inputs.sources,
+    cards: inputs.sources.cards.map(card => ({...card, revision: card.revision + by}))}});
+  assert.deepEqual([-1, 0, 1].map(by => staleOpenWorks(shifted(by), now).map(r => r.key)), [[], [key], []]);
+});
+
+test('책임자 이름에 줄바꿈이 있어도 work list의 안내는 한 줄이다', () => {
+  const f = fixture(), {key} = f.work('w'), now = Date.now() + 5 * DAY;
+  f.change(key, 'update', {owner: '시험\n  감독\r\n둘\u2028셋'});
+  const {err} = listAt(f, now);
+  assert.equal(err, `주의: 실행이 모두 끝난 지 3일 넘은 열린 업무 1건 — ${key}(시험 감독 둘 셋, 5일째)\n`);
+  assert.match(doctorAt(f, now).reason, /\(시험 감독 둘 셋, 5일째\)$/);
+});
+
+test('후보와 무관한 닫힌 업무의 기록은 카드 계산에 넘기지 않고, 짧은 주소로 적힌 기록은 그대로 쓴다', () => {
+  const f = fixture(), {key, runs: [card]} = f.work('w', [null]), now = Date.now() + 5 * DAY;
+  const closed = f.work('closed');
+  f.change(closed.key, 'complete', {result: '끝'});
+  appendLedger({kind: 'done', by: 'A', role: 'A', taskId: card.split('/')[1], result: 'ok'}, f.home);
+  const inputs = readOperationsFlowInputs(f.home, f.store.listMatching(() => true), {narrowLedger: true});
+  const mine = entry => entry.executionKey !== closed.runs[0];
+  const trap = entry => Object.defineProperty({...entry}, 'role', {enumerable: true, get: () => assert.fail('무관한 기록을 읽었다')});
+  const ledgerRows = inputs.sources.ledgerRows.flatMap(entry => (mine(entry) ? [entry]
+    : [trap(entry), trap({...entry, kind: 'watch-ai-call'})]));
+  assert.ok(ledgerRows.length > inputs.sources.ledgerRows.filter(mine).length, '닫힌 업무의 기록이 들어 있다');
+  assert.deepEqual(staleOpenWorks({...inputs, sources: {...inputs.sources, ledgerRows}}, now).map(r => r.key), [key]);
+});

@@ -25,6 +25,7 @@ import {readLedger} from './ledger.mjs';
 import {storageMode, databaseIdentity} from './storage.mjs';
 import {isBusy} from './source-tail.mjs';
 import {advanceStart, shownStart} from './lifecycle-tail.mjs';
+import {samePruneStreak} from './watch-cycle.mjs';
 
 // 판 2(2026-12-21 2라운드): 손상 구분(SKIP)·종류별 범위 표·주소 색인·O(1) 표식. 판 1 표는 비우고 다시 만든다.
 // 판 3(2026-12-21 PR 1b-1): 오늘 패널·트리 입력용 작업 사건 묶음(task)·세션별 활동 접기(dash_activity)·경보 id별 마지막
@@ -33,7 +34,7 @@ import {advanceStart, shownStart} from './lifecycle-tail.mjs';
 // 계보 사건(lineage), 감시 주기·감시 요청 위치(watchCycle·watchRequest), 감시 개요용 마지막 값(dash_last의 w: 이름),
 // 이름별 최근 경보 3건(dash_watch_alerts), 우편 연결 칸(dash_send), 문자열 아닌 시각 표시(timeOdd).
 // 판 5(2026-12-24): 세션별 세대 상태(dash_session_launch) — 다시 친 start 뒤에도 역할 창구가 띄운 기록의 값을 보인다.
-// 판 6(2027-01-01): 관계표 자동 정리의 마지막 기록과 성공 뒤 첫 실패(dash_last의 w:prune·w:prune-failed).
+// 판 6(2027-01-01): 관계표 자동 정리의 마지막 기록과 이어진 실패의 처음·끝(dash_last의 w:prune·w:prune-first·w:prune-latest).
 export const DASH_STATE_VERSION = 6;
 const LEGACY = 'ledger.jsonl';
 const BATCH = 500;
@@ -199,7 +200,7 @@ function applyRow(sql, meta, row, value) {
   // 문자열이 아닌데 시각으로 읽히는 t(숫자 2026, 배열 등): 날짜 색인(filters.date)에는 없고 Date.parse로는 읽힌다.
   // 날짜 창으로 고르는 감시 개요·활동 그래프 재료는 이 표시가 있으면 옛 계산(비상주 전체 읽기)으로 내린다.
   if (entry.t != null && typeof entry.t !== 'string' && Number.isFinite(Date.parse(entry.t))) meta.timeOdd = true;
-  watchFacts(sql, row, entry);
+  watchFacts(sql, meta, row, entry);
   if (kind === 'send') {
     sql.send.run(row.position, JSON.stringify(Object.fromEntries(SEND_LINK_FIELDS
       .filter(field => Object.hasOwn(entry, field)).map(field => [field, entry[field]]))));
@@ -234,11 +235,11 @@ function applyRow(sql, meta, row, value) {
 // 감시 개요(watch-overview.mjs buildLedgerIndex·watch-cycle.mjs cycleStatus)가 원장 전체에서 고르는 "마지막 값"들의 위치.
 // 이름은 dash_last의 w: 접두로 둔다. 최근 24시간 창의 주기·호출은 묶음(watchCycle·watchRequest·watchCall) 범위로 읽는다.
 //  - w:cycle-first: 시각이 읽히는 첫 주기(공백 계산의 시작점). w:cycle:<pid>: 그 pid의 마지막(시각이 읽히는) 주기.
-//  - w:prune: 관계표 자동 정리의 마지막 기록. w:prune-failed: 마지막 성공 뒤 첫 실패(성공하면 지운다). 둘이면 watch-cycle.mjs
-//    pruneStatus가 전체 기록으로 낸 것과 같은 답을 낸다.
+//  - w:prune: 관계표 자동 정리의 마지막 기록. w:prune-first·w:prune-latest: 지금 이어지는 실패의 처음과 끝(성공하면 지운다).
+//    이어졌는지는 watch-cycle.mjs advancePruneFacts와 같은 규칙으로 정하고, 앞 실패의 시각은 meta.pruneFailedAt에 둔다.
 //  - w:hier:<pid>: 그 pid가 마지막으로 읽은 관계표. w:report:<역할 JSON>: 마지막으로 접수된 감독 응답 점검 보고.
 // 데이터가 10배면? 사건마다 기본키 쓰기 1~2번. 표 크기는 감시기 pid 수·역할 수·이름 수×3에 비례한다(이력 길이와 무관).
-function watchFacts(sql, row, entry) {
+function watchFacts(sql, meta, row, entry) {
   const kind = entry.kind, pid = Number(entry.pid);
   if (kind === 'watch-cycle' && Number.isFinite(Date.parse(entry.t))) {
     sql.first.run('w:cycle-first', row.position);
@@ -247,7 +248,15 @@ function watchFacts(sql, row, entry) {
     sql.last.run(`w:hier:${pid}`, row.position);
   } else if (kind === 'hierarchy-prune') {
     sql.last.run('w:prune', row.position);
-    if (entry.error == null) sql.forget.run('w:prune-failed'); else sql.first.run('w:prune-failed', row.position);
+    const t = Date.parse(entry.t);
+    if (entry.error == null) {
+      sql.forget.run('w:prune-first');sql.forget.run('w:prune-latest');
+      meta.pruneFailedAt = null;
+    } else if (Number.isFinite(t)) {
+      if (!samePruneStreak(meta.pruneFailedAt, t)) sql.last.run('w:prune-first', row.position);
+      sql.last.run('w:prune-latest', row.position);
+      meta.pruneFailedAt = t;
+    }
   } else if (kind === 'watch-ai-report' && entry.source === 'supervisor-health' && entry.accepted) {
     sql.last.run(`w:report:${JSON.stringify(entry.role ?? null)}`, row.position);
   } else if (kind === 'alert') {
@@ -297,7 +306,8 @@ export function applyDashState(db, info, source, limit = HOLD_ROWS) {
   if (!valid) {
     if (!missing) for (const table of TABLES) db.exec(`DELETE FROM ${table}`);
     meta = {version: DASH_STATE_VERSION, generation: info.generation, build: randomUUID(), position: 0,
-      corrupt: false, kindless: false, activityOdd: false, timeOdd: false, rolesRev: 0, bits: {}, legacyCount: 0};
+      corrupt: false, kindless: false, activityOdd: false, timeOdd: false, rolesRev: 0, bits: {}, legacyCount: 0,
+      pruneFailedAt: null};
     writeMeta(db, meta);
     return {done: meta.position >= info.position, meta, applied: 0};
   }
@@ -416,6 +426,7 @@ export function dashView(db, source, meta) {
     watchPositions: from => {
       const named = db.prepare("SELECT name,position FROM dash_last WHERE name>='w:' AND name<'w;'").all();
       const pinned = new Set(named.map(row => row.position));
+      const of = name => named.find(row => row.name === name)?.position ?? null;
       for (const row of db.prepare('SELECT position FROM dash_watch_alerts').all()) pinned.add(row.position);
       const window = new Set();
       if (from != null) {
@@ -425,7 +436,9 @@ export function dashView(db, source, meta) {
         }
       }
       return {pinned: [...pinned], window: [...window],
-        firstCycle: named.find(row => row.name === 'w:cycle-first')?.position ?? null,
+        // 처음과 끝이 다른 실패 구간의 끝. 읽는 쪽이 사이의 실패 없이도 이어진 구간임을 알게 한다.
+        pruneStreakEnd: of('w:prune-first') === of('w:prune-latest') ? null : of('w:prune-latest'),
+        firstCycle: of('w:cycle-first'),
         pidCyclePins: named.filter(row => row.name.startsWith('w:cycle:')).map(row => row.position)};
     },
     // 통합 조회(전체 읽기와 같은 행: dispatch·중복 done 제외)에서 감시 정기 기록이 아닌 사건 위치를 after 뒤로 limit개.

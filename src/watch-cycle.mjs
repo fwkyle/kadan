@@ -101,10 +101,24 @@ export function cycleStatus(entries, worker, now, {windowMs = 24 * 60 * 60_000} 
 // 성공 뒤 끊기지 않은 실패가 48시간을 넘으면 주의다. 같은 날의 재시도 실패 3번은 하루치라 주의가 아니다.
 export const PRUNE_WARN_MS = 48 * 60 * 60_000;
 const PRUNE_DAY_MS = 24 * 60 * 60_000;
-// 기록에서 남기는 것은 마지막 기록과, 마지막 성공 뒤 첫 실패뿐이다. 대시보드 상태표(dashboard-state-store.mjs)도 이 둘만 고른다.
+// 두 실패 사이가 이보다 길면 감시기가 멈췄거나 정리를 꺼 둔 것으로 보고 새로 센다: 정상 간격 24시간 + 절전 여유 12시간.
+export const PRUNE_STREAK_GAP_MS = 36 * 60 * 60_000;
+// 앞 실패(previous, ms)와 이번 실패(t, ms)가 이어진 것인가. 시각이 거꾸로 갔으면 앞 시각을 믿지 않고 새로 센다.
+export const samePruneStreak = (previous, t) => previous != null && t >= previous && t - previous <= PRUNE_STREAK_GAP_MS;
+// 기록에서 남기는 것은 마지막 기록(last)과, 지금 이어지는 실패의 처음·끝(firstFailure·lastFailure)뿐이다.
+// 시각을 못 읽는 실패는 last만 바꾼다: 구간의 처음이 되면 뒤의 실패를 다음 성공까지 가린다.
+// 대시보드 상태표(dashboard-state-store.mjs)는 같은 규칙으로 이 세 기록만 골라 둔다. 사이의 실패가 빠진 목록이라
+// 간격을 다시 잴 수 없으므로, 골라 온 끝 기록에는 이어졌다는 표시(sameStreak, 원장에는 없다)를 붙여 넘긴다.
 export function advancePruneFacts(facts, entry) {
- return {last: entry, firstFailure: entry.error == null ? null : facts?.firstFailure ?? entry};
+ if (entry.error == null) return {last: entry, firstFailure: null, lastFailure: null};
+ const t = ms(entry.t);
+ if (t == null) return {firstFailure: null, lastFailure: null, ...facts, last: entry};
+ const same = entry.sameStreak || samePruneStreak(ms(facts?.lastFailure?.t), t);
+ return {last: entry, firstFailure: same ? facts.firstFailure : entry, lastFailure: entry};
 }
+// 설정을 읽을 마지막 순회. 시각이 깨진 순회는 근거로 쓰지 않는다. 상태표가 원문을 들고 있는 순회(w:cycle:<pid>)와 같은 조건이다.
+export const lastPruneCycle = entries => entries.findLast(e => e.kind === 'watch-cycle' && ms(e.t) != null
+ && Number.isFinite(Number(e.pid))) ?? null;
 const stampText = iso => {
  if (ms(iso) == null) return '시각 모름';
  const parts = new Intl.DateTimeFormat('en-US', {timeZone: 'Asia/Seoul', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'}).formatToParts(new Date(iso));
@@ -112,7 +126,7 @@ const stampText = iso => {
  return `${of('month')}/${of('day')} ${of('hour')}:${of('minute')}`;
 };
 const oneLine = text => { const line = String(text).replace(/\s+/g, ' ').trim(); return line.length > 100 ? `${line.slice(0, 100)}…` : line; };
-// cycle: 마지막 watch-cycle 기록(감시기 설정의 근거). 없으면 설정을 모르는 것이라 기록만으로 답한다.
+// cycle: lastPruneCycle이 고른 순회(감시기 설정의 근거). 없으면 설정을 모르는 것이라 기록만으로 답한다.
 export function pruneStatus({facts = null, cycle = null}, now) {
  if (cycle && !cycle.hierarchy) return {level: 'na', text: '안 함(감시기에 --hierarchy가 없음)'};
  if (cycle?.hierarchyPrune === 'off') return {level: 'na', text: '꺼 둠(--hierarchy-prune off)'};
@@ -122,8 +136,9 @@ export function pruneStatus({facts = null, cycle = null}, now) {
  if (last.error == null) return {level: 'ok', text: `${at} 성공(${last.removeCount ? `지움 ${last.removeCount}` : '지울 역할 없음'}, 남김 ${last.retainCount ?? '모름'})`};
  const failed = `${at} 실패(${oneLine(last.error)})`;
  // 실패 하나는 다음 차례(24시간)까지만 센다. 감시기가 꺼져 시도하지 않은 날을 실패가 이어진 날로 세지 않는다.
- const lasted = Math.min(now, ms(last.t) + PRUNE_DAY_MS) - ms(facts.firstFailure.t);
- return ms(last.t) != null && ms(facts.firstFailure.t) != null && lasted > PRUNE_WARN_MS
+ const first = ms(facts.firstFailure?.t), latest = ms(facts.lastFailure?.t);
+ const lasted = first == null || latest == null ? 0 : Math.min(now, latest + PRUNE_DAY_MS) - first;
+ return lasted > PRUNE_WARN_MS
   ? {level: 'warn', text: `${failed}, ${Math.floor(lasted / PRUNE_DAY_MS)}일 넘게 계속 실패`}
   : {level: 'ok', text: `${failed}, 다음 차례에 다시 시도`};
 }

@@ -17,7 +17,7 @@ import {readWindowSetting} from './window-setting.mjs';
 import {readSettings} from './runner-settings.mjs';
 import {SECRET_NAMES, resolveSecret, permissionWarnings, secretsDirPath} from './secrets.mjs';
 import {linkSkills} from './quickstart.mjs';
-import {advancePruneFacts, pruneStatus} from './watch-cycle.mjs';
+import {advancePruneFacts, lastPruneCycle, pruneStatus} from './watch-cycle.mjs';
 import {readStaleOpenWorks, staleOpenLine} from './stale-open-works.mjs';
 import {isDefaultHome, liveFloorReason, ALLOW_LIVE_FLOOR_ENV} from './live-floor-guard.mjs';
 
@@ -284,7 +284,7 @@ function checkHierarchyLock({home, systemLedger}) {
 function checkHierarchyPrune({systemLedger, now}) {
   const entries = systemLedger();
   const facts = entries.filter(entry => entry.kind === 'hierarchy-prune').reduce(advancePruneFacts, null);
-  const {level, text} = pruneStatus({facts, cycle: entries.findLast(entry => entry.kind === 'watch-cycle')}, now);
+  const {level, text} = pruneStatus({facts, cycle: lastPruneCycle(entries)}, now);
   return result(level, text, level === 'warn' ? 'kadan hierarchy prune  (바꾸지 않고 미리 보며 이유를 확인한다)' : '');
 }
 
