@@ -302,9 +302,13 @@ const warnings = {
   '모호': '!! 모호 — 짧은 head가 서로 다른 검수 커밋 둘 이상과 맞습니다. 더 긴 head를 주세요',
 };
 
+// 이 head의 pass가 빠져서 `다름`이면 "본 검수가 없다"는 말이 아래 `세지 않은 pass` 줄과 어긋나므로 따로 적는다.
+const DIFFERENT_WITHDRAWN = '!! 다름 — 이 PR head에 유효한 검수 pass가 없습니다(다른 커밋의 pass만 남음)';
+
 export function formatMergeCheck(r) {
   const lines = [];
-  if (warnings[r.result]) lines.push(warnings[r.result]);
+  const warning = r.result === '다름' && r.withdrawnPass ? DIFFERENT_WITHDRAWN : warnings[r.result];
+  if (warning) lines.push(warning);
   lines.push(`결과: ${r.result}`, `검수 SHA: ${r.reviewSha ?? '-'}`, `PR head: ${r.head}`);
   if (r.review) {
     lines.push(`검수 실행: ${r.review.key} (SHA 출처: ${r.review.source ?? '없음'})`);

@@ -226,6 +226,20 @@ test('안내 줄: 이 head의 pass가 빠져 막혔을 때만 그 카드와 푸�
   assert.deepEqual(hint(), [], '이미 다시 pass를 냈고 다른 이유로 막혔다');
 });
 
+test('다름 경고: 이 head의 pass가 빠진 경우에는 본 검수가 없다고 하지 않는다', t => {
+  const r = rig(t), lines = () => formatMergeCheck(r.check()).split('\n');
+  const hints = () => lines().filter(line => line.startsWith('세지 않은 pass:')).length;
+  r.review(Y, 'pass', OLD);
+  assert.equal(lines()[0], '!! 다름 — 이 PR head를 본 검수가 없습니다(다른 커밋의 pass만 있음)');
+  assert.equal(hints(), 0);
+  for (const sha of [NONE, H]) {
+    r.review(X, 'pass'); r.review(X, 'exception', sha);
+    assert.equal(r.check().result, OTHER[0]);
+    assert.equal(lines()[0], '!! 다름 — 이 PR head에 유효한 검수 pass가 없습니다(다른 커밋의 pass만 남음)');
+    assert.equal(hints(), 1);
+  }
+});
+
 // ── 전수 대조: 고치기 전 판정은 exception을 아예 세지 않았으므로, 그 줄을 뺀 입력의 판정과 같다 ──
 const PEOPLE = [{role: null}, {role: X}, {role: Y}, {role: Y, reportedRole: X}];
 const who = review => JSON.stringify([review.reportedRole ?? null, review.role]);
