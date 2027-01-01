@@ -2,6 +2,7 @@
 // PR head는 입력이다(슈퍼감독이 `gh pr view --json headRefOid`로 갖고 있는 값). 카단은 GitHub를 부르지 않는다.
 // 판정: 같음 / 같음(기각 있음) / 같은 커밋 검수 changes / 다름 / 모호 / 검수 SHA 없음 / 검수 pass 없음.
 // 같은 검수자가 같은 커밋에 pass를 낸 뒤 exception(검수 중단)을 내면 그 pass는 세지 않는다(withdrawPasses).
+// 커밋을 적지 않은 exception은 앞서 낸 pass를 커밋과 상관없이 모두 세지 않게 한다.
 // `같음(기각 있음)`은 검수자 한 명의 changes가 review-dismiss 기록으로 기각된 경우뿐이다(조건은 review-dismissal.mjs).
 // 10배 점검: CLI 명령(mergeCheck·latestPassReview)은 원장을 한 번 훑어 검증하되 업무에 연결된 줄만 본문을 받고,
 // 카드는 연결된 것만 읽는다(나머지는 주소만). 훑는 시간은 원장에, 메모리는 줄마다 쥐는 짧은 칸과 카드 주소 수에 비례한다.
@@ -157,6 +158,7 @@ function roleGroupKey(review, index) {
 const WITHDRAWN = 'withdrawn';
 
 // 같은 묶음(roleGroupKey)이 같은 커밋에 뒤이어 exception을 낸 pass를 무효로 표시한다. reviews는 최근 것부터다.
+// 커밋 없는 exception은 어느 커밋의 검수를 멈춘 것인지 모르므로 앞선 pass를 커밋 유무·값과 상관없이 모두 무효로 본다.
 // changes는 건드리지 않고, exception보다 나중에 낸 pass도 그대로다. 다시 불러도 결과가 같다.
 // 10배 점검: 목록을 한 번 훑고, pass마다 그 묶음의 exception만 견준다(상주 대시보드도 부르는 경로).
 function withdrawPasses(reviews) {
@@ -167,7 +169,7 @@ function withdrawPasses(reviews) {
     if (!stopped.has(group)) stopped.set(group, []);
     const shas = stopped.get(group);
     if (review.outcome === 'exception') shas.push(review.sha);
-    else if (shas.some(sha => sameCommit(sha, review.sha))) return {...review, outcome: WITHDRAWN};
+    else if (shas.some(sha => !sha || sameCommit(sha, review.sha))) return {...review, outcome: WITHDRAWN};
     return review;
   });
 }
@@ -269,7 +271,12 @@ export function mergeCheck(workKey, {head} = {}, {home, readWork = () => new Wor
 // 읽어 온 재료로 판정한다. 전체 읽기와 연결된 것만 읽기가 같은 판정을 쓴다(시험이 둘을 맞춘다).
 export function judgeWork({home, workKey, headSha, work, center, generationRows}) {
   const byKey = indexCardsByKey(center.cards);
-  const base = {workKey, head: headSha, ...judgeReviews(reviewsFromCenter(center, work, byKey), headSha)};
+  const reviews = reviewsFromCenter(center, work, byKey);
+  // 이 head에 낸 pass가 무효가 됐고 그 검수자가 다시 pass를 내지 않은 것. 안내 줄에만 쓰고 판정에는 쓰지 않는다.
+  const onHead = outcome => reviews.filter(r => r.outcome === outcome && sameCommit(r.sha, headSha));
+  const live = new Set(onHead('pass').map(roleGroupKey));
+  const lost = onHead(WITHDRAWN).find((r, i) => !live.has(roleGroupKey(r, i)));
+  const base = {workKey, head: headSha, ...judgeReviews(reviews, headSha), ...(lost ? {withdrawnPass: lost.key} : {})};
   // 기각 길은 "같은 커밋 검수 changes"일 때만 열린다. 그 밖의 결과는 기록이 있어도 그대로 둔다.
   if (base.result !== '같은 커밋 검수 changes') return base;
   const judged = judgeDismissal({
@@ -295,12 +302,21 @@ const warnings = {
   '모호': '!! 모호 — 짧은 head가 서로 다른 검수 커밋 둘 이상과 맞습니다. 더 긴 head를 주세요',
 };
 
+// 이 head의 pass가 빠져서 `다름`이면 "본 검수가 없다"는 말이 아래 `세지 않은 pass` 줄과 어긋나므로 따로 적는다.
+const DIFFERENT_WITHDRAWN = '!! 다름 — 이 PR head에 유효한 검수 pass가 없습니다(다른 커밋의 pass만 남음)';
+
 export function formatMergeCheck(r) {
   const lines = [];
-  if (warnings[r.result]) lines.push(warnings[r.result]);
+  const warning = r.result === '다름' && r.withdrawnPass ? DIFFERENT_WITHDRAWN : warnings[r.result];
+  if (warning) lines.push(warning);
   lines.push(`결과: ${r.result}`, `검수 SHA: ${r.reviewSha ?? '-'}`, `PR head: ${r.head}`);
   if (r.review) {
     lines.push(`검수 실행: ${r.review.key} (SHA 출처: ${r.review.source ?? '없음'})`);
+  }
+  // 통과가 아닐 때만, 이 head의 pass가 왜 빠졌고 어떻게 다시 세는지 알린다.
+  if (r.withdrawnPass && r.result !== '같음' && r.result !== DISMISSED_RESULT) {
+    lines.push(`세지 않은 pass: ${r.withdrawnPass} — 같은 검수자가 그 뒤에 exception(검수 중단)을 등록했습니다. `
+      + '다시 세려면 같은 검수자가 새 검수 실행에서 --sha <40자리 커밋>을 붙인 pass를 등록하세요');
   }
   for (const d of r.dismissed ?? []) {
     lines.push(`기각된 changes: ${d.execution} (역할 ${d.role}, SHA ${d.sha})`);
