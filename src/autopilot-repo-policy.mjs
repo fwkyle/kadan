@@ -109,6 +109,21 @@ export function readPolicy(home) {
 const toDisk = repos => Object.fromEntries(Object.entries(repos).map(([key, e]) =>
   [key, Object.fromEntries(Object.entries(e).filter(([name, v]) => !(CLEAR_FIELDS.includes(name) && v == null)))]));
 
+// 원장 기록 뒤 파일 바꾸기만 실패했을 때: 원장에 적용되지 않았다는 사건(`applied: false`)을 한 줄 더 남기고 알릴 오류를 만든다.
+// 두 번째 기록도 실패하면 원장에는 바뀐 것으로만 남으므로 그 사실을 안내에 넣는다. HTTP 문구와 원장에는 경로 없이 오류 코드만 쓴다.
+function notAppliedError(error, file, event, record) {
+  const codeOf = e => e?.code ?? '알 수 없음';
+  let ledger = '';
+  if (record) {
+    try {
+      record({...event, applied: false, failure: codeOf(error), t: new Date().toISOString()});
+      ledger = '. 원장에도 적용되지 않았다고 남겼습니다';
+    } catch (second) { ledger = `. 적용되지 않았다는 기록도 실패해(${codeOf(second)}) 원장에는 바뀐 것으로만 남아 있습니다`; }
+  }
+  const text = `Autopilot 저장소 정책 파일 바꾸기에 실패해(${codeOf(error)}) 변경이 적용되지 않았습니다. 이전 설정 그대로입니다${ledger}`;
+  return new AutopilotRepoPolicyError(`${text} (${file}: ${error.message})`, text);
+}
+
 // 쓰기는 한 곳이다: 잠금 → 읽기 → mutate(current) → 임시 파일 → 원장 기록 → rename. mutate가 {repos, event, result}를 돌려준다.
 // 원장에 먼저 적는다: 기록이 실패하면 정책도 바뀌지 않는다(원장에 없는 완화된 설정으로 관문이 통과하지 않게).
 function updatePolicy(home, mutate, {record}) {
@@ -125,13 +140,15 @@ function updatePolicy(home, mutate, {record}) {
     const file = policyPath(home), tmp = `${file}.${process.pid}.tmp`;
     const cards = current.rawCards !== undefined ? {cards: current.rawCards} : {};
     const text = JSON.stringify({version: 2, repos: toDisk(next.repos), legacy: current.legacy, ...cards}, null, 2) + '\n';
+    let recorded = false;
     try {
       fs.writeFileSync(tmp, text, {mode: 0o600});
       record?.(next.event);
+      recorded = true;
       fs.renameSync(tmp, file);
     } catch (error) {
       try { fs.unlinkSync(tmp); } catch { /* 못 지워도 원래 오류를 알린다. 정책 파일은 그대로다 */ }
-      throw error;
+      throw recorded ? notAppliedError(error, file, next.event, record) : error;
     }
     return next.result;
   } finally {

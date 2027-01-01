@@ -486,13 +486,138 @@ test('present 스냅숏 쓰기 실패: 표시 파일도 못 쓰면 조용히 넘
   breakSnapshot(f);
   const realWrite = fs.writeFileSync;
   fs.writeFileSync = (file, ...rest) => {
-    if (String(file).endsWith('server-sessions-save-failed')) throw Object.assign(new Error('full'), {code: 'ENOSPC'});
+    if (path.basename(String(file)).startsWith('server-sessions-save-failed'))
+      throw Object.assign(new Error('full'), {code: 'ENOSPC'});
     return realWrite(file, ...rest);
   };
   try { presentCycle(f, NOW, {warn: line => warnings.push(line)}); } finally { fs.writeFileSync = realWrite; }
   assert.equal(f.calls.notices.length, 1);
   assert.equal(f.calls.records.length, 1);
   assert.equal(warnings.length, 1);
+});
+
+// 저장 실패도 원장 기록과 알림을 따로 센다(KDN-TODO-1181): 못 남긴 쪽만 다음 실패 주기에 보완하고, 회복은 실패를 남긴 쪽에만 남긴다.
+test('저장 실패: 첫 원장 기록이나 첫 알림만 실패하면 다음 실패 주기에 그쪽만 한 번 보완한다', () => {
+  for (const [name, first] of [['record', [0, 1]], ['notify', [1, 0]]]) {
+    const f = fixture(), repair = breakSnapshot(f), warnings = [];
+    const counts = () => [f.calls.records.length, f.calls.notices.length];
+    failFirst(f, name, 1);
+    presentCycle(f, NOW, {warn: line => warnings.push(line)});
+    assert.deepEqual(counts(), first, name);
+    assert.deepEqual(warnings, [`서버 세션 목록 저장 상태 ${name === 'record' ? '원장 기록' : '알림 전달'} 실패`]);
+    for (const minute of [1, 2, 61, 125]) {
+      presentCycle(f, minuteOf(minute));
+      assert.deepEqual(counts(), [1, 1], name);
+    }
+    repair();
+    for (const minute of [126, 127]) presentCycle(f, minuteOf(minute));
+    assert.deepEqual(f.calls.records.map(e => e.result), ['save-failed', 'save-recovered'], name);
+    assert.equal(f.calls.notices.length, 2, name);
+  }
+});
+
+test('저장 실패: 한쪽만 남긴 채 바로 풀리면 회복도 그쪽에만 남긴다', () => {
+  for (const [name, results, notices] of [['record', [], 2], ['notify', ['save-failed', 'save-recovered'], 0]]) {
+    const f = fixture(), repair = breakSnapshot(f);
+    failFirst(f, name, 1);
+    presentCycle(f, NOW, {warn: () => {}});
+    repair();
+    for (const minute of [1, 2]) presentCycle(f, minuteOf(minute));
+    assert.deepEqual(f.calls.records.map(e => e.result), results, name);
+    assert.equal(f.calls.notices.length, notices, name);
+  }
+});
+
+test('저장 실패: 원장·알림이 모두 실패하면 표시를 만들지 않고 다음에 다시 남긴다. 남긴 적 없는 실패는 회복도 없다', () => {
+  for (const recoverFirst of [false, true]) {
+    const f = fixture(), repair = breakSnapshot(f);
+    failFirst(f, 'record', 1); failFirst(f, 'notify', 1);
+    presentCycle(f, NOW, {warn: () => {}});
+    assert.equal(fs.existsSync(path.join(f.home, 'server-sessions-save-failed')), false);
+    if (!recoverFirst) presentCycle(f, minuteOf(1));
+    repair();
+    presentCycle(f, minuteOf(2));
+    assert.deepEqual(f.calls.records.map(e => e.result), recoverFirst ? [] : ['save-failed', 'save-recovered']);
+    assert.equal(f.calls.notices.length, recoverFirst ? 0 : 2);
+  }
+});
+
+const SAVE_MARK = 'server-sessions-save-failed';
+const saveResults = f => f.calls.records.map(e => e.result);
+const saveMarks = f => fs.readdirSync(f.home).filter(name => name.startsWith(SAVE_MARK));
+
+// 실제 알림 함수(reviveOps.notify)는 실패해도 던지지 않고 {error}를 돌려준다.
+test('저장 실패·복원 오류: 알림 함수가 오류를 돌려주면 전달 실패다. 다음 주기에 한 번 보완하고 회복도 남긴다', () => {
+  for (const restore of [false, true]) {
+    const f = fixture(), repair = restore ? () => {} : breakSnapshot(f), warnings = [], notify = f.ops.notify;
+    const warn = line => warnings.push(line);
+    let calls = 0;
+    f.ops.notify = message => {
+      if (++calls === 1) return {via: 'system', error: '시스템 알림 실패(주입)', reason: ''};
+      notify(message);
+      return {via: 'system', error: null, reason: ''};
+    };
+    const failing = minute => restore ? missingCycle(f, minuteOf(minute), {read: locked, warn})
+      : presentCycle(f, minuteOf(minute), {warn});
+    const counts = () => [f.calls.records.length, f.calls.notices.length];
+    failing(0);
+    assert.deepEqual(counts(), [1, 0]);
+    assert.deepEqual(warnings, [`${restore ? '서버 복원 실패 사유' : '서버 세션 목록 저장 상태'} 알림 전달 실패`]);
+    for (const minute of [1, 2]) failing(minute);
+    assert.deepEqual(counts(), [1, 1], '못 보낸 알림만 한 번 보완한다');
+    repair();
+    for (const minute of [3, 4]) presentCycle(f, minuteOf(minute));
+    assert.deepEqual(counts(), [2, 2], '회복은 원장과 알림에 한 번씩');
+  }
+});
+
+test('저장 실패: 표시를 쓰다 디스크가 가득 차도 빈 표시가 남지 않아, 자리가 나면 못 남긴 원장을 보완한다', () => {
+  const f = fixture(), repair = breakSnapshot(f), realWrite = fs.writeFileSync;
+  failFirst(f, 'record', 1);
+  fs.writeFileSync = (file, ...rest) => {
+    if (!path.basename(String(file)).startsWith(SAVE_MARK)) return realWrite(file, ...rest);
+    realWrite(file, ''); // 파일은 열렸고 쓰기에서 실패했다.
+    throw Object.assign(new Error('full'), {code: 'ENOSPC'});
+  };
+  try { presentCycle(f, NOW, {warn: () => {}}); } finally { fs.writeFileSync = realWrite; }
+  assert.deepEqual(saveMarks(f), [], '빈 표시도 임시 파일도 남지 않는다');
+  for (const minute of [1, 2]) presentCycle(f, minuteOf(minute));
+  assert.equal(fs.statSync(path.join(f.home, SAVE_MARK)).mode & 0o777, 0o600);
+  repair();
+  for (const minute of [3, 4]) presentCycle(f, minuteOf(minute));
+  assert.deepEqual(saveResults(f), ['save-failed', 'save-recovered']);
+});
+
+test('저장 실패: 비었거나 깨진 표시는 남긴 것으로 보지 않고 다시 남긴 뒤 한 번으로 묶는다', () => {
+  for (const broken of ['', '{', 'null', '2026-11-09', '{"recorded":"yes"}']) {
+    const f = fixture(), repair = breakSnapshot(f), label = JSON.stringify(broken);
+    fs.writeFileSync(path.join(f.home, SAVE_MARK), broken);
+    for (const minute of [0, 1]) presentCycle(f, minuteOf(minute));
+    assert.deepEqual([f.calls.records.length, f.calls.notices.length], [1, 1], label);
+    repair();
+    for (const minute of [2, 3]) presentCycle(f, minuteOf(minute));
+    assert.deepEqual(saveResults(f), ['save-failed', 'save-recovered'], label);
+  }
+});
+
+test('저장 실패: 표시 자리가 폴더라 읽지도 쓰지도 못하면 조용히 넘기지 않고 경고하며 계속 남긴다', () => {
+  const f = fixture(), warnings = [];
+  breakSnapshot(f);
+  fs.mkdirSync(path.join(f.home, SAVE_MARK));
+  for (const minute of [0, 1]) presentCycle(f, minuteOf(minute), {warn: line => warnings.push(line)});
+  assert.deepEqual([f.calls.records.length, f.calls.notices.length], [2, 2]);
+  assert.deepEqual(warnings, Array(2).fill('서버 세션 목록 저장 실패 표시 저장 실패'));
+  assert.deepEqual(saveMarks(f), [SAVE_MARK], '임시 파일이 남지 않는다');
+});
+
+test('저장 실패: 옛 판이 시각만 적어 둔 표시는 이미 남긴 것으로 읽어 다시 울리지 않는다', () => {
+  const f = fixture(), repair = breakSnapshot(f);
+  fs.writeFileSync(path.join(f.home, 'server-sessions-save-failed'), new Date(NOW).toISOString() + '\n');
+  presentCycle(f, minuteOf(1));
+  assert.deepEqual([f.calls.records.length, f.calls.notices.length], [0, 0]);
+  repair();
+  presentCycle(f, minuteOf(2));
+  assert.deepEqual(f.calls.records.map(e => e.result), ['save-recovered']);
 });
 
 // 감독 자동 복원 오류(KDN-TODO-1177): 이어지는 동안 사유마다 한 번, 풀리면 한 번.

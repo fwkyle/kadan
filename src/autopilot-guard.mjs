@@ -13,7 +13,7 @@ import {LEVEL_FULL} from './autopilot-terms.mjs';
 // - `trash`: `window`와 같다. 하위 명령 없음(사용법 출력)·`show`만 통과. `set`·`clear`와 모르는 것은 거절(휴지통 자리를 KADAN_HOME 밖으로 바꾸지 못하게).
 // - `runners`: 하위 명령 없음(사용법)·`show`·`report`·`compare show`·`--out` 없는 `export`·`migrate --dry-run`만 통과.
 //   `migrate`(이주·`--undo`)는 쓰기다. `--dry-run`은 값 없이 쓴 것만 읽기로 본다(`--dry-run false` 같은 값은 읽기가 아니다).
-//   `set`·`runner`·`model`·`block`·`preset`·`import`·`fallback`·`favorite`·`init`·`compare on|off`·`export --out`은 거절.
+//   `set`·`runner`·`model`·`block`·`unblock`·`preset`·`import`·`fallback`·`favorite`·`init`·`compare on|off`·`export --out`은 거절.
 //   예외(2026-11-24 kyle): `export --out`을 뺀 쓰기는 `--quote "<kyle 원문>"`이 비어 있지 않으면 통과하고, 명령이 설정 변경 사건(`runner-settings`)에
 //   원문·`viaChat: true`·쓴 역할(by)을 남긴다. `export --out`은 원장 사건이 없어 원문을 남길 수 없으므로 `--quote`로도 거절한다.
 // - `limit`: `run`·`status`·사용법은 통과. `set`(기준 개수 등 기계 설정 쓰기)은 거절.

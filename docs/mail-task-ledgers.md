@@ -15,7 +15,7 @@
 | 시스템 | 세션 시작·종료, 감시 등 운영 사건 | `system/events.jsonl` |
 
 비교 모드의 `compare-pick`(회차·프리셋 선택 예약)과 Autopilot의 `autopilot-note`(대신 정한 것·보류·관문·머지·시작 기록)도 시스템 사건이다.
-`kadan autopilot repo`가 저장소별 Autopilot 중 자동 머지 정책을 바꿀 때 남기는 `autopilot-repo-policy`(`repo`·`before`·`after`·`by`·`t`. `before`·`after`는 각각 `{deployBranch, nightMerge, requiredChecks, mergeGate}`이고 비어 있는 칸은 `null`이다. 역할 세션이 kyle 원문을 옮겨 썼으면 `quote`·`viaChat`도 있다)도 시스템 사건이다. `kadan autopilot source`는 없어졌다(2026-11-03, 고정 온톨로지 폴더로 대체). 켜짐 계산(`autopilot` 사건)과 섞지 않는다.
+`kadan autopilot repo`가 저장소별 Autopilot 중 자동 머지 정책을 바꿀 때 남기는 `autopilot-repo-policy`(`repo`·`before`·`after`·`by`·`t`. `before`·`after`는 각각 `{deployBranch, nightMerge, requiredChecks, mergeGate}`이고 비어 있는 칸은 `null`이다. 역할 세션이 kyle 원문을 옮겨 썼으면 `quote`·`viaChat`도 있다)도 시스템 사건이다. 원장에 먼저 적고 정책 파일을 바꾸므로, 파일 바꾸기만 실패하면 같은 칸에 `applied: false`·`failure`(오류 코드)를 더한 사건을 한 줄 더 남긴다. 이 줄은 같은 저장소의 직전 정책 변경 시도가 적용되지 않았고 정책 파일의 그 저장소 값은 `before` 그대로라는 뜻이다. 두 줄은 따로 기록하므로 그 사이에 다른 종류의 사건이 들어올 수 있다. 이 줄마저 못 남기면 원장에는 바뀐 것으로만 남고, 명령과 화면의 오류 안내가 그 사실을 알린다. `kadan autopilot source`는 없어졌다(2026-11-03, 고정 온톨로지 폴더로 대체). 켜짐 계산(`autopilot` 사건)과 섞지 않는다.
 카드 발령 `send`는 당시 세션의 `settingsPreset`, `compareMode`, `pickId`, `runnerChoice`와
 검수 대상 `reviewFor`를 보존한다. 보고서는 이 전달 사건으로 귀속을 읽고 현재 PID로 과거를 추정하지 않는다.
 

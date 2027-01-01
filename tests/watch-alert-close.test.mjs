@@ -42,9 +42,9 @@ function makeWorld(cards = [card('a')]) {
 // legacyCalls: 호출 기록에 정식 실행 주소가 없던 옛 감시기.
 // work(순회)·pause(순회): 그 순회가 일한 시간·쉰 시간(ms). 둘 다 벽시계와 재는 시계를 같이 움직인다(실제 맥과 같다).
 async function watch(world, {from = 0, cycles, onCycle = () => {}, alive = () => true, pid = () => 1, screen = working,
-  outcome = () => 'ok', work = () => 0, pause = () => MIN, record = () => {}, judge = true, machineMemory = null, legacyCalls = false, ...options}) {
+  outcome = () => 'ok', work = () => 0, asleep = () => 0, pause = () => MIN, record = () => {}, judge = true, machineMemory = null, legacyCalls = false, ...options}) {
   const controller = new AbortController(), records = [], mails = [], user = [], checks = [];
-  let at = epoch + from * MIN, cycle = 0;
+  let at = epoch + from * MIN, cycle = 0, sleptMs = 0;
   const minute = () => Math.round((at - epoch) / MIN);
   const write = e => { const row = {t: new Date(at).toISOString(), ...e}; records.push({...row, minute: minute()}); world.entries.push(row); record(row); };
   const ai = {reports: {retire: () => {}}, run: async ({source, role, session, taskId, executionKey}) => {
@@ -58,7 +58,9 @@ async function watch(world, {from = 0, cycles, onCycle = () => {}, alive = () =>
   try {
     await runWatch({signal: controller.signal, intervalMs: MIN, stallN: 2, stallAfterMs: 5 * MIN, parents, routes: new Map(), superRole: BOSS,
       ...(judge ? {judgeCmd: 'fake', ai} : {}), machineMemory, now: () => at, measure: () => at - epoch, record: write,
-      floor: {list: () => { at += work(cycle); return [...(alive(minute()) ? [{session: S, pid: pid(minute())}] : []),
+      // 순회 도중 잠든 시간(asleep)은 벽시계·재는 시계에만 더해지고 깨어 있던 시계에서는 빠진다.
+      awakeNow: () => at - epoch - sleptMs,
+      floor: {list: () => { const slept = asleep(cycle); sleptMs += slept; at += slept + work(cycle); return [...(alive(minute()) ? [{session: S, pid: pid(minute())}] : []),
         {session: `kadan-${BOSS}`, pid: 2}]; },
       read: session => session === S ? screen(minute()) : working(minute())},
       readEntries: () => { if (!cycle) onCycle(minute(), world); return [...world.entries]; }, readCards: () => world.cards, readWorks: () => [],
@@ -640,6 +642,30 @@ test('F14 순회 사이에 오래 멈춘 것(맥북 덮개)은 지금처럼 잠�
   const edge = extra => watch(makeWorld(), {cycles: 5, judge: false, screen: frozen, work: () => 2 * MIN, pause: () => 3 * MIN + extra});
   assert.ok(has(await edge(0), '정체'));
   assert.ok(!has(await edge(1), '정체'));
+});
+
+// 둘째 순회에 21분을 끼워 넣는다. 깨어 있던 시간이 기준(정체 5분·멈춤 4분)보다 짧은 동안 울리면 안 된다.
+test('KDN-TODO-1031 순회 도중 맥이 잠든 시간은 일한 시간이 아니다: 정체·멈춤이 울리지 않고, 깨어서 일한 21분은 울린다', async () => {
+  const mid = c => c === 1 ? 21 * MIN : 0;
+  for (const [kind, screen] of [['정체', frozen], ['멈춤', prompt]]) {
+    const run = more => watch(makeWorld(), {cycles: 4, judge: false, screen, ...more});
+    assert.ok(!has(await run({}), kind), `${kind} 잠들지 않음`);
+    assert.ok(!has(await run({asleep: mid}), kind), `${kind} 순회 도중 21분 잠듦`);
+    assert.ok(has(await run({work: mid}), kind), `${kind} 깨어서 21분 일함`);
+    assert.ok(has(await run({asleep: mid, awakeNow: () => null}), kind), `${kind} 시계를 못 읽으면 예전처럼 센다`);
+    assert.ok(has(await run({asleep: mid, cycles: 12}), kind), `${kind} 잠든 뒤에도 진짜 멈춰 있으면 울린다`);
+  }
+});
+
+test('KDN-TODO-1031 원장 잠금으로 건너뛴 순회 도중에 잠들어도 일한 시간으로 세지 않는다', async () => {
+  const busy = Object.assign(new Error('database is locked'), {errcode: 5});
+  for (const [timing, expected] of [['asleep', false], ['work', true]]) {
+    let n = 0;
+    const out = await watch(makeWorld(), {cycles: 4, judge: false, screen: frozen,
+      [timing]: c => c === 1 ? 21 * MIN : 0,
+      readDecisions: () => { if (n++ === 1) throw busy; return []; }});
+    assert.equal(has(out, '정체'), expected, timing);
+  }
 });
 
 test('F14 원장 잠금으로 건너뛴 느린 순회도 일한 시간으로 뺀다', async () => {

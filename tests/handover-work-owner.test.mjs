@@ -266,14 +266,19 @@ test('F15 과거 원장이 손상되면 목록·후속·상세가 함께 저장�
   }
 });
 
-test('F15 결정 기록만 못 읽은 화면 수집은 원장이 온전하므로 후속 담당과 첫 처리 시각이 그대로다', t => {
+test('F15 결정 기록만 못 읽은 화면 수집은 원장이 온전하므로 후속 담당이 그대로이고, 이력이 있으면 첫 처리 시각도 그대로다', t => {
   const f = handled(t), {history, ...rest} = f.works.get(WORK);
   // 대시보드 수집처럼 이력 대신 사실만 든 업무와 수집 때 읽은 재료를 넘긴다(tree-wall.mjs).
   const works = [{...rest, workFacts: workFactsFromHistory(history)}];
   for (const decisionError of [undefined, '결정 이력 손상']) {
     const inputs = readOperationsFlowInputs(f.home, works, {decisionError});
     const {followup, timing} = operationsFlowSummaries(f.home, works, {inputs}).get(WORK);
-    assert.deepEqual([followup.owner, timing.supervisorFollowupMs], [B, 2 * MIN], String(decisionError));
+    // 첫 처리 시각은 이력을 든 업무에서만 잰다(KDN-TODO-1183).
+    assert.deepEqual([followup.owner, timing.supervisorFollowupMs], [B, null], String(decisionError));
+    const full = [{...rest, history}], read = readOperationsFlowInputs(f.home, full, {decisionError});
+    const measured = operationsFlowSummaries(f.home, full, {inputs: read}).get(WORK);
+    assert.deepEqual([measured.followup.owner, measured.timing.supervisorFollowupMs], [B, 2 * MIN],
+      String(decisionError));
   }
 });
 
