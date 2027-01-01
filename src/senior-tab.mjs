@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {effectiveWindow} from './window-setting.mjs';
+import {scrubForAI} from './explain-input.mjs';
 import {assertNotLiveRottie} from './live-floor-guard.mjs';
 import {parseRottieCreateEvidence, runRottie} from './rottie-cli.mjs';
 
@@ -66,6 +67,15 @@ export function writeTabState(dir, state) {
 }
 
 const reasonOf = error => error?.code || error?.message || String(error);
+// 닫기 실패의 이유: 코드만으로는 로티 서버의 실패인지 CLI 응답 없음·끊김인지 가를 수 없어 문구도 남긴다(KDN-TODO-013).
+// 문구에 섞인 비밀값은 자르기 전에 가리고, 정리 줄에 들어가게 한 줄로 줄인다. RottieFloorError의 문구는 이미 코드로 시작한다.
+const CLOSE_REASON_MAX = 300;
+function closeReasonOf(error) {
+  const code = error?.code, message = String(error?.message ?? '');
+  const text = code && message && !message.startsWith(`${code}:`) ? `${code}: ${message}` : message || reasonOf(error);
+  const line = scrubForAI(text).replace(/\s+/gu, ' ').trim();
+  return line.length > CLOSE_REASON_MAX ? line.slice(0, CLOSE_REASON_MAX) + '…' : line;
+}
 
 export function seniorTabEnabled(env) {
   const value = env[SENIOR_TAB_ENV];
@@ -130,7 +140,7 @@ export function closeSeniorTab(opened) {
   try {
     call(['terminal', 'close', ...target]);
   } catch (error) {
-    return {tab: 'close-failed', tabReason: reasonOf(error)};
+    return {tab: 'close-failed', tabReason: closeReasonOf(error)};
   }
   // show가 NOT_FOUND일 때만 사라진 것이다. 다른 오류는 남았는지 모르므로 자기 id를 remove해 본다(재시도는 없다).
   let reason = 'removed-after-close';
@@ -142,7 +152,7 @@ export function closeSeniorTab(opened) {
     call(['terminal', 'remove', ...target]);
     return {tab: 'closed', tabReason: reason};
   } catch (error) {
-    return {tab: 'close-failed', tabReason: `remove: ${reasonOf(error)}`};
+    return {tab: 'close-failed', tabReason: `remove: ${closeReasonOf(error)}`};
   }
 }
 

@@ -164,7 +164,7 @@ export function readOperationsFlowInputs(home,works,snapshot={},given=null){
  const automatic=readAutomaticInputs(home,works);
  const transfers=transfersOf(sources);
  return {sources,histories,automatic,works:captured,transfers,
-  supervisorFollowups:readSupervisorFollowups(home,captured,automatic,transfers)};
+  supervisorFollowups:readSupervisorFollowups(captured,automatic,transfers)};
 }
 // 확정된 인계. 이미 읽은 원장 행에서 고른다(다시 읽지 않는다). 10배여도 메모리의 행을 한 번 거르고 인계 수만큼만 남긴다.
 // 손상된 줄이 있으면 eventReader처럼 아무 인계도 쓰지 않는다(목록·후속·상세가 함께 저장된 책임으로 닫힌다).
@@ -188,25 +188,22 @@ const handledBySupervisor=(work,terminalAt,transfers)=>h=>Date.parse(h.at)>Date.
 // 자동 전달이 멈추고 감독의 판단을 기다리는 상태.
 const AUTOMATIC_STOPS=['pass','gate','boundary','limit','exception'];
 // 자동 왕복이 끝난 뒤 담당 감독이 처음 남긴 갱신·완료·취소 시각. 종결 시각과 현재 담당에 따라 달라지는 조회라
-// 사실로 들 수 없어, 읽기 snapshot 안에서 그 업무 이력만 흘려 읽어 시각 하나만 남긴다(이력은 보관하지 않는다).
+// 사실로 들 수 없다. 이력을 든 업무(상세·work show·work list)에서만 재고, 이력 없는 대시보드 요약은 재지 않는다: 멈춘 업무가
+// 쌓이면 수집할 때마다 그 이력을 통째로 읽게 되는데 요약에는 이 값을 쓰는 곳이 없다(KDN-TODO-1183).
 function terminalAtOf(rows){
  const automatic=rows.at(-1)||null;
  return {automatic,terminalAt:rows.find(e=>e.current?.key===automatic?.current?.key&&
   AUTOMATIC_STOPS.includes(e.status))?.at||null};
 }
-function readSupervisorFollowups(home,works,automaticByWork,transfers){
+function readSupervisorFollowups(works,automaticByWork,transfers){
  const found=new Map();
  for(const work of works){
+  if(!work.history)continue;
   const rows=automaticByWork.get(work.key);
   if(!rows||rows instanceof Error||!rows.length)continue;
   const {automatic,terminalAt}=terminalAtOf(rows);
   if(!automatic||!AUTOMATIC_STOPS.includes(automatic.status)||!terminalAt)continue;
-  // 관문은 열린 업무가 답을 기다리는 동안이라, 요약을 수집할 때마다 이력을 통째로 읽지 않는다. 처리 시간은 이력을 든 상세에서만 잰다.
-  if(automatic.status==='gate'&&!work.history)continue;
-  try{
-   const history=work.history??readStream(home,`works/${work.key}/events.jsonl`);
-   found.set(work.key,history.find(handledBySupervisor(work,terminalAt,transfers))?.at);
-  }catch{/* 읽기 실패는 아래 followupFor가 옛 방식으로 다시 시도해 같은 오류를 낸다 */}
+  found.set(work.key,work.history.find(handledBySupervisor(work,terminalAt,transfers))?.at);
  }
  return found;
 }

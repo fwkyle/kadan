@@ -35,6 +35,7 @@ import { floor } from "../floor.mjs";
 import { appendLedger, ledgerHome, readLedger } from "../ledger.mjs";
 import { runWatch } from "../watch-runner.mjs";
 import { createStoppedWatch } from "../watch-stopped.mjs";
+import { readAwakeMs } from "../awake-clock.mjs";
 import {createMachineMemoryWatch, readOngoingMachineAlert} from '../watch-machine-memory.mjs';
 import { die, sessionName, lastStartFor, recordedPid } from "../cli-basics.mjs";
 import { guardedSend } from "../cli-guarded-send.mjs";
@@ -562,6 +563,7 @@ export function cmdWatch(argv, flags) {
     sleepingNotify: message => systemNotify(message, spawnSync),
     stoppedWatch: createStoppedWatch({home: ledgerHome(), intervalMs: intervalSeconds * 1000,
       notify: message => systemNotify(message, spawnSync)}),
+    awakeNow: () => readAwakeMs(),
     ...senders,
     // 감시AI는 수집 손잡이를 받는다. 책임 판정에는 판독기의 주소 해석(손잡이 그대로)을 쓴다.
     ai: flags['judge-cmd']
