@@ -21,6 +21,8 @@ export const PRUNE_GRACE_MS = 24 * 60 * 60_000;
 // 보류(archived)는 화면에서 진행 전으로 세지만, 관계표 정리는 예전처럼 끝난 카드로 본다.
 // 상태 이름 정리(2026-10-05 [kyle])는 화면 묶음만 바꾸고 역할 정리 판단은 바꾸지 않는다.
 const closedForPrune = state => isEnded(state) || state === 'archived';
+// 판정하는 사이 새 기록이 붙어 거절한 이유. 감시기의 자동 정리가 이 이유일 때만 1시간 뒤 다시 한다(watch-prune.mjs).
+export const PRUNE_CHANGED = '판정 중 원장·카드 변경: 적용하지 않음';
 const hash = text => createHash('sha256').update(text).digest('hex');
 const pidOf = entry => entry?.panePid ?? entry?.rottiePid;
 
@@ -234,9 +236,9 @@ export function pruneHierarchy({home, floor, file, apply = false, now = Date.now
     // version==null은 저장소 없는 홈이다. 그때는 저장소를 다시 읽어 달라졌으면 중단한다.
     return storageTransaction(home, () => {
       if (current.snapshot.version != null) {
-        if (storageVersion(home) !== current.snapshot.version) throw new Error('판정 중 원장·카드 변경: 적용하지 않음');
+        if (storageVersion(home) !== current.snapshot.version) throw new Error(PRUNE_CHANGED);
       } else if (JSON.stringify(readSnapshot()) !== JSON.stringify(current.snapshot)) {
-        throw new Error('판정 중 원장·카드 변경: 적용하지 않음');
+        throw new Error(PRUNE_CHANGED);
       }
       const live = checkedSessions(floor.list({strict:true}));
       if (current.plan.remove.some(r => live.get(`kadan-${r.role}`)?.alive !== false && live.has(`kadan-${r.role}`))) {

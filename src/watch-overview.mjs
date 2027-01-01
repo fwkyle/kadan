@@ -6,7 +6,7 @@ import {parseHierarchy,hierarchyRecipient,hierarchyRoute} from './hierarchy.mjs'
 import {buildWatchScope,buildSupervisorScope} from './watch-scope.mjs';
 import {watchAILabel} from './watch-report.mjs';
 import {withEffectiveOwner} from './handover-state.mjs';
-import {cycleStatus,watchVerdict} from './watch-cycle.mjs';
+import {cycleStatus,watchVerdict,advancePruneFacts,lastPruneCycle,pruneStatus} from './watch-cycle.mjs';
 import {watchRouteNameWarnings} from './watch-profile.mjs';
 import {matchesWatchTitle} from './watch-title.mjs';
 
@@ -48,7 +48,7 @@ const AI_SOURCES=['worker','supervisor-health'],AI_COUNTS=['requests','reported'
 const AI_CALL_COUNT=new Map([['reported',1],['timeout',2],['call-failed',3],['all-blocked',3],['report-missing',3],
  ['report-incomplete',3],['report-error',3],['network',4],['slept',4]]);
 function buildLedgerIndex(entries){
- const index={entries,length:entries.length,broken:false,cycles:[],hierarchyLoaded:[],
+ const index={entries,length:entries.length,broken:false,cycles:[],hierarchyLoaded:[],prune:null,
   activity:new Map(),lastChecked:new Map(),alerts:new Map()};
  const addAlert=(name,seq,entry)=>{
   let recent=index.alerts.get(name);
@@ -62,6 +62,7 @@ function buildLedgerIndex(entries){
   switch(e?.kind){
    case 'watch-cycle':index.cycles.push(e);break;
    case 'hierarchy-loaded':index.hierarchyLoaded.push(e);break;
+   case 'hierarchy-prune':index.prune=advancePruneFacts(index.prune,e);break;
    case 'alert':
     addAlert(e.role,seq,e);
     if(e.recipient!==e.role)addAlert(e.recipient,seq,e);
@@ -216,6 +217,7 @@ export function watchOverview({center,entries,works=NO_WORKS,processes,processEr
  // 감시기가 쓰는 route/--super 이름이 살아 있는 세션인지(주기 기록의 설정 + 지금 살아 있는 역할). 모르면 경고하지 않는다.
  const cs=result.cycle?.settings;
  result.routeNames=worker&&center.runtimeKnown&&cs&&(cs.routes||cs.superRole)?watchRouteNameWarnings(cs.routes??{},cs.superRole??null,live):[];
+ result.hierarchyPrune=ledgerKnown?pruneStatus({facts:index.prune,cycle:lastPruneCycle(index.cycles)},now):null;
  result.verdict=watchVerdict(result,now);
  return result;
 }

@@ -14,8 +14,8 @@ export function cycleRecordDue(lastRecordedAt, now) {
 const TURN_VALUE_RECORD_CAP = 80;
 export const capTurnValue = value => typeof value === 'string' && value.length > TURN_VALUE_RECORD_CAP ? `${value.slice(0, TURN_VALUE_RECORD_CAP)}…` : value;
 
-export function buildCycleEntry({runtime = null,timing = null,pid, hierarchyPath = null, hierarchyHash = null, judge = false, profile = null, intervalMs = null, sessions = null, supervisorSessions = null, ok = true, routes = null, superRole = null, userTurnWaits = null}) {
- return {kind: 'watch-cycle', by: 'watch', pid,...(runtime?{runtime}:{}),...(timing?{timing}:{}), hierarchy: hierarchyPath, hierarchyHash, judge: Boolean(judge), profile,
+export function buildCycleEntry({runtime = null,timing = null,pid, hierarchyPath = null, hierarchyHash = null, judge = false, profile = null, intervalMs = null, sessions = null, supervisorSessions = null, ok = true, routes = null, superRole = null, userTurnWaits = null, pruneOff = false}) {
+ return {kind: 'watch-cycle', by: 'watch', pid,...(runtime?{runtime}:{}),...(timing?{timing}:{}), hierarchy: hierarchyPath, hierarchyHash, ...(pruneOff ? {hierarchyPrune: 'off'} : {}), judge: Boolean(judge), profile,
   intervalMs, sessions: sessions == null ? null : sessions.length, supervisorSessions: supervisorSessions == null ? null : supervisorSessions.length, ok,
   ...(routes && (routes instanceof Map ? routes.size : Object.keys(routes).length) ? {routes: routes instanceof Map ? Object.fromEntries(routes) : routes} : {}), ...(superRole ? {superRole} : {}), ...(userTurnWaits?.length ? {userTurnWaits: userTurnWaits.slice(0, 20).map(w => ({...w, ...(w.turnOwner === undefined ? {} : {turnOwner: capTurnValue(w.turnOwner)})}))} : {})};
 }
@@ -97,12 +97,58 @@ export function cycleStatus(entries, worker, now, {windowMs = 24 * 60 * 60_000} 
  return {state: age > CYCLE_STALE_MS ? 'stale' : last.ok === false ? 'error' : 'ok', reason: age > CYCLE_STALE_MS ? '마지막 주기 기록이 오래됐습니다' : last.ok === false ? '마지막 주기에 관측 오류' : '주기 기록 정상', lastAt: last.t, ageMs: age, settings, gaps: first ? gaps : null, gapMinutes};
 }
 
+// 관계표 자동 정리(watch-prune.mjs)의 마지막 결과 한 줄. doctor와 감시 판정(대시보드)이 이 함수 하나를 같이 쓴다.
+// 성공 뒤 끊기지 않은 실패가 48시간을 넘으면 주의다. 같은 날의 재시도 실패 3번은 하루치라 주의가 아니다.
+export const PRUNE_WARN_MS = 48 * 60 * 60_000;
+const PRUNE_DAY_MS = 24 * 60 * 60_000;
+// 두 실패 사이가 이보다 길면 감시기가 멈췄거나 정리를 꺼 둔 것으로 보고 새로 센다: 정상 간격 24시간 + 절전 여유 12시간.
+export const PRUNE_STREAK_GAP_MS = 36 * 60 * 60_000;
+// 앞 실패(previous, ms)와 이번 실패(t, ms)가 이어진 것인가. 시각이 거꾸로 갔으면 앞 시각을 믿지 않고 새로 센다.
+export const samePruneStreak = (previous, t) => previous != null && t >= previous && t - previous <= PRUNE_STREAK_GAP_MS;
+// 기록에서 남기는 것은 마지막 기록(last)과, 지금 이어지는 실패의 처음·끝(firstFailure·lastFailure)뿐이다.
+// 시각을 못 읽는 실패는 last만 바꾼다: 구간의 처음이 되면 뒤의 실패를 다음 성공까지 가린다.
+// 대시보드 상태표(dashboard-state-store.mjs)는 같은 규칙으로 이 세 기록만 골라 둔다. 사이의 실패가 빠진 목록이라
+// 간격을 다시 잴 수 없으므로, 골라 온 끝 기록에는 이어졌다는 표시(sameStreak, 원장에는 없다)를 붙여 넘긴다.
+export function advancePruneFacts(facts, entry) {
+ if (entry.error == null) return {last: entry, firstFailure: null, lastFailure: null};
+ const t = ms(entry.t);
+ if (t == null) return {firstFailure: null, lastFailure: null, ...facts, last: entry};
+ const same = entry.sameStreak || samePruneStreak(ms(facts?.lastFailure?.t), t);
+ return {last: entry, firstFailure: (same && facts?.firstFailure) || entry, lastFailure: entry};
+}
+// 설정을 읽을 마지막 순회. 시각이 깨진 순회는 근거로 쓰지 않는다. 상태표가 원문을 들고 있는 순회(w:cycle:<pid>)와 같은 조건이다.
+export const lastPruneCycle = entries => entries.findLast(e => e.kind === 'watch-cycle' && ms(e.t) != null
+ && Number.isFinite(Number(e.pid))) ?? null;
+const stampText = iso => {
+ if (ms(iso) == null) return '시각 모름';
+ const parts = new Intl.DateTimeFormat('en-US', {timeZone: 'Asia/Seoul', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'}).formatToParts(new Date(iso));
+ const of = type => parts.find(p => p.type === type).value;
+ return `${of('month')}/${of('day')} ${of('hour')}:${of('minute')}`;
+};
+const oneLine = text => { const line = String(text).replace(/\s+/g, ' ').trim(); return line.length > 100 ? `${line.slice(0, 100)}…` : line; };
+// cycle: lastPruneCycle이 고른 순회(감시기 설정의 근거). 없으면 설정을 모르는 것이라 기록만으로 답한다.
+export function pruneStatus({facts = null, cycle = null}, now) {
+ if (cycle && !cycle.hierarchy) return {level: 'na', text: '안 함(감시기에 --hierarchy가 없음)'};
+ if (cycle?.hierarchyPrune === 'off') return {level: 'na', text: '꺼 둠(--hierarchy-prune off)'};
+ const last = facts?.last;
+ if (!last) return {level: 'na', text: '아직 기록 없음'};
+ const at = stampText(last.t);
+ if (last.error == null) return {level: 'ok', text: `${at} 성공(${last.removeCount ? `지움 ${last.removeCount}` : '지울 역할 없음'}, 남김 ${last.retainCount ?? '모름'})`};
+ const failed = `${at} 실패(${oneLine(last.error)})`;
+ // 실패 하나는 다음 차례(24시간)까지만 센다. 감시기가 꺼져 시도하지 않은 날을 실패가 이어진 날로 세지 않는다.
+ const first = ms(facts.firstFailure?.t), latest = ms(facts.lastFailure?.t);
+ const lasted = first == null || latest == null ? 0 : Math.min(now, latest + PRUNE_DAY_MS) - first;
+ return lasted > PRUNE_WARN_MS
+  ? {level: 'warn', text: `${failed}, ${Math.floor(lasted / PRUNE_DAY_MS)}일 넘게 계속 실패`}
+  : {level: 'ok', text: `${failed}, 다음 차례에 다시 시도`};
+}
+
 const fmtAgo = agoMs => {const m = Math.round(agoMs / 60_000); return m < 1 ? '방금' : m < 60 ? m + '분 전' : Math.floor(m / 60) + '시간 ' + (m % 60) + '분 전';};
 const fmtMinutes = m => m < 60 ? m + '분' : Math.floor(m / 60) + '시간 ' + (m % 60) + '분';
 const clock = iso => new Date(iso).toLocaleTimeString('ko-KR', {timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hour12: false});
 
 // 사람이 첫 화면에서 읽을 한 줄. level: ok | warn | bad | unknown
-export function watchVerdict({process: proc, configuration, cycle, profilePath = null, routeNames = []}, now = Date.now()) {
+export function watchVerdict({process: proc, configuration, cycle, profilePath = null, routeNames = [], hierarchyPrune = null}, now = Date.now()) {
  const parts = [], hints = [];
  let level = 'unknown', headline = '감시기 생존 모름';
  const gap = cycle?.gapMinutes >= Math.round(CYCLE_STALE_MS / 60_000) && cycle.gaps?.length
@@ -142,6 +188,13 @@ export function watchVerdict({process: proc, configuration, cycle, profilePath =
  if (routeNames?.length) {
   if (level === 'ok') { level = 'warn'; headline = '알림 수신자 이름 확인 필요'; }
   parts.push(...routeNames);
+ }
+ if (hierarchyPrune) {
+  if (hierarchyPrune.level === 'warn') {
+   if (level === 'ok') { level = 'warn'; headline = '관계표 자동 정리 계속 실패'; }
+   hints.push('이유 미리 보기: kadan hierarchy prune');
+  }
+  parts.push(`관계표 자동 정리 ${hierarchyPrune.text}`);
  }
  const runtime=cycle?.settings?.runtime;
  // 40자리 대신 7자리로. 대시보드 코드와 다른지는 화면 쪽(renderWatchVerdict)이 비교해 알린다.
