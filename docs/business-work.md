@@ -38,6 +38,8 @@
 
 `work list`는 `--repo`·`--status`·`--open`만 받는다. `--open`은 끝나지 않은 업무(`open`·`hold`)만 남기고, `open`만 보려면 `--status open`을 쓴다(둘을 같이 주면 거절). 모르는 플래그는 이름을 적어 거절한다(종료 코드 2). 줄마다 `owner`(업무에 적힌 책임 감독)와 `effectiveOwner`(확정된 인계를 따라간 지금 책임 감독)를 함께 보인다.
 
+`work list`는 실행이 모두 끝난 지 3일 넘은 열린 업무(`open`)가 목록에 있으면 표준 오류에 한 줄로 알린다(오래된 5건과 나머지 수). 표준 출력의 JSON은 그대로다. 실행이 하나도 없는 업무, 미완료 실행이 있는 업무, 보류 업무, 기다림 기한(`waitUntil`)이 남은 업무, 카드 근거를 확인하지 못한 업무는 빼고, 우편·경보·자동 마감은 하지 않는다. `kadan doctor`의 「끝난 채 열린 업무」 줄도 같은 판정을 쓴다.
+
 `kadan work`의 다른 하위 명령(`create`·`show`·`update`·`execute`·`link`·`unlink`·`mail`·`complete`·`cancel`·`reopen`·`auto-*`)도 각자 아는 플래그만 받는다. 목록 밖 플래그(예: `--next-action`을 `--next`로 잘못 적은 것)는 `work update가 모르는 플래그: --next (쓸 수 있는 것: …)`처럼 이름과 쓸 수 있는 플래그를 보이며 종료 코드 2로 거절하고, 업무를 쓰기 전에 거절하므로 revision은 그대로다. `--help`는 그대로 통과한다. 하위 명령별 허용 목록은 `src/work-command.mjs`의 `WORK_FLAGS`가 원본이고, `tests/work-unknown-flags.test.mjs`가 docs·skills·코드에 적힌 `kadan work` 플래그가 모두 이 목록에 있는지 대조한다.
 
 사용자 결정 요청은 해당 실행의 대기로 표시한다. 일시정지·기다림 기록이 없으면 연결 확인이 필요하다고 알리고, 같은 업무의 다른 실행은 유지한다. 답변 전달 실패·재개 미확인은 작업 중으로 바꾸지 않는다. 주소나 근거를 읽지 못하면 ‘확인 필요’로 남긴다.

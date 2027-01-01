@@ -17,6 +17,8 @@ import {readWindowSetting} from './window-setting.mjs';
 import {readSettings} from './runner-settings.mjs';
 import {SECRET_NAMES, resolveSecret, permissionWarnings, secretsDirPath} from './secrets.mjs';
 import {linkSkills} from './quickstart.mjs';
+import {advancePruneFacts, pruneStatus} from './watch-cycle.mjs';
+import {readStaleOpenWorks, staleOpenLine} from './stale-open-works.mjs';
 import {isDefaultHome, liveFloorReason, ALLOW_LIVE_FLOOR_ENV} from './live-floor-guard.mjs';
 
 export const STATES = {ok: '정상', na: '해당 없음', warn: '주의', blocked: '막힘', unknown: '확인 불가'};
@@ -278,6 +280,22 @@ function checkHierarchyLock({home, systemLedger}) {
     `진행 중인 kadan start·reopen·hierarchy·인계가 없는지 확인한 뒤 잠금 파일을 직접 지운다: rm ${shellArg(lock)}`);
 }
 
+// 하루 한 번 자동 정리는 거절돼도 원장에만 남는다. 감시 판정(watch-overview.mjs)과 같은 글을 보인다.
+function checkHierarchyPrune({systemLedger, now}) {
+  const entries = systemLedger();
+  const facts = entries.filter(entry => entry.kind === 'hierarchy-prune').reduce(advancePruneFacts, null);
+  const {level, text} = pruneStatus({facts, cycle: entries.findLast(entry => entry.kind === 'watch-cycle')}, now);
+  return result(level, text, level === 'warn' ? 'kadan hierarchy prune  (바꾸지 않고 미리 보며 이유를 확인한다)' : '');
+}
+
+function checkStaleOpenWorks({home, now}) {
+  if (storageMode(home) === 'none') return result('na', '아직 원장이 없다');
+  const rows = readStaleOpenWorks(home, now);
+  if (!rows) return result('unknown', '실행 기록을 읽지 못해 끝난 업무인지 확인할 수 없다');
+  if (!rows.length) return result('ok', '실행이 모두 끝난 지 3일 넘은 열린 업무가 없다');
+  return result('warn', staleOpenLine(rows), `kadan work show ${shellArg(rows[0].key)}  (책임 감독이 결과를 확인하고 마감·보류·다음 실행을 정한다)`);
+}
+
 const CHECKS = [
   ['runtime', 'node·tmux', checkRuntime],
   ['dashboard-build', '대시보드 화면', checkDashboardBuild],
@@ -292,6 +310,8 @@ const CHECKS = [
   ['recovery-locks', '복원 잠금', checkRecoveryLocks],
   ['revive-links', '되살리기 잠금 잔여', checkReviveLinks],
   ['hierarchy-lock', '관계표 등록 잠금', checkHierarchyLock],
+  ['hierarchy-prune', '관계표 자동 정리', checkHierarchyPrune],
+  ['stale-open-works', '끝난 채 열린 업무', checkStaleOpenWorks],
 ];
 
 // 시스템 원장은 쓰는 점검이 처음 부를 때 한 번만 읽는다. 실패도 기억해 다시 읽지 않고, 부른 점검마다 같은 오류로 '확인 불가'가 된다.
@@ -306,10 +326,10 @@ function lazyOnce(read) {
 
 // 종료 코드: 막힘이 있으면 1, 막힘은 없고 확인 불가가 있으면 2, 둘 다 없으면 0.
 // deps: home · env · repoRoot · cli · userHome · platform · nodeVersion · floorName · run(spawnSync 꼴)
-//       probes{alive(target) · watchProfile() · bridgeStatus()} · dashboardRoot(시험용)
+//       now(시험용 시각) · probes{alive(target) · watchProfile() · bridgeStatus()} · dashboardRoot(시험용)
 export function runDoctor(deps) {
   const checks = [];
-  const shared = {...deps, systemLedger: lazyOnce(() => readSystemLedger(deps.home))};
+  const shared = {now: Date.now(), ...deps, systemLedger: lazyOnce(() => readSystemLedger(deps.home))};
   for (const [id, name, check] of CHECKS) {
     let outcome;
     try { outcome = check(shared); } catch (error) { outcome = result('unknown', `조회 실패: ${error.message}`); }

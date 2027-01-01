@@ -8,6 +8,11 @@ import { runWatch } from './helpers/watch-runner.mjs';
 import { hierarchyPruneDue, runDailyHierarchyPrune, HIERARCHY_PRUNE_EVERY_MS } from '../src/watch-prune.mjs';
 import { pruneHierarchy, PRUNE_GRACE_MS } from '../src/hierarchy-prune.mjs';
 import { readWatchProfile, PROFILE_FLAGS } from '../src/watch-profile.mjs';
+import { createDatabase, writeStorageMarker } from '../src/storage.mjs';
+import { appendLedger, readLedger } from '../src/ledger.mjs';
+import { createWatchMailReader } from '../src/watch-mail-reader.mjs';
+import { watchLedgerHandle } from '../src/watch-ledger-handle.mjs';
+import { watchLedgerQueryStats } from '../src/watch-ledger-query.mjs';
 
 const HOUR = 3_600_000;
 const t0 = Date.parse('2026-10-12T00:00:00Z');
@@ -155,4 +160,72 @@ test('미래 시각 기록은 근거가 아니다: 한 번 정리하고 새 기�
   assert.equal(result.records.length, 2);
   assert.equal(result.records[1].t, stamp(t0));
   assert.equal(result.ledger[0], future, '옛 기록은 그대로 둔다');
+});
+
+// KDN-TODO-028: 판정하는 사이 원장·카드가 바뀌어 거절된 날만 1시간 뒤 다시 한다. 횟수는 원장 기록으로 센다.
+const CHANGED = '판정 중 원장·카드 변경: 적용하지 않음';
+const changed = () => { throw new Error(CHANGED); };
+const hours = (from, to) => Array.from({length: to - from + 1}, (_, i) => t0 + (from + i) * HOUR);
+const attempts = result => result.records.map(r => (Date.parse(r.t) - t0) / HOUR);
+
+test('판정 중 변경으로 거절되면 1시간 간격으로 하루 3번까지만 하고, 다음 날 다시 3번이다', async () => {
+  const result = await drive({times: hours(0, 52), prune: changed});
+  assert.deepEqual(attempts(result), [0, 1, 2, 26, 27, 28, 52]);
+  assert.ok(result.records.every(r => r.error === CHANGED));
+});
+
+test('재시도 간격은 정확히 1시간이다', async () => {
+  const early = await drive({times: [t0, t0 + HOUR - 1], prune: changed});
+  assert.equal(early.calls.length, 1);
+  const due = await drive({times: [t0, t0 + HOUR], prune: changed});
+  assert.equal(due.calls.length, 2);
+});
+
+test('감시기를 매번 새로 띄워도 원장으로 세어 하루 3번을 넘지 않는다', async () => {
+  const ledger = [];
+  let calls = 0;
+  for (const at of hours(0, 25)) calls += (await drive({times: [at], ledger, prune: changed})).calls.length;
+  assert.equal(calls, 3);
+  assert.equal((await drive({times: [t0 + 26 * HOUR], ledger, prune: changed})).calls.length, 1);
+});
+
+test('재시도가 성공하면 그때부터 24시간 뒤에 돈다', async () => {
+  let n = 0;
+  const result = await drive({times: hours(0, 25), prune: args => (++n === 2 ? ok(args) : changed())});
+  assert.deepEqual(attempts(result), [0, 1, 25]);
+  assert.deepEqual(result.records.map(r => r.error), [CHANGED, null, CHANGED]);
+});
+
+test('다른 이유의 거절은 비슷한 문구여도 1시간 뒤 다시 하지 않는다', async () => {
+  for (const why of ['관계표 변경: 적용하지 않음', '열린 인계가 있어 정리 불가: x', '정리 대상 역할이 다시 살아남: 적용하지 않음']) {
+    const result = await drive({times: hours(0, 24), prune: () => { throw new Error(why); }});
+    assert.deepEqual(attempts(result), [0, 24], why);
+  }
+});
+
+test('운영 판독기의 손잡이는 접어 둔 최근 3건만으로 배열과 같은 답을 낸다', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-prune-fold-'));
+  createDatabase(home); writeStorageMarker(home, 'sqlite');
+  const reader = createWatchMailReader(home, null, {readCards: () => []});
+  const check = at => {
+    const raw = reader.readEntries(), handle = watchLedgerHandle(raw);
+    assert.ok(handle, '손잡이다');
+    assert.ok(handle.fold('last').prunes.length <= 3, '기록이 쌓여도 3건만 든다');
+    const opens = watchLedgerQueryStats.opens, due = hierarchyPruneDue(raw, at);
+    assert.equal(watchLedgerQueryStats.opens, opens, '매 순회 원장을 조회하지 않는다');
+    assert.equal(due, hierarchyPruneDue(readLedger(home), at), stamp(at));
+  };
+  check(t0);
+  for (const [hour, error] of [[0, CHANGED], [1, CHANGED], [2, CHANGED], [26, CHANGED], [27, null], [51, '다른 이유'], [75, CHANGED]]) {
+    appendLedger({kind: 'hierarchy-prune', by: 'watch', error, t: stamp(t0 + hour * HOUR)}, home);
+    appendLedger({kind: 'start', role: 'x', t: stamp(t0 + hour * HOUR)}, home);
+    for (const later of [0.5, 1, 23, 24]) check(t0 + (hour + later) * HOUR);
+  }
+});
+
+test('감시 순회 기록은 자동 정리를 끈 때에만 끔을 남긴다', async () => {
+  const cycleOf = async options => (await drive({times: [t0], ...options})).ledger.find(r => r.kind === 'watch-cycle');
+  assert.equal((await cycleOf({prune: null})).hierarchyPrune, 'off');
+  assert.equal('hierarchyPrune' in await cycleOf({prune: ok}), false);
+  assert.equal('hierarchyPrune' in await cycleOf({prune: null, pruneFile: null}), false);
 });

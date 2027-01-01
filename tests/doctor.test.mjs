@@ -85,7 +85,7 @@ test('정상: 막힘이 없으면 종료 코드 0이고 정상·해당 없음만
   const report = runDoctor(w.deps);
   assert.equal(report.exitCode, 0);
   assert.deepEqual(report.checks.filter(c => !['ok', 'na'].includes(c.state)), []);
-  assert.equal(report.checks.length, 13, '기본이 아닌 홈이라 13개가 모두 보인다');
+  assert.equal(report.checks.length, 15, '기본이 아닌 홈이라 15개가 모두 보인다');
   assert.equal(byId(report, 'dashboard-build').state, 'ok');
   assert.equal(byId(report, 'secretary-checkpoint').state, 'na');
   assert.match(renderDoctor(report), /대시보드 화면 \| 정상 \| .+ \| -/);
@@ -423,8 +423,8 @@ test('점검 한 번은 시스템 원장을 한 번만 읽고, 못 읽으면 원
   const broken = countLedgerReads(() => runDoctor(w.deps));
   assert.ok(broken.reads() <= 1, `실패한 읽기도 되풀이하지 않는다: ${broken.reads()}`);
   const unknown = broken.value.checks.filter(c => c.state === 'unknown').map(c => c.id);
-  assert.deepEqual(unknown, ['secretary-checkpoint', 'hierarchy-lock']);
-  assert.equal(broken.value.checks.length, 13);
+  assert.deepEqual(unknown, ['secretary-checkpoint', 'hierarchy-lock', 'hierarchy-prune']);
+  assert.equal(broken.value.checks.length, 15);
   assert.equal(byId(broken.value, 'storage').state, 'ok');
   assert.equal(broken.value.exitCode, 2);
 });
@@ -620,7 +620,7 @@ test('CLI: kadan doctor --json은 격리 홈에서 JSON을 내고, 막힘이 있
   const before = snapshot(root);
   const run = spawnSync(process.execPath, [cli, 'doctor', '--json'], {env, encoding: 'utf8', timeout: 30000});
   const json = JSON.parse(run.stdout);
-  assert.equal(json.checks.length, 13);
+  assert.equal(json.checks.length, 15);
   assert.equal(json.checks.find(c => c.id === 'base').state, 'blocked', '세션이 하나도 없다');
   assert.equal(run.status, 1, run.stdout + run.stderr);
   assert.deepEqual(snapshot(root), before, '홈과 사용자 폴더의 데이터·상태가 같다');

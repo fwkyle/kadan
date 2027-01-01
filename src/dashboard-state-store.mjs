@@ -33,7 +33,8 @@ import {advanceStart, shownStart} from './lifecycle-tail.mjs';
 // 계보 사건(lineage), 감시 주기·감시 요청 위치(watchCycle·watchRequest), 감시 개요용 마지막 값(dash_last의 w: 이름),
 // 이름별 최근 경보 3건(dash_watch_alerts), 우편 연결 칸(dash_send), 문자열 아닌 시각 표시(timeOdd).
 // 판 5(2026-12-24): 세션별 세대 상태(dash_session_launch) — 다시 친 start 뒤에도 역할 창구가 띄운 기록의 값을 보인다.
-export const DASH_STATE_VERSION = 5;
+// 판 6(2027-01-01): 관계표 자동 정리의 마지막 기록과 성공 뒤 첫 실패(dash_last의 w:prune·w:prune-failed).
+export const DASH_STATE_VERSION = 6;
 const LEGACY = 'ledger.jsonl';
 const BATCH = 500;
 export const HOLD_ROWS = 4000;
@@ -138,6 +139,7 @@ function statements(db) {
     alert: db.prepare(`INSERT INTO dash_alert_last VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET
       position=excluded.position`),
     first: db.prepare('INSERT OR IGNORE INTO dash_last VALUES(?,?)'),
+    forget: db.prepare('DELETE FROM dash_last WHERE name=?'),
     watchAlert: db.prepare('INSERT OR IGNORE INTO dash_watch_alerts VALUES(?,?)'),
     watchAlertTrim: db.prepare(`DELETE FROM dash_watch_alerts WHERE name=?1 AND position NOT IN (
       SELECT position FROM dash_watch_alerts WHERE name=?1 ORDER BY position DESC LIMIT ${WATCH_ALERTS})`),
@@ -232,6 +234,8 @@ function applyRow(sql, meta, row, value) {
 // 감시 개요(watch-overview.mjs buildLedgerIndex·watch-cycle.mjs cycleStatus)가 원장 전체에서 고르는 "마지막 값"들의 위치.
 // 이름은 dash_last의 w: 접두로 둔다. 최근 24시간 창의 주기·호출은 묶음(watchCycle·watchRequest·watchCall) 범위로 읽는다.
 //  - w:cycle-first: 시각이 읽히는 첫 주기(공백 계산의 시작점). w:cycle:<pid>: 그 pid의 마지막(시각이 읽히는) 주기.
+//  - w:prune: 관계표 자동 정리의 마지막 기록. w:prune-failed: 마지막 성공 뒤 첫 실패(성공하면 지운다). 둘이면 watch-cycle.mjs
+//    pruneStatus가 전체 기록으로 낸 것과 같은 답을 낸다.
 //  - w:hier:<pid>: 그 pid가 마지막으로 읽은 관계표. w:report:<역할 JSON>: 마지막으로 접수된 감독 응답 점검 보고.
 // 데이터가 10배면? 사건마다 기본키 쓰기 1~2번. 표 크기는 감시기 pid 수·역할 수·이름 수×3에 비례한다(이력 길이와 무관).
 function watchFacts(sql, row, entry) {
@@ -241,6 +245,9 @@ function watchFacts(sql, row, entry) {
     if (Number.isFinite(pid)) sql.last.run(`w:cycle:${pid}`, row.position);
   } else if (kind === 'hierarchy-loaded' && Number.isFinite(pid)) {
     sql.last.run(`w:hier:${pid}`, row.position);
+  } else if (kind === 'hierarchy-prune') {
+    sql.last.run('w:prune', row.position);
+    if (entry.error == null) sql.forget.run('w:prune-failed'); else sql.first.run('w:prune-failed', row.position);
   } else if (kind === 'watch-ai-report' && entry.source === 'supervisor-health' && entry.accepted) {
     sql.last.run(`w:report:${JSON.stringify(entry.role ?? null)}`, row.position);
   } else if (kind === 'alert') {
@@ -272,7 +279,7 @@ const roleFromSession = session => (typeof session === 'string' && session.start
 
 // 저장 위치 뒤의 원문 행을 최대 limit개 적용한다. {done}은 캐시 끝(info.position)까지 따라잡았는지다.
 export function applyDashState(db, info, source, limit = HOLD_ROWS) {
-  // 표가 하나라도 없으면(처음, 판 1~4 파일, 일부 표 손실) 상태표를 판 5 모양으로 다시 만든 뒤 위치 0부터
+  // 표가 하나라도 없으면(처음, 판 1~4 파일, 일부 표 손실) 상태표를 지금 판 모양으로 다시 만든 뒤 위치 0부터
   // 다시 적용한다(조회 캐시의 다른 표·세대는 그대로). 표만 빠지고 메타가 남아도 빈 표로 이어 쓰지 않는다(2라운드 034409a3-3).
   const present = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name));
   const missing = ['dash_state_meta', ...TABLES].some(table => !present.has(table));
