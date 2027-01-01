@@ -10,11 +10,13 @@ export const BRIEF_STAGES = ['구현', '검수', '통합', '프리뷰 확인', '
 export const BRIEF_FIELD_MAX = 1000;
 const BODY_MAX = 4000, NOTE_MAX = 600, RESULT_MAX = 3000, NOTES = 5;
 
-// 웹훅 주소는 기존 가림 함수로, 그 밖의 토큰 모양(디코 봇·깃허브·sk- 키·Bearer)은 여기서 한 번 더 가린다.
+// 웹훅 주소는 기존 가림 함수로, 그 밖의 모양(버전이 든 웹훅 주소·디코 봇·깃허브·sk- 키·슬랙·Bearer)은 여기서 한 번 더 가린다.
 const TOKEN_SHAPES = [
+  /https?:\/\/[^\s"'<>]*\/api\/v\d+\/webhooks\/[^\s"'<>]*/gi,
   /[A-Za-z0-9_-]{23,28}\.[A-Za-z0-9_-]{6,7}\.[A-Za-z0-9_-]{27,}/g,
   /\b(?:ghp|gho|ghs|github_pat)_[A-Za-z0-9_]{20,}/g,
   /\bsk-[A-Za-z0-9_-]{20,}/g,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}/g,
   /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/gi,
 ];
 export function scrubForAI(text) {

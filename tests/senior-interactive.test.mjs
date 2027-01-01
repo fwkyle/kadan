@@ -358,8 +358,10 @@ test('남긴 세션을 내보낼 때 탭은 탭 스위치와 무관하게 자기
   failClose = true;
   const r2 = await f.run({}, {env: base, rottie});
   failClose = false;
-  assert.deepEqual(r2.evicted, [{session: 'senior-old-1', tab: 'close-failed', tabReason: 'ROTTIE_INTERNAL'}]);
-  assert.match(seniorEvictedLine(r2.evicted), /senior-old-1\(탭 close-failed: ROTTIE_INTERNAL — 다음 kadan senior cleanup이 다시 닫는다\)/);
+  assert.deepEqual(r2.evicted,
+    [{session: 'senior-old-1', tab: 'close-failed', tabReason: 'ROTTIE_INTERNAL: 닫기 실패(주입)'}]);
+  assert.match(seniorEvictedLine(r2.evicted),
+    /senior-old-1\(탭 close-failed: ROTTIE_INTERNAL: 닫기 실패\(주입\) — 다음 kadan senior cleanup이 다시 닫는다\)/);
   assert.ok(!f.sessions().includes('senior-old-1'));
   assert.deepEqual([tab(old[1].dir).state, tab(old[1].dir).rottieTerminalId], ['close-failed', 'old-1'], '탭 id는 남아 다시 닫아 볼 수 있다');
   assert.deepEqual(markers(), ['ask-old-1--1-codex-old.json', `${r2.askId}--1-codex-gpt-6-astra.json`].sort(), '닫지 못한 탭과 이번에 연 탭의 표지');
