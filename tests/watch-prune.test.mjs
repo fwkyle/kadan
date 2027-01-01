@@ -179,6 +179,8 @@ test('재시도 간격은 정확히 1시간이다', async () => {
   assert.equal(early.calls.length, 1);
   const due = await drive({times: [t0, t0 + HOUR], prune: changed});
   assert.equal(due.calls.length, 2);
+  const shape = call => [Object.keys(call), call.file];
+  assert.deepEqual(shape(due.calls[1]), shape(due.calls[0]), '다시 할 때도 같은 관계표를 같은 꼴로 부른다');
 });
 
 test('감시기를 매번 새로 띄워도 원장으로 세어 하루 3번을 넘지 않는다', async () => {

@@ -298,7 +298,9 @@ function workCommandInner(args,flags,context){
   // 후속 상태와 오래 열린 업무 안내가 같은 자료를 쓴다(원장은 한 번만 훑는다). 안내는 표준 오류로만 낸다.
   const inputs=works.length?storageSnapshot(home,()=>readOperationsFlowInputs(home,works,{narrowLedger:true})):null;
   const summaries=operationsFlowSummaries(home,works,{inputs});
-  const stale=inputs&&staleOpenWorks(inputs,context.now??Date.now());
+  // 안내를 계산하지 못해도 목록은 그대로 낸다. 같은 판정을 쓰는 kadan doctor가 그때 '확인 불가'로 알린다.
+  let stale=null;
+  try{stale=inputs&&staleOpenWorks(inputs,context.now??Date.now());}catch{}
   if(stale?.length)process.stderr.write(`주의: ${staleOpenLine(stale)}\n`);
   return works.map(({key,title,owner,status,revision,executions,preset,presetAuto})=>({key,title,owner,status,revision,
    // 확정된 인계를 따라간 지금 책임 감독. 위 요약이 이미 계산한 값이라 업무마다 원장을 다시 읽지 않는다.

@@ -26,6 +26,9 @@ function endedAt(card) {
   return finished.length ? Math.max(...finished) : changed;
 }
 
+// 카드 이력이 처음부터 빠짐없이 이어졌는가(operations-flow.mjs executionModel의 '실행 이력 확인 필요'와 같은 조건).
+const intact = (facts, key) => Boolean(facts?.n && facts.contiguous && facts.keyConsistent && facts.firstKey === key);
+
 // inputs: readOperationsFlowInputs의 결과(한 시점의 업무·카드·연결된 원장 줄).
 // 반환: 오래된 것부터 [{key, owner, days}]. 원장을 못 읽었으면 null(없음과 구분한다).
 export function staleOpenWorks({works, sources, histories, transfers}, now) {
@@ -34,7 +37,7 @@ export function staleOpenWorks({works, sources, histories, transfers}, now) {
   if (!sources.ledgerRows) return null;
   const wanted = new Set(candidates.flatMap(work => work.executions.map(link => link.key)));
   // 이력을 확인하지 못한 카드는 빼 둔다. 그 실행을 든 업무는 아래에서 '모두 끝남'이 되지 않는다.
-  const cards = sources.cards.filter(card => wanted.has(card.key) && histories.get(card.key)?.facts)
+  const cards = sources.cards.filter(card => wanted.has(card.key) && intact(histories.get(card.key)?.facts, card.key))
     .map(card => ({...card, listFacts: histories.get(card.key).facts}));
   // 업무 마감(work-store.mjs)과 같은 판정이다: 카드가 있고, 연결이 분명하고, 닫을 수 있는 상태.
   const shown = new Map(buildCardCenter({cards, entries: sources.ledgerRows, tree: [], runtimeKnown: false, now,

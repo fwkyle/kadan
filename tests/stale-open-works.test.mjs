@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import {createRequire} from 'node:module';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
@@ -167,4 +168,38 @@ test('명령으로 불러도 표준 출력은 JSON이고 안내는 표준 오류
   assert.equal(run.status, 0, run.stderr);
   assert.deepEqual(JSON.parse(run.stdout).map(w => w.key), [key]);
   assert.match(run.stderr, /^주의: 실행이 모두 끝난 지 3일 넘은 열린 업무 1건/m);
+});
+
+test('책임 감독이 인계됐으면 후임 이름으로 보인다', () => {
+  const f = fixture(), {key} = f.work('w'), now = Date.now() + 5 * DAY;
+  appendLedger({kind: 'handover', phase: 'transferred', handoverId: 'h-1', from: BOSS, to: '시험후임', taskIds: [], by: BOSS,
+    t: new Date(Date.now() + 1000).toISOString()}, f.home);
+  const {value, err} = listAt(f, now);
+  assert.equal(value[0].effectiveOwner, '시험후임');
+  assert.match(err, new RegExp(`${key}\\(시험후임, 5일째\\)`));
+  assert.match(doctorAt(f, now).reason, /\(시험후임, 5일째\)/);
+});
+
+test('doctor와 work list는 후보 업무가 있어도 홈의 파일을 바꾸지 않는다', () => {
+  const f = fixture(), now = Date.now() + 5 * DAY;
+  f.work('w');
+  const files = () => fs.readdirSync(f.home, {recursive: true}).filter(name => !/-(wal|shm)$/.test(name)).sort()
+    .map(name => [name, fs.statSync(path.join(f.home, name))])
+    .map(([name, stat]) => [name, stat.isFile()
+      ? crypto.createHash('sha256').update(fs.readFileSync(path.join(f.home, name))).digest('hex') : 'dir']);
+  const before = files();
+  assert.equal(doctorAt(f, now).state, 'warn');
+  assert.notEqual(listAt(f, now).err, '');
+  assert.deepEqual(files(), before);
+});
+
+test('카드 이력이 깨져도 work list는 목록을 내고 그 업무를 끝났다고 하지 않는다', () => {
+  const f = fixture(), {key, runs} = f.work('w'), now = Date.now() + 5 * DAY;
+  const {DatabaseSync} = createRequire(import.meta.url)('node:sqlite');
+  const db = new DatabaseSync(path.join(f.home, 'kadan.sqlite'));
+  try { db.prepare("INSERT INTO events(stream,seq,payload) VALUES(?,99,'{}')").run(`cards/${runs[0]}/events.jsonl`); } finally { db.close(); }
+  const {value, err} = listAt(f, now);
+  assert.deepEqual(value.map(w => w.key), [key]);
+  assert.equal(err, '');
+  assert.notEqual(doctorAt(f, now).state, 'warn');
 });
