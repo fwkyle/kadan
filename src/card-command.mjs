@@ -14,6 +14,10 @@ import { taskIdentity } from './task-identity.mjs';
 // 문구는 2026-12-29에 정한 글자 그대로다.
 const CHANGES_WITHOUT_SHA="경고: 커밋 SHA 없이 changes를 등록했다 — 이 업무의 PR 머지 판정이 '검수 SHA 없음'으로 막힐 수 있다. "
   +'이 등록에는 SHA를 덧붙일 수 없다: 같은 검수자가 새 검수 실행에서 --sha <40자리 커밋>을 붙인 pass를 등록해야 풀린다\n';
+// exception은 구현 실행도 쓰는 판정이라, 검수가 아닌 카드에서도 참이 되게 "앞서 낸 pass가 있으면"으로 적는다.
+const EXCEPTION_WITHOUT_SHA='경고: 커밋 SHA 없이 exception을 등록했다 — 같은 검수자가 앞서 낸 pass가 있으면 커밋과 상관없이 모두 세지 않아 '
+  +'이 업무의 PR 머지 판정이 막힐 수 있다. 이 등록에는 SHA를 덧붙일 수 없다: 그 pass를 다시 세려면 '
+  +'같은 검수자가 새 검수 실행에서 --sha <40자리 커밋>을 붙인 pass를 등록해야 한다\n';
 
 // 카드의 지금 담당: 저장된 담당에 확정된 인계를 얹어 읽는다(카드 기록은 고치지 않는다).
 // addresses: 주소표용 카드 목록({key,id})을 주는 함수. 확정된 인계가 하나도 없으면 부르지 않는다.
@@ -99,7 +103,9 @@ export function cardCommand(args,flags,{home,by,floor}) {
     }
     const reported=store.report(key,{revision:flags.revision,resultFile:flags['result-file'],outcome:flags.outcome,sha,by});
     // 등록은 막지 않는다(반대 의견이 기록에서 빠지면 안 된다). 머지가 막힌다는 것만 알린다.
-    if(reported?.result?.outcome==='changes'&&!reported.result.reviewedSha)process.stderr.write(CHANGES_WITHOUT_SHA);
+    const unsigned=reported?.result&&!reported.result.reviewedSha?reported.result.outcome:null;
+    if(unsigned==='changes')process.stderr.write(CHANGES_WITHOUT_SHA);
+    if(unsigned==='exception')process.stderr.write(EXCEPTION_WITHOUT_SHA);
     return reported;
   }
   if(command==='check')return checkCard(store,key,{home,by});
