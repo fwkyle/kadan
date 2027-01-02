@@ -11,7 +11,7 @@ import {spawnSync} from 'node:child_process';
 import {autoAcceptTrust, hasAgyTrustPrompt, readAgyTrustSelection} from '../src/trust-accept.mjs';
 import {hasTrustPrompt, sendTmux} from '../src/floor-tmux.mjs';
 import {readLedger} from '../src/ledger.mjs';
-import {ANSWERING_TAIL, FULL_120, FULL_152, HALF_120, HALF_80, INPUT_TAIL, TRUNCATED_80} from './fixtures/agy-trust-screens.mjs';
+import {ANSWERING_TAIL, FULL_120, FULL_152, HALF_120, HALF_80, INPUT_TAIL, LOWER_120, LOWER_152, LOWER_80, TRUNCATED_80} from './fixtures/agy-trust-screens.mjs';
 
 const CLI = path.resolve(import.meta.dirname, '../src/cli.mjs');
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kadan-auto-trust-agy-')));
@@ -302,6 +302,94 @@ test('상태 글 꼴 음성: 마지막 칸이 강도 낱말이 아니거나 칸�
   }
 });
 
+// ---- agy 1.6.7 꼴: 안내 줄이 소문자(`↑/↓ navigate · enter confirm`, 2027-01-02 실측) ----
+const LOWER_SCREENS = {LOWER_80, LOWER_120, LOWER_152};
+const LOWER_FOOTER = '↑/↓ navigate · enter confirm';
+
+test('소문자 안내 줄: 실제 화면 세 장이 agy 창이고 경로·선택을 읽어 Enter 1회로 통과한다', () => {
+  for (const [name, build] of Object.entries(LOWER_SCREENS)) {
+    const screen = build(WORK);
+    assert.ok(screen.includes(LOWER_FOOTER), name);
+    assert.deepEqual(readAgyTrustSelection(screen), {path: WORK, pathAmbiguous: false, selected: 'yes'}, name);
+    assert.equal(hasAgyTrustPrompt(screen), true, name);
+    const {result, keys} = run(screen);
+    assert.deepEqual(keys, ['Enter'], name);
+    assert.deepEqual([result.result, result.reason, result.keys, result.path], ['accepted', 'enter', ['Enter'], WORK], name);
+  }
+});
+
+test('소문자 안내 줄: 일반 우편·카드 발령·감시 알림이 모두 키 0회 + KADAN_TRUST_PROMPT + not-sent로 멈춘다', () => {
+  const variants = {
+    '일반 우편': {},
+    '카드 발령(cardIdentity)': {cardIdentity: {currentPid: '1', harness: 'agy', model: 'm'}},
+    '감시 알림(notificationGuard)': {notificationGuard: {force: true, humanIdleMs: 30000}},
+  };
+  for (const [screenName, build] of Object.entries(LOWER_SCREENS)) {
+    for (const [name, options] of Object.entries(variants)) {
+      const label = `${screenName} ${name}`, calls = [];
+      assert.throws(() => sendTmux('kadan-trust', '본문', {run: fakeRun(build(WORK), calls), spawn: noopSpawn, ...options}),
+        e => e.code === 'KADAN_TRUST_PROMPT' && e.delivery === 'not-sent' && /agy가 폴더 신뢰 확인 창/.test(e.message), label);
+      assert.deepEqual(calls.map(c => c[0]), ['capture-pane'], `${label}: 화면 읽기 한 번뿐, 키 0회`);
+    }
+  }
+});
+
+test('소문자 안내 줄 음성: 인용한 창 뒤에 입력창·답 쓰는 중·들여쓴 문장이 이어지면 창이 아니라 자동 통과 키 0개, 우편은 간다', () => {
+  for (const [name, build] of Object.entries(LOWER_SCREENS)) {
+    const quoted = build(WORK).trimEnd();
+    const noStatus = quoted.split('\n').slice(0, -1).join('\n');
+    assert.notEqual(readAgyTrustSelection(noStatus), null, `${name}: 대조군(상태 글만 뺀 창)`);
+    for (const tail of [INPUT_TAIL, ANSWERING_TAIL, '        Review notes · See above']) {
+      for (const screen of [`${quoted}\n${tail}`, `${noStatus}\n${tail}`, `${noStatus}\n${tail.split('\n').at(-1)}`]) {
+        assert.equal(readAgyTrustSelection(screen), null, screen);
+        assert.equal(hasAgyTrustPrompt(screen), false, screen);
+        const {result, keys} = run(screen);
+        assert.equal(result, null, screen);
+        assert.deepEqual(keys, [], screen);
+        const calls = [];
+        assert.equal(sendTmux('kadan-trust', '본문', {run: fakeRun(screen, calls), spawn: noopSpawn}).keyDelivery, 'sent');
+        assert.equal(calls.filter(c => c[0] === 'send-keys').length, 1);
+      }
+    }
+  }
+});
+
+test('소문자 안내 줄: No 선택·다른 경로·경로 두 줄이면 창으로는 보되 자동 통과 키 0개', () => {
+  const no = LOWER_80(WORK).replace('> Yes, I trust', '  Yes, I trust').replace('  No, exit', '> No, exit');
+  for (const [screen, reason, selected] of [
+    [no, 'selection-not-yes', 'no'],
+    [LOWER_80(path.dirname(WORK)), 'path-mismatch', 'yes'],
+    [LOWER_80(`${WORK}\n/other`), 'path-ambiguous', 'yes'],
+  ]) {
+    assert.equal(hasAgyTrustPrompt(screen), true, reason);
+    const {result, keys} = run(screen, {selected});
+    assert.deepEqual(keys, [], reason);
+    assert.deepEqual([result.result, result.reason], ['skipped', reason]);
+  }
+});
+
+test('안내 줄은 대소문자만 달라도 되고 글자·기호가 다르면 창이 아니다. 나머지 줄과 상태 글은 대소문자도 그대로여야 한다', () => {
+  const window = LOWER_80(WORK);
+  const footer = text => window.replace(LOWER_FOOTER, text);
+  for (const same of ['↑/↓ Navigate · enter Confirm', '↑/↓ Navigate · Enter Confirm', '↑/↓ NAVIGATE · ENTER CONFIRM']) {
+    assert.notEqual(readAgyTrustSelection(footer(same)), null, same);
+  }
+  for (const other of ['↑/↓ navigate · enter select', '↑/↓ navigate · enter confirm · esc cancel', '↑/↓ navigate', 'enter confirm',
+    '↑/↓ navigate - enter confirm', '←/→ navigate · enter confirm', '↑/↓ to navigate · enter to confirm', 'x ↑/↓ navigate · enter confirm',
+    '↑/↓ nav\u0131gate · enter conf\u0131rm', '↑/↓ navigate · enter ｃonfirm']) {
+    assert.equal(readAgyTrustSelection(footer(other)), null, other);
+  }
+  for (const [from, to] of [['Do you trust', 'do you trust'], ['Yes, I trust', 'yes, I trust'], ['No, exit', 'no, exit'],
+    ['auto · Gemini', 'Auto · Gemini'], ['· xhigh', '· Xhigh']]) {
+    assert.ok(window.includes(from), from);
+    assert.equal(readAgyTrustSelection(window.replace(from, to)), null, to);
+  }
+  // 첫 줄의 대소문자가 다르면 경로를 읽지 않는다 → 자동 통과 키 0개.
+  const head = window.replace('Accessing workspace:', 'accessing workspace:');
+  assert.equal(readAgyTrustSelection(head).path, null);
+  assert.deepEqual(run(head).keys, []);
+});
+
 // ---- 격리 tmux: 가짜 agy가 받은 키 이름을 파일로 남긴다 ----
 function world(t, tag, {deep = false} = {}) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `kadan-aa-${tag}-`)));
@@ -316,7 +404,7 @@ function world(t, tag, {deep = false} = {}) {
   const kadan = (cwd, ...args) => spawnSync(process.execPath, [CLI, ...args], {env, cwd, encoding: 'utf8', timeout: 60000});
   return {dir, home, work, bin, kadan, tmux};
 }
-function writeFakeAgy(w, {shown, selected = 'yes', name = 'agy'}) {
+function writeFakeAgy(w, {shown, selected = 'yes', name = 'agy', footer = '↑/↓ Navigate · enter Confirm'}) {
   const log = path.join(w.dir, 'keys.log');
   const body = `#!${process.execPath}
 const fs = require('fs');
@@ -327,7 +415,7 @@ const draw = () => {
   process.stdout.write(['  Accessing workspace:', '  ' + ${JSON.stringify(shown)}.replace('%CWD%', process.cwd()),
     '  Do you trust the contents of this project?', '  Antigravity CLI requires permission to read, edit, and execute files here.',
     (selected === 'yes' ? '  >' : '   ') + ' Yes, I trust this folder', (selected === 'no' ? '  >' : '   ') + ' No, exit',
-    '  ↑/↓ Navigate · enter Confirm', ''].join('\\n'));
+    '  ' + ${JSON.stringify(footer)}, ''].join('\\n'));
 };
 draw();
 process.stdin.setRawMode(true);
@@ -362,6 +450,18 @@ test('격리 tmux: 가짜 agy 신뢰 창을 Enter 1회로 통과하고 trust 사
   assert.deepEqual([trust[0].result, trust[0].reason, trust[0].role, trust[0].cwd, trust[0].keys, trust[0].screenPath],
     ['accepted', 'enter', 'trust-a', w.work, ['Enter'], w.work]);
   assert.equal(w.tmux('has-session', '-t', '=kadan-trust-a').status, 0, '세션이 살아 있다');
+});
+
+test('격리 tmux: 안내 줄이 소문자인 가짜 agy 1.6.7 신뢰 창도 Enter 1회로 통과하고 trust 사건 accepted 1줄을 남긴다', t => {
+  if (!hasTmux()) return t.skip('tmux 없음');
+  const w = world(t, 'l');
+  const log = writeFakeAgy(w, {shown: '%CWD%', footer: LOWER_FOOTER});
+  const r = start(w, 'trust-l', 'agy --model gemini-x');
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /폴더 신뢰 확인 후 통과/);
+  assert.deepEqual(readKeys(log), ['Enter']);
+  assert.deepEqual(readLedger(w.home).filter(e => e.kind === 'trust').map(e => [e.result, e.reason, e.keys, e.screenPath]),
+    [['accepted', 'enter', ['Enter'], w.work]]);
 });
 
 test('격리 tmux: 선택이 No인 agy 창·경로가 다른 창·끄는 스위치·이어 연 대화·재사용은 키 0개', t => {

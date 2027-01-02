@@ -83,10 +83,11 @@ const TRUST_HEAD = 'Accessing workspace:';
 const TRUST_QUESTION = 'Do you trust the contents of this project?';
 const TRUST_YES = /^(>\s+|\s+)Yes, I trust this folder$/u;
 const TRUST_NO = /^(>\s+|\s+)No, exit$/u;
-const TRUST_CONFIRM = /(?:^|[\s·])enter Confirm$/u;
+// agy 1.6.7은 `enter confirm`으로 그린다(2027-01-02 실측). 대소문자만 가리지 않는다 — `u`가 없어야 ASCII 글자끼리만 묶는다.
+const TRUST_CONFIRM = /(?:^|[\s·])enter confirm$/i;
 
 // 폴더 신뢰 창을 구조로 읽는다. 조사 화면: 첫 줄 `Accessing workspace:` → 경로 한 줄 → 질문 → 설명 → `> Yes, …` · `  No, exit`
-// → `↑/↓ Navigate · enter Confirm` → 상태 줄 한 줄. 이 순서·개수가 아니면 신뢰 창이 아니다(found: false).
+// → `↑/↓ Navigate · enter Confirm`(대소문자 무관) → 상태 줄 한 줄. 이 순서·개수가 아니면 신뢰 창이 아니다(found: false).
 // 반환: {found: false} | {found: true, path: 문자열|null(경로 줄이 한 줄이 아님), selected: 'yes'|'no'|null}
 export function readAgyTrust(screen) {
   const rows = screenLines(screen).filter(line => line !== '');

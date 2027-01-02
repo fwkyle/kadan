@@ -306,11 +306,11 @@ test('신뢰 창 Enter 직전 확인: 기록보기(복사) 모드 중이거나 �
 test('신뢰 창 Enter 확인 순서: 사람 입력 조회 도중 창의 프로세스가 바뀌면 Enter 0회로 끝나고, 바뀌지 않으면 한 번 보낸다', async () => {
   const rule = '─'.repeat(60);
   const idle = [rule, '>', rule, `${'? for shortcuts'.padEnd(40, ' ')}auto · kadan-noexec (Fake Model · medium)  /agents`].join('\n');
-  const gate = async ({swap}) => {
+  const gate = async ({swap, confirm = '↑/↓ Navigate · enter Confirm'}) => {
     const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ksa-order-')));
     const trust = ['Accessing workspace:', '', home, '', 'Do you trust the contents of this project?', '',
       'Fake Antigravity CLI requires permission to read, edit, and execute files here.', '', '> Yes, I trust this folder', '  No, exit', '',
-      '  ↑/↓ Navigate · enter Confirm', `${' '.repeat(40)}auto · Fake Model · medium`].join('\n');
+      `  ${confirm}`, `${' '.repeat(40)}auto · Fake Model · medium`].join('\n');
     let pid = '123', sent = 0;
     const order = [];
     const run = args => {
@@ -340,6 +340,10 @@ test('신뢰 창 Enter 확인 순서: 사람 입력 조회 도중 창의 프로�
   // Enter 바로 앞의 확인 순서: 기록보기 모드 → 사람 입력 → pane PID·생존 → Enter(그 사이의 화면 재확인은 화면 읽기라 여기 적히지 않는다).
   const enter = normal.order.indexOf('enter');
   assert.deepEqual(normal.order.slice(enter - 3, enter + 1), ['mode', 'human', 'pid', 'enter']);
+  // agy 1.6.7의 소문자 안내 줄도 같은 창이다: 같은 확인을 거쳐 Enter 한 번.
+  const lower = await gate({swap: false, confirm: '↑/↓ navigate · enter confirm'});
+  assert.deepEqual([lower.sent, lower.verdict.ok, lower.verdict.trust?.result], [1, true, 'accepted']);
+  assert.deepEqual(lower.order, normal.order);
 });
 
 // 검수 exec-89326673 중요 2: 지금 화면이 쉬고 있어도 답을 읽는 전체 스크롤 캡처에 일하는 표시·선택 창이 있으면 ok가 아니다.
