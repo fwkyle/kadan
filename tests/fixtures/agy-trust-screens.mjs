@@ -94,6 +94,28 @@ export const TRUNCATED_80 = (head, rest) => [
   ...Array(26).fill(''),
 ].join('\n');
 
+// agy 1.6.7(2027-01-02 실제 세션의 출력 기록): 안내 줄이 소문자다. 같은 기록을 격리 tmux pane 80x24·120x40·152x40에 재생해 읽었고,
+// 세 화면의 글은 같고 아래 빈 줄 수만 다르다(기록이 한 폭에서 그려져 상태 글 자리도 같다). 바꾼 것은 작업 폴더 경로의 글뿐이다.
+const lowerFooter = blanks => workdir => [
+  "Accessing workspace:",
+  "",
+  workdir,
+  "",
+  "Do you trust the contents of this project?",
+  "",
+  "Antigravity CLI requires permission to read, edit, and execute files here.",
+  "",
+  "> Yes, I trust this folder",
+  "  No, exit       ",
+  "",
+  "  ↑/↓ navigate · enter confirm",
+  "                                                      auto · Gemini Neon · xhigh",
+  ...Array(blanks).fill(''),
+].join('\n');
+export const LOWER_80 = lowerFooter(11);
+export const LOWER_120 = lowerFooter(27);
+export const LOWER_152 = lowerFooter(27);
+
 // 창이 닫힌 뒤 빈 입력창의 마지막 네 줄
 export const INPUT_TAIL = [
   "────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",

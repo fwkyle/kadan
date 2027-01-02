@@ -4,6 +4,7 @@ import {accountSwitchDialog, accountCopyConfirm, genericChoiceDialog, choiceDial
 import {claudeLimitMenu} from '../src/claude-limit-menu.mjs';
 import {hasTrustPrompt} from '../src/floor-tmux.mjs';
 import * as S from './fixtures/choice-dialog-screens.mjs';
+import {FULL_120, LOWER_120, LOWER_152, LOWER_80} from './fixtures/agy-trust-screens.mjs';
 
 test('실측 변형 A·B는 계정 창이다: 계정 줄·선택지·❯ 위치·Copy 줄을 읽는다', () => {
   for (const [name, screen] of [['A', S.ACCOUNT_A], ['B', S.ACCOUNT_B]]) {
@@ -186,5 +187,13 @@ test('70ca4782-3: 접힌 우편의 언어 지정 울타리 아래 정상 입력�
   for (const info of ['text', 'bash', '']) {
     assert.equal(normalPromptAtEnd(S.foldedFenceThenComposer({info})), true, `normalPromptAtEnd ${info}`);
     assert.equal(choiceDialog(S.foldedFenceThenComposer({info, quoteTitle: true})), null, `제목 인용 ${info}`);
+  }
+});
+
+test('agy 폴더 신뢰 창은 안내 줄이 소문자(1.6.7)여도 사람 선택 창이 아니다(신뢰 창 경로가 맡는다)', () => {
+  for (const build of [FULL_120, LOWER_80, LOWER_120, LOWER_152]) {
+    const screen = build('/fake/work');
+    assert.equal(genericChoiceDialog(screen), null);
+    assert.equal(choiceDialog(screen), null);
   }
 });

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {agyComposerHolds, agyComposerReady, agyScreenWorking, findAgyBoundary, readAgyAnswer, readAgyComposer,
   readAgyTrust} from '../src/senior-agy-screen.mjs';
 import {ANSWER_LIMIT_BYTES} from '../src/senior-screen.mjs';
+import {LOWER_120, LOWER_152, LOWER_80} from './fixtures/agy-trust-screens.mjs';
 
 // agy 대화창 화면 판정(순수 함수). 화면 모양은 agy 1.5.10 조사 화면(2026-11-18)을 따르되 경로·계정·출처는 가짜 값이다.
 const RULE = '─'.repeat(150);
@@ -74,6 +75,25 @@ test('신뢰 창: 조사 화면의 구조일 때만 신뢰 창이고 경로 한 
     TRUST.replace('enter Confirm', 'enter Select'), `${TRUST}\n> 1. Update now\n  2. Skip`, `Notice: something else\n${TRUST}`]) {
     assert.deepEqual(readAgyTrust(other), {found: false}, other.slice(0, 60));
   }
+});
+
+test('신뢰 창(agy 1.6.7): 안내 줄이 소문자여도 같은 창으로 읽고, 다른 안내·경로 두 줄·앞뒤에 낀 줄은 전과 같이 거른다', () => {
+  const where = '/fake/home/senior-agy';
+  const lower = TRUST.replace('Navigate · enter Confirm', 'navigate · enter confirm');
+  assert.notEqual(lower, TRUST);
+  for (const shown of [lower, LOWER_80(where), LOWER_120(where), LOWER_152(where)]) {
+    assert.deepEqual(readAgyTrust(shown), {found: true, path: where, selected: 'yes'});
+    assert.deepEqual(agyComposerReady(shown), {ok: false, why: 'no-composer'}, '신뢰 창은 빈 입력칸이 아니다');
+    for (const other of [shown.replace('enter confirm', 'enter select'), shown.replace('enter confirm', 'enter conf\u0131rm'),
+      shown.replace('enter confirm', 'center confirm'), shown.replace('enter confirm', 'enter confirm now'),
+      shown.replace('Yes, I trust', 'yes, I trust'), shown.replace('No, exit', 'no, exit'), shown.replace('Do you trust', 'do you trust'),
+      shown.replace('Accessing', 'accessing'), `${shown.trimEnd()}\n> 1. Update now\n  2. Skip`, `Notice: something else\n${shown}`]) {
+      assert.deepEqual(readAgyTrust(other), {found: false}, other);
+    }
+  }
+  assert.deepEqual(readAgyTrust(LOWER_80(`${where}\n/fake/other`)), {found: true, path: null, selected: 'yes'}, '경로가 두 줄이면 읽지 않는다');
+  const no = LOWER_80(where).replace('> Yes, I trust', '  Yes, I trust').replace('  No, exit', '> No, exit');
+  assert.deepEqual(readAgyTrust(no), {found: true, path: where, selected: 'no'});
 });
 
 // 스크롤 기록 꼴: 배너 → 되찍힌 질문 → 생각 줄 → 두 칸 들인 답 → 표지 → (출처 묶음) → 입력칸.

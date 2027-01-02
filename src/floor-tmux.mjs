@@ -936,7 +936,9 @@ export function hasTrustPrompt(screen) {
 //   > Yes, I trust this folder / No, exit / ↑/↓ Navigate · enter Confirm / [상태 글]
 // 상태 글(2026-11-26 실행 기록 part-aaaaaa 재생 캡처, 고정 입력 tests/fixtures/agy-trust-screens.mjs): 안내 줄과 같은 줄이 아니라
 // 아래 줄에 오른쪽 정렬로 그린다(`auto · <모델> · high`, 그리는 중에는 `<모델> · high`). 11-24 꼴에는 없다.
-// 안내 줄(`↑/↓ Navigate · enter Confirm`)이 비지 않은 마지막 줄이거나 그 아래에 상태 글 꼴 한 줄만 있고, 안내 줄 바로 위 두 줄이
+// 안내 줄은 대소문자만 가리지 않는다: agy 1.6.7이 `↑/↓ navigate · enter confirm`으로 바꿔 그린다(2027-01-02 실측). 다른 줄은 그대로 견준다.
+// AGY_FOOTER에 `u`를 붙이지 않는다 — `/i`만이면 ASCII 글자끼리만 묶고, `/iu`는 ASCII가 아닌 글자도 묶을 수 있다.
+// 안내 줄이 비지 않은 마지막 줄이거나 그 아래에 상태 글 꼴 한 줄만 있고, 안내 줄 바로 위 두 줄이
 // Yes·No 선택지일 때만 창이다 — 인용만 한 글은 아래에 입력창·대화가 이어지므로 창으로 보지 않는다.
 // 기본 선택이 Yes라 여기에 우편이 들어가면 Enter가 신뢰를 승인한다(2026-11-24 검수).
 // 상태 글 꼴은 모델 이름을 박지 않고 구조로 본다: 깊은 들여쓰기(8칸 이상) + `[auto · ]<모델> · <강도>`, 글자 80자 이하.
@@ -946,7 +948,8 @@ export function hasTrustPrompt(screen) {
 // 입력창 바닥 줄(`? for shortcuts …`·`esc to cancel …`)은 줄 처음에서 시작해 들여쓰기에서 걸린다.
 // 한계: 폭이 `상태 글 길이 + 8`보다 좁거나, 새 모드·강도 낱말이나 다른 칸이 생기면 창을 못 알아본다(실측 최소 폭 80, 들여쓰기 55).
 // 반환: 창이 아니면 null, 맞으면 { path, pathAmbiguous, selected }(의미는 trust-accept.mjs의 readTrustSelection과 같다).
-const AGY_QUESTION = "Doyoutrustthecontentsofthisproject?", AGY_FOOTER = "↑/↓Navigate·enterConfirm", AGY_WORKSPACE = "Accessingworkspace:";
+const AGY_QUESTION = "Doyoutrustthecontentsofthisproject?", AGY_WORKSPACE = "Accessingworkspace:";
+const AGY_FOOTER = /^↑\/↓navigate·enterconfirm$/i;
 const AGY_MARK = /^\s*[>❯]/u;
 const AGY_STATUS_CELL = String.raw`[A-Za-z0-9._()+/-]+(?: [A-Za-z0-9._()+/-]+)*`;
 const AGY_STATUS_EFFORT = "(?:low|medium|mediu|high|xhigh)";
@@ -958,7 +961,7 @@ export function readAgyTrustSelection(screen) {
   const rows = screen.replace(CONTROL_SEQUENCES, "").split("\n").filter(line => squash(line));
   const last = rows.length - 1;
   const footer = AGY_STATUS.test(rows[last] ?? "") && rows[last].trim().length <= AGY_STATUS_MAX ? last - 1 : last;
-  if (footer < 3 || squash(rows[footer]) !== AGY_FOOTER) return null;
+  if (footer < 3 || !AGY_FOOTER.test(squash(rows[footer]))) return null;
   const option = line => squash(line).replace(/^[>❯]/u, "");
   const [first, second] = [rows[footer - 2], rows[footer - 1]].map(option);
   const isYes = value => value === TRUST_YES, isNo = value => value === TRUST_NO;
